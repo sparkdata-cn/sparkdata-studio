@@ -1,0 +1,1492 @@
+use super::*;
+
+pub(super) async fn toggle_strategy(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, AppError> {
+    let cards = store_of(&state)
+        .run(move |db| {
+            ensure_seeded(db)?;
+            let raw: Option<String> = db
+                .query_row(
+                    "SELECT body_json FROM strategy_cards WHERE id=?1",
+                    params![id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|_| failure())?;
+            let raw = raw.ok_or_else(|| AppError::bad("not_found", "策略卡片不存在"))?;
+            let mut card: StrategyCard = serde_json::from_str(&raw).map_err(|_| failure())?;
+            if card.status == "ARCHIVED" {
+                return Err(AppError::bad("archived_locked", "已归档策略不可直接启动"));
+            }
+            card.status = if card.status == "ACTIVE" {
+                "PAUSED".into()
+            } else {
+                if card.quota <= 0 {
+                    card.quota = 15;
+                }
+                "ACTIVE".into()
+            };
+            let updated = serde_json::to_string(&card).map_err(|_| failure())?;
+            db.execute(
+                "UPDATE strategy_cards SET body_json=?2 WHERE id=?1",
+                params![card.id, updated],
+            )
+            .map_err(|_| failure())?;
+            load_json_rows::<StrategyCard>(
+                db,
+                "SELECT body_json FROM strategy_cards ORDER BY created_at DESC, id ASC",
+            )
+        })
+        .await?;
+    Ok(Json(json!({ "strategies": cards })))
+}
+
+pub(super) fn archive_strategy_in_db(
+    db: &mut Connection,
+    id: &str,
+) -> Result<Vec<StrategyCard>, AppError> {
+    ensure_seeded(db)?;
+    let raw: Option<String> = db
+        .query_row(
+            "SELECT body_json FROM strategy_cards WHERE id=?1",
+            params![id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|_| failure())?;
+    let raw = raw.ok_or_else(|| AppError::bad("not_found", "策略卡片不存在"))?;
+    let mut card: StrategyCard = serde_json::from_str(&raw).map_err(|_| failure())?;
+    if card.status == "ACTIVE" {
+        return Err(AppError::bad(
+            "active_cannot_archive",
+            "运行中的策略不允许归档，请先暂停运行后再归档",
+        ));
+    }
+    if card.status == "ARCHIVED" {
+        return Err(AppError::bad("already_archived", "该策略已处于归档状态"));
+    }
+    card.status = "ARCHIVED".into();
+    card.quota = 0;
+    let updated = serde_json::to_string(&card).map_err(|_| failure())?;
+    db.execute(
+        "UPDATE strategy_cards SET body_json=?2 WHERE id=?1",
+        params![card.id, updated],
+    )
+    .map_err(|_| failure())?;
+    load_json_rows::<StrategyCard>(
+        db,
+        "SELECT body_json FROM strategy_cards ORDER BY created_at DESC, id ASC",
+    )
+}
+
+pub(super) fn delete_strategy_in_db(
+    db: &mut Connection,
+    id: &str,
+) -> Result<Vec<StrategyCard>, AppError> {
+    ensure_seeded(db)?;
+    let raw: Option<String> = db
+        .query_row(
+            "SELECT body_json FROM strategy_cards WHERE id=?1",
+            params![id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|_| failure())?;
+    let raw = raw.ok_or_else(|| AppError::bad("not_found", "策略卡片不存在"))?;
+    let card: StrategyCard = serde_json::from_str(&raw).map_err(|_| failure())?;
+    if card.status == "ACTIVE" {
+        return Err(AppError::bad(
+            "active_cannot_delete",
+            "运行中的策略不允许删除，请先暂停运行后再删除",
+        ));
+    }
+    db.execute("DELETE FROM strategy_cards WHERE id=?1", params![id])
+        .map_err(|_| failure())?;
+    load_json_rows::<StrategyCard>(
+        db,
+        "SELECT body_json FROM strategy_cards ORDER BY created_at DESC, id ASC",
+    )
+}
+
+pub(super) async fn archive_strategy(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, AppError> {
+    let cards = store_of(&state)
+        .run(move |db| archive_strategy_in_db(db, &id))
+        .await?;
+    Ok(Json(json!({ "strategies": cards })))
+}
+
+pub(super) async fn delete_strategy(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, AppError> {
+    let cards = store_of(&state)
+        .run(move |db| delete_strategy_in_db(db, &id))
+        .await?;
+    Ok(Json(json!({ "strategies": cards })))
+}
+
+#[derive(Deserialize)]
+pub(super) struct QuotaReq {
+    quota: i64,
+}
+
+pub(super) async fn update_strategy_quota(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(req): Json<QuotaReq>,
+) -> Result<Json<Value>, AppError> {
+    let quota = req.quota.clamp(0, 65);
+    let cards = store_of(&state)
+        .run(move |db| {
+            ensure_seeded(db)?;
+            let raw: String = db
+                .query_row(
+                    "SELECT body_json FROM strategy_cards WHERE id=?1",
+                    params![id],
+                    |r| r.get(0),
+                )
+                .map_err(|_| AppError::bad("not_found", "策略卡片不存在"))?;
+            let mut card: StrategyCard = serde_json::from_str(&raw).map_err(|_| failure())?;
+            card.quota = quota;
+            let updated = serde_json::to_string(&card).map_err(|_| failure())?;
+            db.execute(
+                "UPDATE strategy_cards SET body_json=?2 WHERE id=?1",
+                params![card.id, updated],
+            )
+            .map_err(|_| failure())?;
+            load_json_rows::<StrategyCard>(
+                db,
+                "SELECT body_json FROM strategy_cards ORDER BY created_at DESC, id ASC",
+            )
+        })
+        .await?;
+    Ok(Json(json!({ "strategies": cards })))
+}
+
+// ==================== 策略数据消融、孵化追踪、脱敏分享与双卡基因融合接口 ====================
+
+pub(super) fn extract_required_modules_from_deps(deps: &str) -> Vec<String> {
+    let mut out = vec!["basic".to_owned()];
+    let pairs = [
+        ("financial", "财务"),
+        ("index_sector", "指数"),
+        ("capital", "资金"),
+        ("valuation", "估值"),
+        ("fund", "基金"),
+        ("research", "预期"),
+        ("intraday", "日内"),
+    ];
+    for (code, zh) in pairs {
+        if deps.contains(zh) || deps.to_ascii_lowercase().contains(code) {
+            out.push(code.to_owned());
+        }
+    }
+    out
+}
+
+pub(super) fn format_module_deps_label(codes: &[String]) -> String {
+    let mut ordered: Vec<&str> = Vec::new();
+    for &c in OFFICIAL_MODULE_CODES {
+        if codes.iter().any(|x| x == c) {
+            ordered.push(official_module_name(c));
+        }
+    }
+    if ordered.is_empty() {
+        "SparkData (基础行情)".into()
+    } else {
+        format!("SparkData ({})", ordered.join(" · "))
+    }
+}
+
+pub(super) fn infer_symbol_from_card(card: &StrategyCard) -> String {
+    for token in card
+        .market_scope
+        .split([' ', '·', '（', '）', '(', ')', '，', ','])
+    {
+        let up = token.trim().to_uppercase();
+        if up.starts_with("XSHG:") || up.starts_with("XSHE:") || up.starts_with("XBSE:") {
+            return up;
+        }
+    }
+    if card.name.contains("茅台") {
+        "XSHG:600519".into()
+    } else if card.name.contains("宁德") {
+        "XSHE:300750".into()
+    } else if card.name.contains("红利") {
+        "XSHG:510880".into()
+    } else if card.name.contains("黄金") {
+        "XSHG:518880".into()
+    } else if card.name.contains("创业板") {
+        "XSHE:159915".into()
+    } else {
+        "XSHG:510300".into()
+    }
+}
+
+pub(super) fn normalize_models_for_export(raw: &str) -> String {
+    let (clean, _) = sparkdata_harness::sanitize_public_export_text(raw);
+    let compact: String = clean
+        .split_whitespace()
+        .filter(|t| !t.starts_with("http://") && !t.starts_with("https://"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let trimmed = compact.trim();
+    if trimmed.is_empty() {
+        "SparkData Studio 多模型编排".into()
+    } else {
+        trimmed.chars().take(60).collect()
+    }
+}
+
+/// 盘后孵化核心纯函数：严格按新收盘交易日幂等推进单张 ACTIVE 策略卡的盘后真实孵化（禁止同日重复刷天）。
+pub(super) fn advance_card_incubation_with_bars(
+    card: &mut StrategyCard,
+    bars: &[DailyBar],
+    signals: &[f64],
+) -> (u32, bool, String) {
+    if card.status != "ACTIVE" {
+        return (0, false, "仅运行中（ACTIVE）策略可累计盘后真实孵化".into());
+    }
+    if bars.len() < 2 {
+        return (
+            0,
+            false,
+            "行情样本不足 2 个交易日，暂无法完成盘后结算".into(),
+        );
+    }
+    let last_settled = card.incubation_last_date.clone();
+    // 筛选待结算的新收盘交易日索引（首次结算仅取最近 1 个已收盘日作为起点，严禁倒填历史老 K 线刷满 30 天）
+    let pending_indices: Vec<usize> = if last_settled.is_empty() {
+        vec![bars.len() - 1]
+    } else {
+        bars.iter()
+            .enumerate()
+            .skip(1)
+            .filter(|(_, b)| b.date.as_str() > last_settled.as_str())
+            .map(|(i, _)| i)
+            .collect()
+    };
+
+    if pending_indices.is_empty() {
+        return (
+            0,
+            false,
+            format!(
+                "最近收盘日已是 {}，下一交易日收盘后可继续推进真实孵化",
+                if last_settled.is_empty() {
+                    bars.last().map(|b| b.date.as_str()).unwrap_or("今日")
+                } else {
+                    last_settled.as_str()
+                }
+            ),
+        );
+    }
+
+    let mut peak_nav = card
+        .incubation_log
+        .iter()
+        .map(|pt| pt.nav)
+        .fold(1.0_f64, f64::max)
+        .max(card.incubation_nav.max(1.0));
+    let mut advanced = 0u32;
+    let was_crown = card.crown_verified;
+
+    for idx in pending_indices {
+        let prev_close = bars[idx - 1].close;
+        let close = bars[idx].close;
+        if prev_close <= 0.0 || close <= 0.0 {
+            continue;
+        }
+        // 昨日收盘生成的目标仓位决定今日真实涨跌收益（严格无未来函数）
+        let w = signals.get(idx - 1).copied().unwrap_or(0.5).clamp(0.0, 1.0);
+        let raw_ret = close / prev_close - 1.0;
+        let prev_w = card
+            .incubation_log
+            .last()
+            .map(|p| p.target_weight)
+            .unwrap_or(0.0);
+        let turnover_cost = (w - prev_w).abs() * 0.0008;
+        let strat_ret = w * raw_ret - turnover_cost;
+        let next_nav =
+            ((card.incubation_nav * (1.0 + strat_ret)).max(0.01) * 10000.0).round() / 10000.0;
+        card.incubation_nav = next_nav;
+        if next_nav > peak_nav {
+            peak_nav = next_nav;
+        }
+        let dd = ((next_nav / peak_nav - 1.0) * 100.0 * 100.0).round() / 100.0;
+        if dd < card.incubation_max_dd {
+            card.incubation_max_dd = dd;
+        }
+        card.incubation_days = card.incubation_days.saturating_add(1);
+        card.incubation_last_date = bars[idx].date.clone();
+        card.incubation_log.push(IncubationPoint {
+            date: bars[idx].date.clone(),
+            close,
+            target_weight: (w * 100.0).round() / 100.0,
+            daily_ret_pct: (strat_ret * 100.0 * 100.0).round() / 100.0,
+            nav: next_nav,
+        });
+        if card.incubation_log.len() > 30 {
+            let drain_n = card.incubation_log.len() - 30;
+            card.incubation_log.drain(0..drain_n);
+        }
+        advanced += 1;
+    }
+
+    if card.tier == "SSS" && card.incubation_days >= 30 && card.incubation_max_dd >= -12.0 {
+        card.crown_verified = true;
+    }
+    let newly_crowned = !was_crown && card.crown_verified;
+    let msg = if newly_crowned {
+        format!(
+            "👑 恭喜！「{}」已完成 {} 个真实交易日盘后试炼且回撤守住红线，正式加冕王冠 SSS！",
+            card.name, card.incubation_days
+        )
+    } else {
+        format!(
+            "✓ 已完成 {} 盘后真实结算（累计 {}/30 交易日 · 孵化净值 {:.4}）",
+            card.incubation_last_date, card.incubation_days, card.incubation_nav
+        )
+    };
+    (advanced, newly_crowned, msg)
+}
+
+pub(super) async fn incubate_single_card_live(
+    state: &AppState,
+    card: &mut StrategyCard,
+) -> (u32, bool, String, &'static str) {
+    let sym = infer_symbol_from_card(card);
+    let (bars_opt, data_source) = fetch_symbol_daily_bars(state, &sym, 180, 15).await;
+    let bars = bars_opt.unwrap_or_else(|| studio_backtest::synthetic_bars_for_symbol(&sym));
+    let closes: Vec<f64> = bars.iter().map(|b| b.close).collect();
+    let bars_json = serde_json::to_value(&bars).unwrap_or(Value::Array(vec![]));
+    let params_json = json!({ "lookback": 20, "stop_loss": 0.08 });
+    let signals = if studio_sandbox::inspect_python_strategy(&card.code).passed
+        && card.code.contains("def generate_signals")
+    {
+        let py = studio_sandbox::execute_python_signals(&card.code, &bars_json, &params_json).await;
+        if py.signal_engine == "python_sandbox"
+            && py.lookahead_clean
+            && let Some(sig) = py.signals
+        {
+            sig
+        } else {
+            studio_sandbox::generate_native_signals("dividend_defense", &closes, 20, 0.08)
+        }
+    } else {
+        studio_sandbox::generate_native_signals("dividend_defense", &closes, 20, 0.08)
+    };
+    let (adv, crowned, msg) = advance_card_incubation_with_bars(card, &bars, &signals);
+    (adv, crowned, msg, data_source)
+}
+
+pub(super) async fn post_incubate_strategy(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, AppError> {
+    let id_q = id.clone();
+    let mut card = store_of(&state)
+        .run(move |db| {
+            ensure_seeded(db)?;
+            let raw: Option<String> = db
+                .query_row(
+                    "SELECT body_json FROM strategy_cards WHERE id=?1",
+                    params![id_q],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|_| failure())?;
+            let raw = raw.ok_or_else(|| AppError::bad("not_found", "策略卡片不存在"))?;
+            serde_json::from_str::<StrategyCard>(&raw).map_err(|_| failure())
+        })
+        .await?;
+
+    if card.status != "ACTIVE" {
+        return Err(AppError::bad(
+            "strategy_not_active",
+            "请先启动该策略进入影子盘运行态，再执行盘后真实孵化结算",
+        ));
+    }
+
+    let (advanced_days, newly_crowned, message, data_source) =
+        incubate_single_card_live(&state, &mut card).await;
+    let saved = card.clone();
+    let cards = store_of(&state)
+        .run(move |db| {
+            let body = serde_json::to_string(&saved).map_err(|_| failure())?;
+            db.execute(
+                "UPDATE strategy_cards SET body_json=?2 WHERE id=?1",
+                params![saved.id, body],
+            )
+            .map_err(|_| failure())?;
+            load_json_rows::<StrategyCard>(
+                db,
+                "SELECT body_json FROM strategy_cards ORDER BY created_at DESC, id ASC",
+            )
+        })
+        .await?;
+
+    Ok(Json(json!({
+        "id": card.id,
+        "advanced_days": advanced_days,
+        "newly_crowned": newly_crowned,
+        "incubation_days": card.incubation_days,
+        "incubation_nav": card.incubation_nav,
+        "incubation_max_dd": card.incubation_max_dd,
+        "incubation_last_date": card.incubation_last_date,
+        "crown_verified": card.crown_verified,
+        "data_source": data_source,
+        "message": message,
+        "strategies": cards
+    })))
+}
+
+pub(super) async fn post_incubate_all(
+    State(state): State<AppState>,
+) -> Result<Json<Value>, AppError> {
+    let mut all_cards = store_of(&state)
+        .run(|db| {
+            ensure_seeded(db)?;
+            load_json_rows::<StrategyCard>(
+                db,
+                "SELECT body_json FROM strategy_cards ORDER BY created_at DESC, id ASC",
+            )
+        })
+        .await?;
+
+    let mut settled_cards = 0usize;
+    let mut total_days_advanced = 0u32;
+    let mut newly_crowned_names: Vec<String> = Vec::new();
+    let mut updated_rows: Vec<(String, String)> = Vec::new();
+
+    for card in &mut all_cards {
+        if card.status != "ACTIVE" {
+            continue;
+        }
+        settled_cards += 1;
+        let (adv, crowned, _, _) = incubate_single_card_live(&state, card).await;
+        total_days_advanced += adv;
+        if crowned {
+            newly_crowned_names.push(card.name.clone());
+        }
+        if adv > 0 {
+            let raw = serde_json::to_string(card).map_err(|_| failure())?;
+            updated_rows.push((card.id.clone(), raw));
+        }
+    }
+
+    let cards = store_of(&state)
+        .run(move |db| {
+            for (cid, body) in updated_rows {
+                db.execute(
+                    "UPDATE strategy_cards SET body_json=?2 WHERE id=?1",
+                    params![cid, body],
+                )
+                .map_err(|_| failure())?;
+            }
+            load_json_rows::<StrategyCard>(
+                db,
+                "SELECT body_json FROM strategy_cards ORDER BY created_at DESC, id ASC",
+            )
+        })
+        .await?;
+
+    let message = if !newly_crowned_names.is_empty() {
+        format!(
+            "👑 盘后结算完成！{} 正式加冕王冠 SSS！",
+            newly_crowned_names.join("、")
+        )
+    } else if total_days_advanced > 0 {
+        format!(
+            "✓ 已完成 {settled_cards} 套运行中策略盘后结算，共推进 {total_days_advanced} 个真实交易日"
+        )
+    } else if settled_cards == 0 {
+        "当前暂无运行中（ACTIVE）策略，请先启动至少 1 张策略卡开启盘后孵化".into()
+    } else {
+        format!(
+            "已核对全部 {settled_cards} 套运行中策略：均已同步至最新收盘交易日，下一交易日收盘后可继续推进"
+        )
+    };
+
+    Ok(Json(json!({
+        "settled_cards": settled_cards,
+        "total_days_advanced": total_days_advanced,
+        "newly_crowned": newly_crowned_names,
+        "message": message,
+        "strategies": cards
+    })))
+}
+
+/// 由本机 15:15 调度器调用的幂等盘后结算引擎（严禁同日重复结算，可选经本机 L1 Webhook 发送纯统计摘要）。
+pub(crate) async fn run_auto_post_close_settlement(
+    state: &AppState,
+    bj_date: &str,
+    force: bool,
+) -> Result<Value, AppError> {
+    let bj_date_owned = bj_date.to_owned();
+    let (enabled, last_settled_date, mut all_cards) = store_of(state)
+        .run(move |db| {
+            ensure_seeded(db)?;
+            let enabled = get_kv(db, "auto_scheduler_enabled", json!(true))?
+                .as_bool()
+                .unwrap_or(true);
+            let last_date = get_kv(db, "auto_close_settled_date", json!(""))?
+                .as_str()
+                .unwrap_or("")
+                .to_owned();
+            let cards = load_json_rows::<StrategyCard>(
+                db,
+                "SELECT body_json FROM strategy_cards ORDER BY created_at DESC, id ASC",
+            )?;
+            Ok((enabled, last_date, cards))
+        })
+        .await?;
+
+    if !force && !enabled {
+        return Ok(json!({ "skipped": true, "reason": "scheduler_disabled" }));
+    }
+    if !force && last_settled_date == bj_date_owned {
+        return Ok(json!({
+            "skipped": true,
+            "reason": "already_settled_today",
+            "date": bj_date_owned
+        }));
+    }
+
+    let mut settled_cards = 0usize;
+    let mut total_days_advanced = 0u32;
+    let mut newly_crowned_names: Vec<String> = Vec::new();
+    let mut updated_rows: Vec<(String, String)> = Vec::new();
+
+    for card in &mut all_cards {
+        if card.status != "ACTIVE" {
+            continue;
+        }
+        settled_cards += 1;
+        let (adv, crowned, _, _) = incubate_single_card_live(state, card).await;
+        total_days_advanced += adv;
+        if crowned {
+            newly_crowned_names.push(card.name.clone());
+        }
+        if adv > 0 {
+            let raw = serde_json::to_string(card).map_err(|_| failure())?;
+            updated_rows.push((card.id.clone(), raw));
+        }
+    }
+
+    let message = if !newly_crowned_names.is_empty() {
+        format!(
+            "15:15 自动盘后结算完成（{}）：{} 正式加冕王冠 SSS",
+            bj_date_owned,
+            newly_crowned_names.join("、")
+        )
+    } else if total_days_advanced > 0 {
+        format!(
+            "15:15 自动盘后结算完成（{}）：已检查 {} 套运行中策略，共推进 {} 个真实交易日",
+            bj_date_owned, settled_cards, total_days_advanced
+        )
+    } else {
+        format!(
+            "15:15 自动盘后巡检完成（{}）：{} 套运行中策略已同步至最新可用收盘日",
+            bj_date_owned, settled_cards
+        )
+    };
+
+    // 若用户已在本机配置 L1 Webhook，且存在运行中策略，发送仅含本地统计摘要的通知（严禁包含实盘下单指令）
+    let mut webhook_sent = false;
+    if settled_cards > 0 && state.webhook.is_rule_delivery_ready().await {
+        let body = format!(
+            "{}\n说明：以上为 SparkData Studio 本机影子盘研究统计摘要，未连接任何券商实盘通道，不构成投资建议。",
+            message
+        );
+        webhook_sent = state
+            .webhook
+            .send_event("15:15 盘后影子孵化日报", &body, "studio_post_close")
+            .await
+            .is_ok();
+    }
+
+    let ts = now_iso();
+    let status_val = json!({
+        "last_run_at": ts,
+        "last_message": message,
+        "last_advanced_days": total_days_advanced,
+        "settled_cards": settled_cards,
+        "webhook_sent": webhook_sent,
+    });
+    let date_save = bj_date_owned.clone();
+    let status_save = status_val.clone();
+    store_of(state)
+        .run(move |db| {
+            for (cid, body) in updated_rows {
+                db.execute(
+                    "UPDATE strategy_cards SET body_json=?2 WHERE id=?1",
+                    params![cid, body],
+                )
+                .map_err(|_| failure())?;
+            }
+            set_kv(db, "auto_close_settled_date", &json!(date_save))?;
+            set_kv(db, "auto_scheduler_status", &status_save)?;
+            Ok(())
+        })
+        .await?;
+
+    Ok(json!({
+        "skipped": false,
+        "date": bj_date_owned,
+        "settled_cards": settled_cards,
+        "total_days_advanced": total_days_advanced,
+        "newly_crowned": newly_crowned_names,
+        "webhook_sent": webhook_sent,
+        "message": status_val["last_message"]
+    }))
+}
+
+#[derive(Deserialize)]
+pub(super) struct ToggleSchedulerReq {
+    enabled: bool,
+}
+
+pub(super) async fn post_toggle_scheduler(
+    State(state): State<AppState>,
+    Json(req): Json<ToggleSchedulerReq>,
+) -> Result<Json<Value>, AppError> {
+    let enabled = req.enabled;
+    let snap = store_of(&state)
+        .run(move |db| {
+            ensure_seeded(db)?;
+            set_kv(db, "auto_scheduler_enabled", &json!(enabled))?;
+            load_auto_scheduler_snapshot(db)
+        })
+        .await?;
+    Ok(Json(json!({ "auto_scheduler": snap })))
+}
+
+/// 纯函数：构造零凭据、零路径脱敏的 `.sdcard.json` 导出包 + SHA-256 校验和。
+pub(super) fn build_sanitized_sdcard_envelope(card: &StrategyCard) -> (Value, usize) {
+    let (clean_name, h1) = sparkdata_harness::sanitize_public_export_text(&card.name);
+    let (clean_dna, h2) = sparkdata_harness::sanitize_public_export_text(&card.prompt_dna);
+    let (clean_code, h3) = sparkdata_harness::sanitize_public_export_text(&card.code);
+    let (clean_scope, h4) = sparkdata_harness::sanitize_public_export_text(&card.market_scope);
+    let clean_models = normalize_models_for_export(&card.models);
+    let required_modules = extract_required_modules_from_deps(&card.data_deps);
+    let deps_label = format_module_deps_label(&required_modules);
+
+    let card_obj = json!({
+        "name": studio_llm::sanitize_neutral_research_text(&clean_name),
+        "tier": card.tier,
+        "crown_verified": card.crown_verified,
+        "origin_tag": card.origin_tag,
+        "gates_label": card.gates_label,
+        "prompt_dna": studio_llm::sanitize_neutral_research_text(&clean_dna),
+        "models": clean_models,
+        "market_scope": studio_llm::sanitize_neutral_research_text(&clean_scope),
+        "required_modules": required_modules,
+        "data_deps_label": deps_label,
+        "code": clean_code,
+        "custom_gates": card.custom_gates,
+        "annual_returns": card.annual_returns,
+        "spark_points": card.spark_points,
+        "verified_metrics": {
+            "cagr_pct": card.cagr,
+            "oos_sharpe": card.oos_sharpe,
+            "max_dd_pct": card.max_dd,
+            "corr": card.corr,
+            "params": card.params,
+            "incubation_days": card.incubation_days,
+            "incubation_nav": card.incubation_nav
+        }
+    });
+    let canonical = serde_json::to_string(&card_obj).unwrap_or_default();
+    let checksum = crate::data_store::hash(canonical.as_bytes());
+    let envelope = json!({
+        "schema_version": "sparkdata.strategy_card.v1",
+        "exported_at": now_iso(),
+        "card": card_obj,
+        "checksum_sha256": checksum,
+        "privacy_audit": {
+            "zero_credentials": true,
+            "zero_local_paths": true,
+            "redacted_items": h1 + h2 + h3 + h4
+        },
+        "disclaimer": "说明：本策略卡仅作个人量化研究与技术演示，不含任何账户凭据或实盘指令，不构成投资建议。"
+    });
+    (envelope, h1 + h2 + h3 + h4)
+}
+
+pub(super) async fn get_export_strategy_card(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, AppError> {
+    let card = store_of(&state)
+        .run(move |db| {
+            ensure_seeded(db)?;
+            let raw: Option<String> = db
+                .query_row(
+                    "SELECT body_json FROM strategy_cards WHERE id=?1",
+                    params![id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|_| failure())?;
+            let raw = raw.ok_or_else(|| AppError::bad("not_found", "策略卡片不存在"))?;
+            serde_json::from_str::<StrategyCard>(&raw).map_err(|_| failure())
+        })
+        .await?;
+
+    let (envelope, _) = build_sanitized_sdcard_envelope(&card);
+    Ok(Json(envelope))
+}
+
+#[derive(Deserialize)]
+pub(super) struct ImportCardReq {
+    payload: Value,
+}
+
+/// 安全导入 `.sdcard.json`（硬限大小 + 强制重跑 AST 白名单安审 + 归零运行态/王冠 + 核对缺失 SparkData 原料卡）。
+pub(super) async fn post_import_strategy_card(
+    State(state): State<AppState>,
+    Json(req): Json<ImportCardReq>,
+) -> Result<Json<Value>, AppError> {
+    let serialized = serde_json::to_string(&req.payload).unwrap_or_default();
+    if serialized.len() > 128 * 1024 {
+        return Err(AppError::bad(
+            "sdcard_too_large",
+            "导入文件超过 128KB 安全上限，已拦截",
+        ));
+    }
+    let schema = req.payload["schema_version"].as_str().unwrap_or("");
+    if schema != "sparkdata.strategy_card.v1" {
+        return Err(AppError::bad(
+            "invalid_schema",
+            "仅支持 sparkdata.strategy_card.v1 格式的 .sdcard.json 策略卡",
+        ));
+    }
+    let card_v = &req.payload["card"];
+    if !card_v.is_object() {
+        return Err(AppError::bad("invalid_card", "策略卡 JSON 缺少 card 对象"));
+    }
+    let raw_code = card_v["code"].as_str().unwrap_or("").trim();
+    if raw_code.is_empty() || raw_code.len() > 16 * 1024 || raw_code.lines().count() > 250 {
+        return Err(AppError::bad(
+            "invalid_code_size",
+            "策略源码为空或超过安全上限（<=16KB / 250行），已拦截",
+        ));
+    }
+    // 强制重跑 AST 安全沙箱审查，严防恶意代码注入
+    let audit = studio_sandbox::inspect_python_strategy(raw_code);
+    if !audit.passed {
+        return Err(AppError::bad(
+            "import_ast_rejected",
+            &format!(
+                "安全沙箱拦截：导入策略含高危语法或未授权操作（{}）",
+                audit.violations.join("；")
+            ),
+        ));
+    }
+    let (clean_code, _) = sparkdata_harness::sanitize_public_export_text(raw_code);
+    let raw_name = card_v["name"].as_str().unwrap_or("社区导入策略").trim();
+    let (clean_name, _) = sparkdata_harness::sanitize_public_export_text(raw_name);
+    let safe_name: String = studio_llm::sanitize_neutral_research_text(&clean_name)
+        .chars()
+        .take(36)
+        .collect();
+    let safe_name = if safe_name.is_empty() {
+        "社区导入策略".into()
+    } else {
+        safe_name
+    };
+    let (clean_dna, _) = sparkdata_harness::sanitize_public_export_text(
+        card_v["prompt_dna"].as_str().unwrap_or("社区分享基因"),
+    );
+    let safe_models =
+        normalize_models_for_export(card_v["models"].as_str().unwrap_or("社区共创策略卡"));
+
+    let mut req_mods: Vec<String> = card_v["required_modules"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str().map(str::to_owned))
+        .filter(|c| OFFICIAL_MODULE_CODES.contains(&c.as_str()))
+        .collect();
+    if !req_mods.iter().any(|c| c == "basic") {
+        req_mods.insert(0, "basic".into());
+    }
+    let deps_label = format_module_deps_label(&req_mods);
+
+    // 诚实定级铁律：任何外部 .sdcard 导入卡未经本机实测过闸前一律暂定 A 级，严禁直接虚戴金色 SSS/S 标与上升金线
+    let orig_ref_tier = card_v["tier"].as_str().unwrap_or("待实测");
+    let tier = "A".to_owned();
+    let id = format!("imp_{}", &Uuid::new_v4().simple().to_string()[..6]);
+    let new_card = StrategyCard {
+        id: id.clone(),
+        tier,
+        name: safe_name,
+        // AUD-02 / AUD-03：社区导入卡强制 READY、配额 0%、孵化归零、王冠归零（必须本机复验）
+        status: "READY".into(),
+        gates_label: format!("待本机实测定级（原标注 {orig_ref_tier} · AST 已过）"),
+        prompt_dna: studio_llm::sanitize_neutral_research_text(&clean_dna)
+            .chars()
+            .take(80)
+            .collect(),
+        models: safe_models,
+        data_deps: deps_label,
+        market_scope: "中国市场 · 导入自 .sdcard".into(),
+        cagr: 0.0,
+        oos_sharpe: 0.0,
+        max_dd: 0.0,
+        corr: 0.0,
+        quota: 0,
+        params: studio_sandbox::count_strategy_params(&clean_code) as i64,
+        code: clean_code,
+        custom_gates: default_custom_gates(),
+        annual_returns: Vec::new(),
+        spark_points: vec![1.0, 1.0],
+        created_at: now_date(),
+        incubation_days: 0,
+        incubation_nav: 1.0,
+        incubation_max_dd: 0.0,
+        incubation_last_date: String::new(),
+        incubation_log: vec![],
+        crown_verified: false,
+        origin_tag: "📥 导入自 .sdcard".into(),
+        community_source_id: String::new(),
+    };
+
+    let market_cfg = state.config.market_key.is_some();
+    let req_mods_for_db = req_mods.clone();
+    let (cards, missing_modules) = store_of(&state)
+        .run(move |db| {
+            ensure_seeded(db)?;
+            let unlocked = load_unlocked_hub_modules(db, market_cfg)?;
+            let missing: Vec<Value> = req_mods_for_db
+                .iter()
+                .filter(|c| {
+                    if c.as_str() == "basic" {
+                        false
+                    } else if !market_cfg {
+                        true
+                    } else {
+                        unlocked
+                            .as_ref()
+                            .is_some_and(|list| !list.iter().any(|u| u == *c))
+                    }
+                })
+                .map(|c| json!({ "code": c, "name": official_module_name(c) }))
+                .collect();
+            let body = serde_json::to_string(&new_card).map_err(|_| failure())?;
+            db.execute(
+                "INSERT INTO strategy_cards(id,body_json,created_at) VALUES(?1,?2,?3)",
+                params![new_card.id, body, new_card.created_at],
+            )
+            .map_err(|_| failure())?;
+            let all = load_json_rows::<StrategyCard>(
+                db,
+                "SELECT body_json FROM strategy_cards ORDER BY created_at DESC, id ASC",
+            )?;
+            Ok((all, missing))
+        })
+        .await?;
+
+    Ok(Json(json!({
+        "id": id,
+        "ast_passed": true,
+        "required_modules": req_mods,
+        "missing_modules": missing_modules,
+        "strategies": cards
+    })))
+}
+
+#[derive(Deserialize)]
+pub(super) struct FuseStrategiesReq {
+    parent_a_id: String,
+    parent_b_id: String,
+    #[serde(default = "default_half")]
+    weight_a: f64,
+    #[serde(default)]
+    name: String,
+    #[serde(default = "default_fuse_mode")]
+    mode: String, // "deterministic" | "ai"
+    #[serde(default = "default_fuse_sym")]
+    symbol: String,
+    #[serde(default)]
+    commit: bool,
+    #[serde(default)]
+    code_override: String,
+}
+pub(super) fn default_half() -> f64 {
+    0.5
+}
+pub(super) fn default_fuse_mode() -> String {
+    "deterministic".into()
+}
+pub(super) fn default_fuse_sym() -> String {
+    "XSHG:510300".into()
+}
+
+/// 双卡基因融合实验室（实算双卡相关性 + 合并数据原料配方 + 确定性/真LLM 源码融合 + 隔离 Python 沙箱实测 + 可选铸卡入库）。
+pub(super) async fn post_fuse_strategies(
+    State(state): State<AppState>,
+    Json(req): Json<FuseStrategiesReq>,
+) -> Result<Json<Value>, AppError> {
+    if req.parent_a_id.trim() == req.parent_b_id.trim() {
+        return Err(AppError::bad(
+            "same_parent",
+            "请选择两张不同的非归档策略卡进行融合",
+        ));
+    }
+    let pa_id = req.parent_a_id.trim().to_owned();
+    let pb_id = req.parent_b_id.trim().to_owned();
+    let sym = normalize_symbol(&req.symbol);
+    let weight_a = req.weight_a.clamp(0.20, 0.80);
+
+    let (parent_a, parent_b, profile, providers, role_routes, library_curves) = store_of(&state)
+        .run(move |db| {
+            ensure_seeded(db)?;
+            let cards: Vec<StrategyCard> = load_json_rows(
+                db,
+                "SELECT body_json FROM strategy_cards ORDER BY created_at DESC, id ASC",
+            )?;
+            let a = cards
+                .iter()
+                .find(|c| c.id == pa_id)
+                .cloned()
+                .ok_or_else(|| AppError::bad("parent_a_missing", "父卡 A 不存在"))?;
+            let b = cards
+                .iter()
+                .find(|c| c.id == pb_id)
+                .cloned()
+                .ok_or_else(|| AppError::bad("parent_b_missing", "父卡 B 不存在"))?;
+            if a.status == "ARCHIVED" || b.status == "ARCHIVED" {
+                return Err(AppError::bad("archived_parent", "已归档策略卡不可参与融合"));
+            }
+            let prof = active_profile(db)?;
+            let prs: Vec<LlmProvider> = load_json_rows(
+                db,
+                "SELECT body_json FROM llm_providers ORDER BY sort_order ASC, id ASC",
+            )?;
+            let routes = get_kv(db, "role_routes", json!({"writer": "DeepSeek-R1"}))?;
+            let curves: Vec<Vec<f64>> = cards
+                .into_iter()
+                .filter(|c| c.status == "ACTIVE" && c.spark_points.len() >= 4)
+                .map(|c| c.spark_points)
+                .collect();
+            Ok((a, b, prof, prs, routes, curves))
+        })
+        .await?;
+
+    let pair_corr =
+        studio_backtest::curve_pearson_correlation(&parent_a.spark_points, &parent_b.spark_points);
+    let mut merged_mods = extract_required_modules_from_deps(&parent_a.data_deps);
+    for m in extract_required_modules_from_deps(&parent_b.data_deps) {
+        if !merged_mods.iter().any(|x| x == &m) {
+            merged_mods.push(m);
+        }
+    }
+    let merged_deps = format_module_deps_label(&merged_mods);
+
+    let mut fusion_mode_used = "deterministic".to_owned();
+    let mut fusion_note = format!(
+        "按 {:.0}% / {:.0}% 权重确定性融合两张父卡信号，并叠加滚动高点回撤止损护栏。",
+        weight_a * 100.0,
+        (1.0 - weight_a) * 100.0
+    );
+    let fused_code = if !req.code_override.trim().is_empty() {
+        req.code_override.trim().to_owned()
+    } else if req.mode == "ai" {
+        let writer_hint = role_routes["writer"].as_str().unwrap_or("DeepSeek-R1");
+        if let Some(writer) = studio_llm::resolve_provider(&state.config, &providers, writer_hint) {
+            let sys = "你是 SparkData Studio 策略基因融合工程师。将两份 Python 策略逻辑融合为更精炼的无未来函数单文件策略（仅用 math/statistics，禁止 os/sys/requests/eval）。\
+请保持简短思考并直接输出严格 JSON：{\"note\":\"1句融合说明\",\"code\":\"完整可运行 def generate_signals(bars, params): 源码（40行以内）\"}";
+            let usr = format!(
+                "父卡A（权重{:.0}%，年化{:.1}%，回撤{:.1}%）：\n{}\n\n父卡B（权重{:.0}%，年化{:.1}%，回撤{:.1}%）：\n{}\n合并数据原料：{merged_deps}",
+                weight_a * 100.0,
+                parent_a.cagr,
+                parent_a.max_dd,
+                parent_a.code,
+                (1.0 - weight_a) * 100.0,
+                parent_b.cagr,
+                parent_b.max_dd,
+                parent_b.code
+            );
+            match studio_llm::complete_json(&state.config.model_client, &writer, sys, &usr, 1400)
+                .await
+            {
+                Ok(v) => {
+                    let cand = v["code"].as_str().unwrap_or("").trim().to_owned();
+                    if studio_sandbox::inspect_python_strategy(&cand).passed
+                        && cand.contains("def generate_signals")
+                    {
+                        fusion_mode_used = format!("live_llm ({})", writer.display_name);
+                        fusion_note = studio_llm::sanitize_neutral_research_text(
+                            v["note"].as_str().unwrap_or("AI 已完成低相关双卡基因杂交"),
+                        );
+                        cand
+                    } else {
+                        fusion_note
+                            .push_str("（AI 杂交稿未过 AST 预检，已自动回退确定性安全融合）");
+                        studio_backtest::build_fused_strategy_code(
+                            &parent_a.code,
+                            &parent_b.code,
+                            weight_a,
+                            0.08,
+                        )
+                    }
+                }
+                Err(_) => {
+                    fusion_note.push_str("（当前模型暂不可用，已自动采用确定性安全融合）");
+                    studio_backtest::build_fused_strategy_code(
+                        &parent_a.code,
+                        &parent_b.code,
+                        weight_a,
+                        0.08,
+                    )
+                }
+            }
+        } else {
+            fusion_note.push_str("（未配置远程模型 Key，已采用 0 费用确定性安全融合）");
+            studio_backtest::build_fused_strategy_code(
+                &parent_a.code,
+                &parent_b.code,
+                weight_a,
+                0.08,
+            )
+        }
+    } else {
+        studio_backtest::build_fused_strategy_code(&parent_a.code, &parent_b.code, weight_a, 0.08)
+    };
+
+    let gates = default_custom_gates();
+    let (bars_opt, data_source) = fetch_symbol_daily_bars(&state, &sym, 360, 60).await;
+    let outcome = evaluate_strategy_in_sandbox(
+        &state,
+        &sym,
+        "dividend_defense",
+        &fused_code,
+        20,
+        0.08,
+        5.0,
+        bars_opt,
+        data_source,
+        &profile,
+        &gates,
+        &library_curves,
+    )
+    .await;
+
+    let can_commit = outcome.ast_audit.passed
+        && outcome.lookahead_clean
+        && outcome.signal_engine != "python_sandbox_error";
+    let passed_cnt = outcome.gate_results.iter().filter(|g| g.passed).count();
+    let total_cnt = outcome.gate_results.len();
+
+    let fused_name = if req.name.trim().is_empty() {
+        let a_short: String = parent_a.name.chars().take(6).collect();
+        let b_short: String = parent_b.name.chars().take(6).collect();
+        format!("基因融合 · {a_short}×{b_short}")
+    } else {
+        req.name.trim().chars().take(36).collect()
+    };
+
+    let mut committed_id: Option<String> = None;
+    let mut updated_strategies: Option<Vec<StrategyCard>> = None;
+
+    if req.commit {
+        if !can_commit {
+            let reason = if !outcome.ast_audit.passed {
+                format!("AST 静态拦截：{}", outcome.ast_audit.violations.join("；"))
+            } else if !outcome.lookahead_clean {
+                "检测到历史信号漂移（存在未来函数风险）".into()
+            } else if !outcome.sandbox_error.trim().is_empty() {
+                format!("隔离沙箱运行异常：{}", outcome.sandbox_error.trim())
+            } else {
+                "未通过 AST 安全沙箱或无未来函数校验".into()
+            };
+            return Err(AppError::bad(
+                "fusion_sandbox_rejected",
+                &format!("融合策略禁止入库（{reason}）"),
+            ));
+        }
+        let cid = format!("fuse_{}", &Uuid::new_v4().simple().to_string()[..6]);
+        let spark: Vec<f64> = outcome
+            .curve
+            .iter()
+            .step_by((outcome.curve.len() / 12).max(1))
+            .map(|pt| pt.strategy_nav)
+            .collect();
+        let origin = format!("🧬 融合自 {} × {}", parent_a.name, parent_b.name);
+        let new_card = StrategyCard {
+            id: cid.clone(),
+            tier: outcome.suggested_tier.clone(),
+            name: fused_name.clone(),
+            status: "READY".into(),
+            gates_label: format!("{passed_cnt}/{total_cnt} 融合实测"),
+            prompt_dna: format!(
+                "Fusion {} × {}",
+                parent_a.prompt_dna.trim_start_matches("Fusion ").trim(),
+                parent_b.prompt_dna.trim_start_matches("Fusion ").trim()
+            )
+            .chars()
+            .take(72)
+            .collect(),
+            models: if fusion_mode_used == "deterministic" {
+                "确定性基因融合引擎".into()
+            } else {
+                fusion_mode_used.clone()
+            },
+            data_deps: merged_deps.clone(),
+            market_scope: format!("中国市场 · {sym} 双卡融合"),
+            cagr: outcome.cagr_pct,
+            oos_sharpe: outcome.oos_sharpe,
+            max_dd: outcome.max_drawdown_pct,
+            corr: outcome.corr_estimate,
+            quota: 0,
+            params: outcome.param_count as i64,
+            code: fused_code.clone(),
+            custom_gates: gates,
+            annual_returns: outcome.annual_returns.clone(),
+            spark_points: if spark.len() >= 4 {
+                spark
+            } else {
+                vec![1.0, 1.04, 1.08, 1.12]
+            },
+            created_at: now_date(),
+            incubation_days: 0,
+            incubation_nav: 1.0,
+            incubation_max_dd: 0.0,
+            incubation_last_date: String::new(),
+            incubation_log: vec![],
+            crown_verified: false,
+            origin_tag: origin,
+            community_source_id: String::new(),
+        };
+        let cards = store_of(&state)
+            .run(move |db| {
+                let body = serde_json::to_string(&new_card).map_err(|_| failure())?;
+                db.execute(
+                    "INSERT INTO strategy_cards(id,body_json,created_at) VALUES(?1,?2,?3)",
+                    params![new_card.id, body, new_card.created_at],
+                )
+                .map_err(|_| failure())?;
+                load_json_rows::<StrategyCard>(
+                    db,
+                    "SELECT body_json FROM strategy_cards ORDER BY created_at DESC, id ASC",
+                )
+            })
+            .await?;
+        committed_id = Some(cid);
+        updated_strategies = Some(cards);
+    }
+
+    Ok(Json(json!({
+        "parent_a": {
+            "id": parent_a.id,
+            "name": parent_a.name,
+            "tier": parent_a.tier,
+            "cagr": parent_a.cagr,
+            "oos_sharpe": parent_a.oos_sharpe,
+            "max_dd": parent_a.max_dd,
+        },
+        "parent_b": {
+            "id": parent_b.id,
+            "name": parent_b.name,
+            "tier": parent_b.tier,
+            "cagr": parent_b.cagr,
+            "oos_sharpe": parent_b.oos_sharpe,
+            "max_dd": parent_b.max_dd,
+        },
+        "pair_correlation": pair_corr,
+        "merged_modules": merged_mods,
+        "merged_data_deps": merged_deps,
+        "fusion_mode_used": fusion_mode_used,
+        "fusion_note": fusion_note,
+        "fused_name": fused_name,
+        "fused_code": fused_code,
+        "can_commit": can_commit,
+        "outcome": outcome,
+        "committed_id": committed_id,
+        "strategies": updated_strategies
+    })))
+}
+
+/// 合并内置 10 张精选与已缓存的开源远程卡，并实时计算每张卡的「是否已入私藏库」与「缺失 SparkData 原料卡」。
+pub(super) fn build_community_snapshot(
+    db: &mut Connection,
+    market_cfg: bool,
+) -> Result<Value, AppError> {
+    let unlocked = load_unlocked_hub_modules(db, market_cfg)?;
+    let my_cards: Vec<StrategyCard> = load_json_rows(
+        db,
+        "SELECT body_json FROM strategy_cards ORDER BY created_at DESC, id ASC",
+    )?;
+    let cached_remote = get_kv(db, "community_remote_cards", json!(null))?;
+    let mut all_specs = studio_community::builtin_community_cards();
+    let mut source = "builtin_curated";
+    let mut synced_at = String::new();
+    if let Some(arr) = cached_remote["items"].as_array() {
+        let mut added = 0usize;
+        for raw in arr {
+            if let Some(spec) = studio_community::sanitize_community_card(raw)
+                && !all_specs
+                    .iter()
+                    .any(|x| x.community_id == spec.community_id)
+            {
+                all_specs.push(spec);
+                added += 1;
+            }
+        }
+        if added > 0 || cached_remote["synced"].as_bool() == Some(true) {
+            source = "github_synced";
+            synced_at = cached_remote["synced_at"].as_str().unwrap_or("").to_owned();
+        }
+    }
+
+    let mut imported_count = 0usize;
+    let items: Vec<Value> = all_specs
+        .into_iter()
+        .map(|spec| {
+            let matched = my_cards.iter().find(|c| {
+                c.status != "ARCHIVED"
+                    && (c.community_source_id == spec.community_id || c.name == spec.name)
+            });
+            let already_imported = matched.is_some();
+            if already_imported {
+                imported_count += 1;
+            }
+            let imported_card_id = matched.map(|c| c.id.clone()).unwrap_or_default();
+            let req_names: Vec<&'static str> = spec
+                .required_modules
+                .iter()
+                .map(|c| official_module_name(c))
+                .collect();
+            let missing_mods: Vec<Value> = spec
+                .required_modules
+                .iter()
+                .filter(|c| {
+                    if c.as_str() == "basic" {
+                        false
+                    } else if !market_cfg {
+                        true
+                    } else {
+                        unlocked.as_ref().is_some_and(|set| !set.contains(c))
+                    }
+                })
+                .map(|c| json!({ "code": c, "name": official_module_name(c) }))
+                .collect();
+            let free_ready = spec.required_modules.iter().all(|c| c == "basic");
+            json!({
+                "community_id": spec.community_id,
+                "name": spec.name,
+                "category": spec.category,
+                "author": spec.author,
+                "license": spec.license,
+                "reference_tier": spec.reference_tier,
+                "summary": spec.summary,
+                "prompt_dna": spec.prompt_dna,
+                "required_modules": spec.required_modules,
+                "required_module_names": req_names,
+                "missing_modules": missing_mods,
+                "all_modules_ready": missing_mods.is_empty(),
+                "free_ready": free_ready,
+                "spark_points": spec.spark_points,
+                "code": spec.code,
+                "already_imported": already_imported,
+                "imported_card_id": imported_card_id,
+            })
+        })
+        .collect();
+
+    Ok(json!({
+        "source": source,
+        "repo_url": studio_community::COMMUNITY_REPO_URL,
+        "synced_at": synced_at,
+        "total": items.len(),
+        "imported_count": imported_count,
+        "items": items,
+    }))
+}
+
+pub(super) async fn get_community_cards(
+    State(state): State<AppState>,
+) -> Result<Json<Value>, AppError> {
+    let market_cfg = state.config.market_key.is_some();
+    let snap = store_of(&state)
+        .run(move |db| {
+            ensure_seeded(db)?;
+            build_community_snapshot(db, market_cfg)
+        })
+        .await?;
+    Ok(Json(snap))
+}
+
+pub(super) async fn post_import_community_card(
+    State(state): State<AppState>,
+    Path(community_id): Path<String>,
+) -> Result<Json<Value>, AppError> {
+    let cid_target = community_id.trim().to_owned();
+    let market_cfg = state.config.market_key.is_some();
+    let res = store_of(&state)
+        .run(move |db| {
+            ensure_seeded(db)?;
+            let snap = build_community_snapshot(db, market_cfg)?;
+            let found = snap["items"]
+                .as_array()
+                .and_then(|arr| {
+                    arr.iter()
+                        .find(|it| it["community_id"].as_str() == Some(&cid_target))
+                })
+                .cloned()
+                .ok_or_else(|| {
+                    AppError::bad("community_card_not_found", "未找到对应的社区开源卡牌")
+                })?;
+
+            // 若私藏库中已存在同一社区卡，直接幂等返回既有卡 ID，避免重复堆积
+            if found["already_imported"].as_bool() == Some(true)
+                && let Some(existing_id) = found["imported_card_id"].as_str()
+                && !existing_id.is_empty()
+            {
+                let cards: Vec<StrategyCard> = load_json_rows(
+                    db,
+                    "SELECT body_json FROM strategy_cards ORDER BY created_at DESC, id ASC",
+                )?;
+                return Ok(json!({
+                    "id": existing_id,
+                    "already_existed": true,
+                    "missing_modules": found["missing_modules"],
+                    "strategies": cards,
+                    "community": snap,
+                }));
+            }
+
+            let raw_code = found["code"].as_str().unwrap_or("");
+            let audit = studio_sandbox::inspect_python_strategy(raw_code);
+            if !audit.passed {
+                return Err(AppError::bad(
+                    "community_ast_rejected",
+                    &format!(
+                        "本机 AST 安全沙箱拦截该社区脚本：{}",
+                        audit.violations.join("；")
+                    ),
+                ));
+            }
+            let (clean_code, _) = sparkdata_harness::sanitize_public_export_text(raw_code);
+            let req_mods: Vec<String> = found["required_modules"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect();
+            let deps_label = format_module_deps_label(&req_mods);
+            let author = found["author"].as_str().unwrap_or("@开源社区");
+            let ref_tier = found["reference_tier"].as_str().unwrap_or("参考");
+            let new_id = format!("comm_{}", &Uuid::new_v4().simple().to_string()[..6]);
+            let new_card = StrategyCard {
+                id: new_id.clone(),
+                // 诚实定级铁律：社区克隆卡未经本机回测过闸前统一暂定 A 级、平直线，杜绝未验真先戴 SSS 金标
+                tier: "A".into(),
+                name: found["name"].as_str().unwrap_or("社区开源策略").to_owned(),
+                // 强制安全初始态：待启动、配额 0%、孵化归零、王冠归零
+                status: "READY".into(),
+                gates_label: format!("待本机实测定级（社区参考 {ref_tier} · AST 已过）"),
+                prompt_dna: found["prompt_dna"]
+                    .as_str()
+                    .unwrap_or("开源社区策略配方")
+                    .to_owned(),
+                models: format!(
+                    "社区开源配方 · {}",
+                    found["license"].as_str().unwrap_or("Apache-2.0")
+                ),
+                data_deps: deps_label,
+                market_scope: format!(
+                    "中国市场 · {} 社区开源",
+                    found["category"].as_str().unwrap_or("量化研究")
+                ),
+                cagr: 0.0,
+                oos_sharpe: 0.0,
+                max_dd: 0.0,
+                corr: 0.0,
+                quota: 0,
+                params: studio_sandbox::count_strategy_params(&clean_code) as i64,
+                code: clean_code,
+                custom_gates: default_custom_gates(),
+                annual_returns: Vec::new(),
+                spark_points: vec![1.0, 1.0],
+                created_at: now_date(),
+                incubation_days: 0,
+                incubation_nav: 1.0,
+                incubation_max_dd: 0.0,
+                incubation_last_date: String::new(),
+                incubation_log: vec![],
+                crown_verified: false,
+                origin_tag: format!("🌐 社区卡牌库 · {author}"),
+                community_source_id: cid_target,
+            };
+            let body = serde_json::to_string(&new_card).map_err(|_| failure())?;
+            db.execute(
+                "INSERT INTO strategy_cards(id,body_json,created_at) VALUES(?1,?2,?3)",
+                params![new_card.id, body, new_card.created_at],
+            )
+            .map_err(|_| failure())?;
+
+            let cards: Vec<StrategyCard> = load_json_rows(
+                db,
+                "SELECT body_json FROM strategy_cards ORDER BY created_at DESC, id ASC",
+            )?;
+            let updated_comm = build_community_snapshot(db, market_cfg)?;
+            Ok(json!({
+                "id": new_id,
+                "already_existed": false,
+                "missing_modules": found["missing_modules"],
+                "strategies": cards,
+                "community": updated_comm,
+            }))
+        })
+        .await?;
+    Ok(Json(res))
+}
+
+pub(super) async fn post_sync_community_cards(
+    State(state): State<AppState>,
+) -> Result<Json<Value>, AppError> {
+    let market_cfg = state.config.market_key.is_some();
+    match studio_community::fetch_remote_community_index(&state.config.model_client).await {
+        Ok(remote_items) => {
+            let count = remote_items.len();
+            let payload = json!({
+                "synced": true,
+                "synced_at": now_iso(),
+                "items": remote_items,
+            });
+            let snap = store_of(&state)
+                .run(move |db| {
+                    ensure_seeded(db)?;
+                    set_kv(db, "community_remote_cards", &payload)?;
+                    build_community_snapshot(db, market_cfg)
+                })
+                .await?;
+            Ok(Json(json!({
+                "synced_remote": true,
+                "message": format!("✓ 已从官方开源索引同步 {count} 张社区配方卡（全部通过本机 AST 安审）"),
+                "community": snap,
+            })))
+        }
+        Err(_) => {
+            let snap = store_of(&state)
+                .run(move |db| {
+                    ensure_seeded(db)?;
+                    build_community_snapshot(db, market_cfg)
+                })
+                .await?;
+            Ok(Json(json!({
+                "synced_remote": false,
+                "message": "当前处于离线模式或远程开源索引尚未发布，已为您展示内置 10 张官方精选开源卡",
+                "community": snap,
+            })))
+        }
+    }
+}

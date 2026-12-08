@@ -1,0 +1,1253 @@
+import 'package:flutter/material.dart';
+import '../api.dart';
+import '../state/studio_store.dart';
+import '../theme/studio_theme.dart';
+
+/// 8. ⚙ 模型与数据源设置：
+/// - 左栏：LLMGateway 2×2 模型卡 + 添加自定义接口 + 策略路由 + 配置式「投研部成员」2×2 矩阵（与投研部双向同步）+ 5 题黄金冒烟回归
+/// - 右栏：SparkData 官方数据源（验证点亮 8 大模块 / 197 接口）+ 多市场 Profile 插件化 + Webhook 与合规边界锁（无重复主题大卡）
+class SettingsPage extends StatefulWidget {
+  final StudioStore store;
+  final StudioPalette p;
+
+  const SettingsPage({super.key, required this.store, required this.p});
+
+  @override
+  State<SettingsPage> createState() => _SettingsPageState();
+}
+
+class _SettingsPageState extends State<SettingsPage> {
+  final _sdKeyCtrl = TextEditingController();
+  final _whUrlCtrl = TextEditingController();
+  String _whChannel = 'feishu';
+  bool _showKey = false;
+  List<JsonMap> _smokeResults = [];
+  bool _smoking = false;
+  bool _whTesting = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _whChannel = '${widget.store.webhookConfig['channel'] ?? 'feishu'}';
+    widget.store.onSaveSettings = _handleTopbarSave;
+  }
+
+  @override
+  void didUpdateWidget(covariant SettingsPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    widget.store.onSaveSettings = _handleTopbarSave;
+  }
+
+  Future<void> _handleTopbarSave() async {
+    final s = widget.store;
+    bool didAct = false;
+    final keyText = _sdKeyCtrl.text.trim();
+    if (keyText.isNotEmpty) {
+      await s.saveSparkDataKey(keyText);
+      if (mounted) _sdKeyCtrl.clear();
+      didAct = true;
+    }
+    final whUrl = _whUrlCtrl.text.trim();
+    if (whUrl.isNotEmpty) {
+      final ok = await s.saveWebhookConfig(channel: _whChannel, url: whUrl, enabled: true);
+      if (ok && mounted) _whUrlCtrl.clear();
+      didAct = true;
+    }
+    if (!didAct) {
+      s.showToast('✓ 当前全部模型网关、路由与数据源配置均已实时落盘至本机 0o600 隔离存储');
+    }
+  }
+
+  List<String> _dynamicModelChoices(StudioStore s, {bool includeDebate = false}) {
+    final list = List<String>.from(s.availableModelNames);
+    if (includeDebate && !list.contains('异构双模型')) {
+      list.add('异构双模型');
+    }
+    return list;
+  }
+
+  @override
+  void dispose() {
+    if (widget.store.onSaveSettings == _handleTopbarSave) {
+      widget.store.onSaveSettings = null;
+    }
+    _sdKeyCtrl.dispose();
+    _whUrlCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _runSmoke() async {
+    setState(() => _smoking = true);
+    final res = await widget.store.runSmokeTest();
+    if (mounted) {
+      setState(() {
+        _smokeResults = res;
+        _smoking = false;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = widget.store;
+    final p = widget.p;
+    final routes = s.roleRoutes;
+    final forbidSame = routes['forbid_same_family'] != false;
+    final onExperts = s.researchExperts.where((e) => e['awake'] == true).length;
+    final modules = objects(s.dataHub['modules']);
+
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(22, 16, 22, 24),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 1460),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  // ==================== 左栏：AI 模型热插拔网关 + 角色路由与投研部成员 ====================
+                  Expanded(
+                    flex: 108,
+                    child: Column(
+                      children: [
+                        StudioPanel(
+                          p: p,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 6,
+                                alignment: WrapAlignment.spaceBetween,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Wrap(
+                                        spacing: 8,
+                                        crossAxisAlignment: WrapCrossAlignment.center,
+                                        children: [
+                                          Text('AI 模型热插拔网关（LLMGateway）', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: p.textPrimary)),
+                                          MiniTag.tone(p, '${s.providers.length}/8 网关 · 自由增删', 'violet'),
+                                        ],
+                                      ),
+                                      Text('自带任意模型 Key 或本地 Ollama 即可开工；最多配置 8 个，Key 仅加密落盘本机 0o600 文件', style: TextStyle(fontSize: 11.2, color: p.textMuted)),
+                                    ],
+                                  ),
+                                  Wrap(
+                                    spacing: 7,
+                                    runSpacing: 6,
+                                    children: [
+                                      Tooltip(
+                                        message: '一键还原 4 个内置默认 AI 模型网关（保留匹配网关的本机密钥）',
+                                        child: StudioBtn(
+                                          p: p,
+                                          label: '↺ 恢复默认',
+                                          onTap: () => s.resetDefaultProviders(),
+                                        ),
+                                      ),
+                                      Tooltip(
+                                        message: s.providers.length >= 8 ? '已达 8 个模型网关上限，请先删除任意卡片' : '新增自定义 OpenAI 兼容模型网关（最多 8 个）',
+                                        child: StudioBtn(
+                                          p: p,
+                                          label: '＋ 添加模型 (${s.providers.length}/8)',
+                                          variant: 'violet',
+                                          onTap: () {
+                                            if (s.providers.length >= 8) {
+                                              s.showToast('AI 模型网关最多支持配置 8 个，请先删除任意模型卡片或点击「恢复默认」');
+                                              return;
+                                            }
+                                            _openAddProviderDialog(context, s, p);
+                                          },
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 12),
+                              GridView.builder(
+                                shrinkWrap: true,
+                                physics: const NeverScrollableScrollPhysics(),
+                                itemCount: s.providers.length,
+                                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                                  crossAxisCount: 2,
+                                  mainAxisSpacing: 10,
+                                  crossAxisSpacing: 10,
+                                  mainAxisExtent: 158,
+                                ),
+                                itemBuilder: (context, idx) {
+                                  final pr = s.providers[idx];
+                                  final isLocal = pr['is_local'] == true;
+                                  final keyReady = isLocal || pr['key_configured'] == true;
+                                  final keyMask = '${pr['key_mask'] ?? (isLocal ? '本机免 Key' : '未配置（点击配置 Key）')}';
+                                  return Container(
+                                    padding: const EdgeInsets.all(11),
+                                    decoration: BoxDecoration(
+                                      color: p.elevated,
+                                      borderRadius: BorderRadius.circular(11),
+                                      border: Border.all(
+                                        color: isLocal
+                                            ? p.cyanLine
+                                            : (keyReady ? p.emeraldLine : p.borderStrong),
+                                      ),
+                                    ),
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                      children: [
+                                        Row(
+                                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                          children: [
+                                            Expanded(
+                                              child: Row(
+                                                children: [
+                                                  StudioDot(
+                                                    color: isLocal
+                                                        ? p.cyan
+                                                        : (keyReady ? p.emerald : p.amber),
+                                                    size: 7,
+                                                  ),
+                                                  const SizedBox(width: 6),
+                                                  Expanded(
+                                                    child: Text(
+                                                      '${pr['name']}',
+                                                      overflow: TextOverflow.ellipsis,
+                                                      style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: p.textPrimary),
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                            const SizedBox(width: 6),
+                                            MiniTag.tone(
+                                              p,
+                                              isLocal
+                                                  ? '本机 · ¥0'
+                                                  : (keyReady ? '✓ 已配 Key · ${pr['latency_ms']}ms' : '待配 Key'),
+                                              isLocal ? 'cyan' : (keyReady ? 'green' : 'amber'),
+                                            ),
+                                          ],
+                                        ),
+                                        Text('${pr['base_url']} · ${pr['model_id']}', style: TextStyle(fontSize: 10.6, color: p.textMuted), overflow: TextOverflow.ellipsis),
+                                        Text(
+                                          '凭据：$keyMask · ${pr['role_hint'] ?? ''}',
+                                          maxLines: 2,
+                                          softWrap: true,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(fontSize: 10.5, color: keyReady ? p.textSecondary : p.amber, height: 1.32),
+                                        ),
+                                        Wrap(
+                                          spacing: 5,
+                                          runSpacing: 5,
+                                          alignment: WrapAlignment.spaceBetween,
+                                          crossAxisAlignment: WrapCrossAlignment.center,
+                                          children: [
+                                            Tooltip(
+                                              message: s.providers.length <= 1 ? '至少须保留 1 个 AI 模型网关' : '删除该模型网关卡片',
+                                              child: InkWell(
+                                                onTap: () {
+                                                  if (s.providers.length <= 1) {
+                                                    s.showToast('至少须保留 1 个 AI 模型网关，无法全部删除');
+                                                    return;
+                                                  }
+                                                  _confirmDeleteProvider(context, s, p, pr);
+                                                },
+                                                borderRadius: BorderRadius.circular(7),
+                                                child: Container(
+                                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                                                  decoration: BoxDecoration(
+                                                    color: s.providers.length <= 1 ? p.input : p.coralSoft.withValues(alpha: p.isDark ? 0.45 : 0.65),
+                                                    borderRadius: BorderRadius.circular(7),
+                                                    border: Border.all(
+                                                      color: s.providers.length <= 1 ? p.borderSubtle : p.coralLine,
+                                                    ),
+                                                  ),
+                                                  child: Row(
+                                                    mainAxisSize: MainAxisSize.min,
+                                                    children: [
+                                                      Icon(
+                                                        Icons.delete_outline_rounded,
+                                                        size: 13,
+                                                        color: s.providers.length <= 1 ? p.textMuted : p.coral,
+                                                      ),
+                                                      const SizedBox(width: 2),
+                                                      Text(
+                                                        '删除',
+                                                        style: TextStyle(
+                                                          fontSize: 10.4,
+                                                          fontWeight: FontWeight.w700,
+                                                          color: s.providers.length <= 1 ? p.textMuted : p.coral,
+                                                        ),
+                                                      ),
+                                                    ],
+                                                  ),
+                                                ),
+                                              ),
+                                            ),
+                                            StudioBtn(
+                                              p: p,
+                                              label: isLocal ? '⚙ 编辑模型' : '⚙ 配置 Key',
+                                              variant: keyReady ? 'default' : 'violet',
+                                              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+                                              onTap: () => _openEditProviderDialog(context, s, p, pr),
+                                            ),
+                                            StudioBtn(
+                                              p: p,
+                                              label: '⚡ 测连通',
+                                              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+                                              onTap: () => s.pingProvider('${pr['id']}'),
+                                            ),
+                                          ],
+                                        ),
+                                      ],
+                                    ),
+                                  );
+                                },
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+
+                        // 多模型角色路由 + 配置式「投研部成员」2×2 矩阵 + 防自审与 5 题冒烟回归
+                        StudioPanel(
+                          p: p,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                children: [
+                                  Text('多模型角色路由与质量门禁', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: p.textPrimary)),
+                                  MiniTag.tone(p, '可热切换 · 零重启生效', 'green'),
+                                ],
+                              ),
+                              const SizedBox(height: 10),
+                              _routeRow(
+                                p,
+                                s,
+                                '策略撰稿主脑',
+                                '生成与改写策略代码',
+                                '${routes['writer'] ?? 'DeepSeek-R1'}',
+                                (v) => s.saveRoleRoutes({...routes, 'writer': v}),
+                              ),
+                              const SizedBox(height: 8),
+                              _routeRow(
+                                p,
+                                s,
+                                '独立红队审计',
+                                '排查未来函数与边界漏洞',
+                                '${routes['reviewer'] ?? 'Gemini 2.5 Pro'}',
+                                (v) => s.saveRoleRoutes({...routes, 'reviewer': v}),
+                              ),
+                              const SizedBox(height: 8),
+                              _routeRow(
+                                p,
+                                s,
+                                '精简压参模型',
+                                '多模型协同压缩自由参数防过拟合',
+                                '${routes['optimizer'] ?? 'Qwen-Max'}',
+                                (v) => s.saveRoleRoutes({...routes, 'optimizer': v}),
+                              ),
+                              const SizedBox(height: 12),
+
+                              // ★ 配置式「投研部成员」2×2 专家团矩阵（与投研部 1:1 双向实时同步！） ★
+                              Container(
+                                padding: const EdgeInsets.all(12),
+                                decoration: BoxDecoration(
+                                  color: p.elevated,
+                                  borderRadius: BorderRadius.circular(11),
+                                  border: Border.all(color: p.borderSubtle),
+                                ),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Wrap(
+                                      spacing: 8,
+                                      runSpacing: 6,
+                                      alignment: WrapAlignment.spaceBetween,
+                                      crossAxisAlignment: WrapCrossAlignment.center,
+                                      children: [
+                                        Wrap(
+                                          spacing: 8,
+                                          runSpacing: 4,
+                                          crossAxisAlignment: WrapCrossAlignment.center,
+                                          children: [
+                                            Text('投研部成员', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: p.textPrimary)),
+                                            MiniTag.tone(p, '$onExperts/${s.researchExperts.length} 已唤醒 · 与投研部同步', 'cyan'),
+                                          ],
+                                        ),
+                                        StudioBtn(
+                                          p: p,
+                                          label: '＋ 新增投研成员',
+                                          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                                          onTap: () => _openAddExpertDialog(context, s, p),
+                                        ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 4),
+                                    Text('按成员独立开关并指派专属模型，修改后即时同步至「投研部 · DIY 投研专家团」', style: TextStyle(fontSize: 11, color: p.textMuted)),
+                                    const SizedBox(height: 9),
+                                    GridView.builder(
+                                      shrinkWrap: true,
+                                      physics: const NeverScrollableScrollPhysics(),
+                                      itemCount: s.researchExperts.length,
+                                      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                                        crossAxisCount: 2,
+                                        mainAxisSpacing: 8,
+                                        crossAxisSpacing: 8,
+                                        mainAxisExtent: 112,
+                                      ),
+                                      itemBuilder: (context, idx) {
+                                        final exp = s.researchExperts[idx];
+                                        final on = exp['enabled'] == true;
+                                        final awake = exp['awake'] == true;
+                                        final modName = '${exp['module_name'] ?? '基础行情'}';
+                                        final modActive = exp['module_unlocked'] == true && exp['module_enabled'] == true;
+                                        final isCustom = exp['is_custom'] == true;
+                                        final choices = _dynamicModelChoices(s, includeDebate: true);
+                                        final curMod = choices.contains(exp['model']) ? '${exp['model']}' : choices.first;
+                                        return Container(
+                                          padding: const EdgeInsets.all(9),
+                                          decoration: BoxDecoration(
+                                            color: p.surface,
+                                            borderRadius: BorderRadius.circular(9),
+                                            border: Border.all(
+                                              color: awake
+                                                  ? p.cyanLine
+                                                  : (on && !modActive ? p.amberLine : p.borderSubtle),
+                                            ),
+                                          ),
+                                          child: Column(
+                                            crossAxisAlignment: CrossAxisAlignment.start,
+                                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                            children: [
+                                              Row(
+                                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                                children: [
+                                                  Expanded(
+                                                    child: Column(
+                                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                                      children: [
+                                                        Text('${exp['name']}', style: TextStyle(fontSize: 12.2, fontWeight: FontWeight.w700, color: on ? p.textPrimary : p.textMuted), overflow: TextOverflow.ellipsis),
+                                                        Text('原料：$modName · ${exp['role_desc'] ?? ''}', style: TextStyle(fontSize: 10.1, color: p.textMuted), overflow: TextOverflow.ellipsis),
+                                                      ],
+                                                    ),
+                                                  ),
+                                                  Switch(
+                                                    value: on,
+                                                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                                    onChanged: (v) => s.toggleResearchExpert('${exp['id']}', v),
+                                                  ),
+                                                ],
+                                              ),
+                                              Row(
+                                                children: [
+                                                  Expanded(
+                                                    child: SizedBox(
+                                                      height: 28,
+                                                      child: DropdownButtonFormField<String>(
+                                                        initialValue: curMod,
+                                                        isDense: true,
+                                                        decoration: InputDecoration(
+                                                          contentPadding: const EdgeInsets.symmetric(horizontal: 7, vertical: 0),
+                                                          filled: true,
+                                                          fillColor: p.input,
+                                                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(6)),
+                                                        ),
+                                                        items: choices.map((m) => DropdownMenuItem(value: m, child: Text(m, style: const TextStyle(fontSize: 11)))).toList(),
+                                                        onChanged: (v) {
+                                                          if (v != null) s.updateResearchExpertModel('${exp['id']}', v);
+                                                        },
+                                                      ),
+                                                    ),
+                                                  ),
+                                                  const SizedBox(width: 6),
+                                                  if (isCustom)
+                                                    InkWell(
+                                                      onTap: () => s.deleteResearchExpert('${exp['id']}'),
+                                                      child: Icon(Icons.delete_outline, size: 16, color: p.coral),
+                                                    )
+                                                  else
+                                                    MiniTag.tone(
+                                                      p,
+                                                      awake ? '✓ 已唤醒' : (on ? '🔒 需原料卡' : '已停用'),
+                                                      awake ? 'cyan' : (on ? 'amber' : 'muted'),
+                                                    ),
+                                                ],
+                                              ),
+                                            ],
+                                          ),
+                                        );
+                                      },
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(height: 10),
+
+                              // 禁止同家族模型互审开关 + 5 题黄金冒烟回归
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                                decoration: BoxDecoration(color: p.elevated, borderRadius: BorderRadius.circular(10), border: Border.all(color: p.borderSubtle)),
+                                child: Row(
+                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                  children: [
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          Text('禁止同家族模型互审（防幻觉自证）', style: TextStyle(fontSize: 12.4, fontWeight: FontWeight.w700, color: p.textPrimary)),
+                                          Text('撰稿与红队审计使用异构模型，提升风控与合规交叉把关质量', style: TextStyle(fontSize: 11, color: p.textMuted)),
+                                        ],
+                                      ),
+                                    ),
+                                    Switch(
+                                      value: forbidSame,
+                                      onChanged: (v) => s.saveRoleRoutes({...routes, 'forbid_same_family': v}),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(height: 10),
+
+                              Container(
+                                padding: const EdgeInsets.all(11),
+                                decoration: BoxDecoration(color: p.elevated, borderRadius: BorderRadius.circular(10), border: Border.all(color: p.borderStrong)),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(
+                                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                      children: [
+                                        Expanded(
+                                          child: Text('模型替换「5 题黄金冒烟回归」', style: TextStyle(fontSize: 12.6, fontWeight: FontWeight.w700, color: p.textPrimary)),
+                                        ),
+                                        const SizedBox(width: 8),
+                                        StudioBtn(
+                                          p: p,
+                                          label: _smoking ? '回归验证中...' : '▶ 一键跑 5 题验收',
+                                          variant: 'emerald',
+                                          onTap: _smoking ? null : _runSmoke,
+                                        ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 8),
+                                    Wrap(
+                                      spacing: 6,
+                                      runSpacing: 6,
+                                      children: _smokeResults.isEmpty
+                                          ? const [
+                                              '结构化 JSON 契约',
+                                              'AST 安全沙箱与零凭据',
+                                              '无未来函数与 T+1',
+                                              'A股中性合规口径',
+                                              '三维归因与记忆回灌',
+                                            ].map((label) => MiniTag.tone(p, '○ 待验收 · $label', 'muted')).toList()
+                                          : _smokeResults
+                                              .map((c) => MiniTag.tone(p, '${c['passed'] == true ? '✓ ' : '✕ '}${c['label']}', c['passed'] == true ? 'green' : 'red'))
+                                              .toList(),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 14),
+
+                  // ==================== 右栏：SparkData 官方数据源 + 多市场规则与 Webhook（无重复主题卡） ====================
+                  Expanded(
+                    flex: 92,
+                    child: Column(
+                      children: [
+                        StudioPanel(
+                          p: p,
+                          borderColor: p.cyanLine,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 6,
+                                alignment: WrapAlignment.spaceBetween,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  Wrap(
+                                    spacing: 8,
+                                    runSpacing: 4,
+                                    crossAxisAlignment: WrapCrossAlignment.center,
+                                    children: [
+                                      Text('SparkData 官方数据源连接', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: p.textPrimary)),
+                                      MiniTag.tone(
+                                        p,
+                                        s.marketConfigured
+                                            ? '✓ 已验证 · ${modules.where((m) => m['unlocked'] == true).length}/${modules.length} 模块已开通'
+                                            : '免 Key 公开池预览',
+                                        s.marketConfigured ? 'green' : 'amber',
+                                      ),
+                                    ],
+                                  ),
+                                  MiniTag.tone(p, 'https://spark-data.cn/data', 'gold'),
+                                ],
+                              ),
+                              const SizedBox(height: 5),
+                              Text('填入 SPARKDATA_API_KEY 即可解锁现网 8 大模块 / 197 结构化接口（密钥仅加密存于本机 0o600 文件）', style: TextStyle(fontSize: 11.4, color: p.textMuted)),
+                              const SizedBox(height: 10),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: TextField(
+                                      controller: _sdKeyCtrl,
+                                      obscureText: !_showKey,
+                                      style: TextStyle(fontSize: 12, color: p.textPrimary),
+                                      decoration: InputDecoration(
+                                        hintText: s.marketConfigured ? '已加密配置（留空点保存可切回免 Key 模式）' : '输入 SPARKDATA_API_KEY...',
+                                        filled: true,
+                                        fillColor: p.input,
+                                        isDense: true,
+                                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  StudioBtn(p: p, label: _showKey ? '隐藏' : '显示', onTap: () => setState(() => _showKey = !_showKey)),
+                                  const SizedBox(width: 6),
+                                  StudioBtn(
+                                    p: p,
+                                    label: '⚡ 验证并点亮 8 模块',
+                                    variant: 'cta',
+                                    onTap: () async {
+                                      await s.saveSparkDataKey(_sdKeyCtrl.text);
+                                      if (mounted) _sdKeyCtrl.clear();
+                                    },
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 10),
+                              Wrap(
+                                spacing: 7,
+                                runSpacing: 7,
+                                children: modules.map((m) {
+                                  final unlocked = m['unlocked'] == true;
+                                  final enabled = m['enabled'] == true;
+                                  final label = !unlocked
+                                      ? '🔒 ${m['name']}'
+                                      : (enabled ? '✓ ${m['name']}' : '○ ${m['name']} (待点亮)');
+                                  final tone = !unlocked ? 'amber' : (enabled ? 'green' : 'cyan');
+                                  return MiniTag.tone(p, label, tone);
+                                }).toList(),
+                              ),
+                              const SizedBox(height: 12),
+                              Container(
+                                padding: const EdgeInsets.all(10),
+                                decoration: BoxDecoration(color: p.elevated, borderRadius: BorderRadius.circular(9), border: Border.all(color: p.borderSubtle)),
+                                child: Row(
+                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                  children: [
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          Text('本地 SQLite 资产金库与 BYOD 数据底座', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.textPrimary)),
+                                          Text('目录：${s.dataDir} · 本地 SQLite 复权缓存与交割单 CSV 对账', style: TextStyle(fontSize: 10.8, color: p.textMuted)),
+                                        ],
+                                      ),
+                                    ),
+                                    StudioBtn(p: p, label: '刷新快照', onTap: () => s.syncDataHub()),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+
+                        // 多市场规则适配器（Market Profile）& Webhook 合规锁
+                        StudioPanel(
+                          p: p,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 6,
+                                alignment: WrapAlignment.spaceBetween,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  Wrap(
+                                    spacing: 8,
+                                    runSpacing: 4,
+                                    crossAxisAlignment: WrapCrossAlignment.center,
+                                    children: [
+                                      Text('多市场规则适配器 & 信号通知', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: p.textPrimary)),
+                                      MiniTag.tone(p, 'Market Profile 插件化', 'cyan'),
+                                    ],
+                                  ),
+                                  StudioBtn(p: p, label: '＋ 新建市场 Profile', onTap: () => _openAddProfileDialog(context, s, p)),
+                                ],
+                              ),
+                              const SizedBox(height: 10),
+                              ...s.marketProfiles.map((mp) {
+                                final act = mp['active'] == true;
+                                final mpId = '${mp['id'] ?? ''}';
+                                return Container(
+                                  width: double.infinity,
+                                  margin: const EdgeInsets.only(bottom: 8),
+                                  padding: const EdgeInsets.all(11),
+                                  decoration: BoxDecoration(
+                                    color: p.elevated,
+                                    borderRadius: BorderRadius.circular(10),
+                                    border: Border.all(color: act ? p.emeraldLine : p.borderSubtle),
+                                  ),
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Row(
+                                        children: [
+                                          Expanded(
+                                            child: Text(
+                                              '${mp['name']}',
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(fontSize: 12.8, fontWeight: FontWeight.w700, color: p.textPrimary),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 6),
+                                          if (act)
+                                            MiniTag.tone(p, '✓ 当前生效', 'green')
+                                          else ...[
+                                            StudioBtn(
+                                              p: p,
+                                              label: '设为生效',
+                                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                              onTap: () => s.activateMarketProfile(mpId),
+                                            ),
+                                            if (s.marketProfiles.length > 1) ...[
+                                              const SizedBox(width: 5),
+                                              StudioBtn(
+                                                p: p,
+                                                label: '删除',
+                                                variant: 'coral',
+                                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                                onTap: () => s.deleteMarketProfile(mpId),
+                                              ),
+                                            ],
+                                          ],
+                                        ],
+                                      ),
+                                      const SizedBox(height: 3),
+                                      Text('${mp['summary']}', style: TextStyle(fontSize: 11.2, color: p.textSecondary)),
+                                    ],
+                                  ),
+                                );
+                              }),
+                              const SizedBox(height: 8),
+                              // L1 本机 0o600 加密 Webhook 通知真实配置区
+                              Builder(
+                                builder: (_) {
+                                  final wh = s.webhookConfig;
+                                  final whEnabled = wh['enabled'] == true;
+                                  final whConfigured = wh['configured'] == true;
+                                  final whMasked = '${wh['masked_url'] ?? ''}';
+                                  final curChannel = const ['feishu', 'dingtalk', 'wecom', 'custom'].contains(_whChannel)
+                                      ? _whChannel
+                                      : 'feishu';
+                                  return Container(
+                                    width: double.infinity,
+                                    padding: const EdgeInsets.all(11),
+                                    decoration: BoxDecoration(
+                                      color: p.elevated,
+                                      borderRadius: BorderRadius.circular(10),
+                                      border: Border.all(color: whEnabled ? p.emeraldLine : p.borderSubtle),
+                                    ),
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Row(
+                                          children: [
+                                            Expanded(
+                                              child: Text(
+                                                'L1 本机 Webhook 信号推送（0o600 隔离存储）',
+                                                style: TextStyle(fontSize: 12.4, fontWeight: FontWeight.w700, color: p.textPrimary),
+                                              ),
+                                            ),
+                                            MiniTag.tone(
+                                              p,
+                                              whEnabled && whConfigured ? '已启用' : (whConfigured ? '已配置待开启' : '未配置'),
+                                              whEnabled && whConfigured ? 'green' : 'muted',
+                                            ),
+                                          ],
+                                        ),
+                                        const SizedBox(height: 4),
+                                        Text(
+                                          whConfigured
+                                              ? '已加密保存：$whMasked（仅本机直发，绝不写入 SQLite 备份）'
+                                              : '配置飞书 / 钉钉 / 企业微信机器人 Webhook，接收 15:15 盘后孵化战报与信号摘要',
+                                          style: TextStyle(fontSize: 10.8, color: p.textMuted),
+                                        ),
+                                        const SizedBox(height: 8),
+                                        Row(
+                                          children: [
+                                            SizedBox(
+                                              width: 120,
+                                              child: DropdownButtonFormField<String>(
+                                                initialValue: curChannel,
+                                                isExpanded: true,
+                                                dropdownColor: p.surface,
+                                                style: TextStyle(fontSize: 11.6, color: p.textPrimary),
+                                                decoration: InputDecoration(
+                                                  isDense: true,
+                                                  filled: true,
+                                                  fillColor: p.input,
+                                                  contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+                                                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                                                ),
+                                                items: const [
+                                                  DropdownMenuItem(value: 'feishu', child: Text('飞书')),
+                                                  DropdownMenuItem(value: 'dingtalk', child: Text('钉钉')),
+                                                  DropdownMenuItem(value: 'wecom', child: Text('企业微信')),
+                                                  DropdownMenuItem(value: 'custom', child: Text('自定义')),
+                                                ],
+                                                onChanged: (v) {
+                                                  if (v != null) setState(() => _whChannel = v);
+                                                },
+                                              ),
+                                            ),
+                                            const SizedBox(width: 6),
+                                            Expanded(
+                                              child: TextField(
+                                                controller: _whUrlCtrl,
+                                                style: TextStyle(fontSize: 11.6, color: p.textPrimary),
+                                                decoration: InputDecoration(
+                                                  hintText: whConfigured ? '输入新 Webhook URL 覆盖，或留空切换开关…' : 'https://open.feishu.cn/open-apis/bot/v2/hook/...',
+                                                  hintStyle: TextStyle(fontSize: 11, color: p.textMuted),
+                                                  isDense: true,
+                                                  filled: true,
+                                                  fillColor: p.input,
+                                                  contentPadding: const EdgeInsets.symmetric(horizontal: 9, vertical: 8),
+                                                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                                                ),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                        const SizedBox(height: 8),
+                                        Wrap(
+                                          spacing: 6,
+                                          runSpacing: 6,
+                                          children: [
+                                            StudioBtn(
+                                              p: p,
+                                              label: '保存 Webhook',
+                                              variant: 'emerald',
+                                              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                                              onTap: () async {
+                                                final u = _whUrlCtrl.text.trim();
+                                                final ok = await s.saveWebhookConfig(
+                                                  channel: curChannel,
+                                                  url: u.isEmpty ? null : u,
+                                                  enabled: u.isNotEmpty ? true : whEnabled,
+                                                );
+                                                if (ok && mounted) _whUrlCtrl.clear();
+                                              },
+                                            ),
+                                            if (whConfigured)
+                                              StudioBtn(
+                                                p: p,
+                                                label: whEnabled ? '暂停推送' : '开启推送',
+                                                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                                                onTap: () => s.saveWebhookConfig(enabled: !whEnabled),
+                                              ),
+                                            StudioBtn(
+                                              p: p,
+                                              label: _whTesting ? '发送中…' : '⚡ 发送测试推送',
+                                              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                                              onTap: _whTesting
+                                                  ? null
+                                                  : () async {
+                                                      setState(() => _whTesting = true);
+                                                      await s.testWebhook(
+                                                        channel: curChannel,
+                                                        url: _whUrlCtrl.text.trim(),
+                                                      );
+                                                      if (mounted) setState(() => _whTesting = false);
+                                                    },
+                                            ),
+                                            if (whConfigured)
+                                              StudioBtn(
+                                                p: p,
+                                                label: '清除',
+                                                variant: 'coral',
+                                                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                                                onTap: () => s.saveWebhookConfig(clearUrl: true),
+                                              ),
+                                          ],
+                                        ),
+                                      ],
+                                    ),
+                                  );
+                                },
+                              ),
+                              const SizedBox(height: 8),
+                              Container(
+                                padding: const EdgeInsets.all(11),
+                                decoration: BoxDecoration(color: p.amberSoft, borderRadius: BorderRadius.circular(10), border: Border.all(color: p.amberLine)),
+                                child: Text(
+                                  '🔒 合规与资金安全边界：SparkData Studio 仅作为个人本地量化投研与策略验证工具，绝不托管任何券商账号密码，不提供无风控直连代客下单；实盘执行仅支持 Webhook 信号推送或导出含硬编码风控熔断阀的 QMT / Ptrade 模板。',
+                                  style: TextStyle(fontSize: 11.4, color: p.textSecondary, height: 1.55),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              ComplianceDisclaimerBar(p: p),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _routeRow(StudioPalette p, StudioStore s, String label, String desc, String value, ValueChanged<String> onChanged) {
+    final choices = _dynamicModelChoices(s);
+    final cur = choices.contains(value) ? value : choices.first;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+      decoration: BoxDecoration(color: p.elevated, borderRadius: BorderRadius.circular(10), border: Border.all(color: p.borderSubtle)),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 152,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(label, style: TextStyle(fontSize: 12.4, fontWeight: FontWeight.w700, color: p.textPrimary)),
+                Text(desc, style: TextStyle(fontSize: 10.6, color: p.textMuted)),
+              ],
+            ),
+          ),
+          Expanded(
+            child: DropdownButtonFormField<String>(
+              key: ValueKey('route_$label-$cur-${choices.length}'),
+              initialValue: cur,
+              isDense: true,
+              decoration: InputDecoration(
+                filled: true,
+                fillColor: p.input,
+                contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+              ),
+              items: choices.map((m) => DropdownMenuItem(value: m, child: Text(m, style: const TextStyle(fontSize: 12)))).toList(),
+              onChanged: (v) {
+                if (v != null) onChanged(v);
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _openEditProviderDialog(BuildContext context, StudioStore s, StudioPalette p, JsonMap pr) async {
+    final isLocal = pr['is_local'] == true;
+    final urlCtrl = TextEditingController(text: '${pr['base_url'] ?? ''}');
+    final modCtrl = TextEditingController(text: '${pr['model_id'] ?? ''}');
+    final keyCtrl = TextEditingController();
+    bool showSecret = false;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setS) => AlertDialog(
+          backgroundColor: p.surface,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+            side: BorderSide(color: p.borderStrong),
+          ),
+          title: Text(
+            '⚙ 配置模型网关：${pr['name']}',
+            style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: p.textPrimary),
+          ),
+          content: ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 440),
+            child: SingleChildScrollView(
+              child: SizedBox(
+                width: 440,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '密钥将单独保存在本机 0o600 配置文件中，不写入业务库也不包含在常规导出备份里。Windows 用户请勿将本机配置目录同步至公有网盘。',
+                      style: TextStyle(fontSize: 11.4, color: p.textSecondary, height: 1.45),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: urlCtrl,
+                      decoration: const InputDecoration(labelText: 'Base URL（远程须为 HTTPS，本机允许 HTTP）', isDense: true),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: modCtrl,
+                      decoration: const InputDecoration(labelText: '模型 ID（如 deepseek-reasoner / gemini-2.5-pro / qwen-max）', isDense: true),
+                    ),
+                    if (!isLocal) ...[
+                      const SizedBox(height: 10),
+                      TextField(
+                        controller: keyCtrl,
+                        obscureText: !showSecret,
+                        decoration: InputDecoration(
+                          labelText: 'API Key（留空表示保留现有密钥）',
+                          hintText: '${pr['key_mask'] ?? '输入该模型服务的 API Key'}',
+                          isDense: true,
+                          suffixIcon: IconButton(
+                            icon: Icon(showSecret ? Icons.visibility_off : Icons.visibility, size: 17),
+                            onPressed: () => setS(() => showSecret = !showSecret),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ),
+          actions: [
+            if (!isLocal && pr['key_configured'] == true)
+              TextButton(
+                onPressed: () async {
+                  await s.updateProviderCredentials('${pr['id']}', clearKey: true);
+                  if (ctx.mounted) Navigator.pop(ctx);
+                },
+                child: Text('清除已有 Key', style: TextStyle(color: p.coral)),
+              ),
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+            FilledButton(
+              onPressed: () async {
+                final ok = await s.updateProviderCredentials(
+                  '${pr['id']}',
+                  baseUrl: urlCtrl.text.trim(),
+                  modelId: modCtrl.text.trim(),
+                  apiKey: keyCtrl.text.trim().isEmpty ? null : keyCtrl.text.trim(),
+                );
+                if (ok && ctx.mounted) Navigator.pop(ctx);
+              },
+              child: const Text('保存配置'),
+            ),
+          ],
+        ),
+      ),
+    );
+    urlCtrl.dispose();
+    modCtrl.dispose();
+    keyCtrl.dispose();
+  }
+
+  void _confirmDeleteProvider(BuildContext context, StudioStore s, StudioPalette p, JsonMap pr) {
+    final name = '${pr['name'] ?? pr['id']}';
+    final id = '${pr['id'] ?? ''}';
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: p.surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: BorderSide(color: p.coralLine),
+        ),
+        title: Text('确认删除 AI 模型网关？', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: p.textPrimary)),
+        content: Text(
+          '即将删除「$name」模型卡片（若已绑定角色路由将自动切换至其他可用模型，并同步清理该网关在本机的独立密钥）。您随时可点击「↺ 恢复默认」一键还原内置网关。',
+          style: TextStyle(fontSize: 12.2, color: p.textSecondary, height: 1.5),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: p.coral),
+            onPressed: () async {
+              Navigator.pop(ctx);
+              await s.deleteProvider(id, name);
+            },
+            child: const Text('确认删除'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _openAddProviderDialog(BuildContext context, StudioStore s, StudioPalette p) async {
+    final nameCtrl = TextEditingController();
+    final urlCtrl = TextEditingController(text: 'https://api.moonshot.cn/v1');
+    final modCtrl = TextEditingController(text: 'kimi-k2');
+    final keyCtrl = TextEditingController();
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: p.surface,
+        title: Text('＋ 添加自定义 OpenAI 兼容接口', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: p.textPrimary)),
+        content: ConstrainedBox(
+          constraints: const BoxConstraints(maxHeight: 420),
+          child: SingleChildScrollView(
+            child: SizedBox(
+              width: 400,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: '展示名称（如 Moonshot / 智谱 / vLLM）')),
+                  TextField(controller: urlCtrl, decoration: const InputDecoration(labelText: 'Base URL（HTTPS 或本机 HTTP）')),
+                  TextField(controller: modCtrl, decoration: const InputDecoration(labelText: '默认模型 ID')),
+                  TextField(controller: keyCtrl, obscureText: true, decoration: const InputDecoration(labelText: 'API Key（仅加密存本机）')),
+                ],
+              ),
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+          FilledButton(
+            onPressed: () {
+              s.addProvider(nameCtrl.text.trim(), urlCtrl.text.trim(), modCtrl.text.trim(), keyCtrl.text.trim());
+              Navigator.pop(ctx);
+            },
+            child: const Text('确认添加'),
+          ),
+        ],
+      ),
+    );
+    nameCtrl.dispose();
+    urlCtrl.dispose();
+    modCtrl.dispose();
+    keyCtrl.dispose();
+  }
+
+  Future<void> _openAddExpertDialog(BuildContext context, StudioStore s, StudioPalette p) async {
+    final nameCtrl = TextEditingController();
+    final roleCtrl = TextEditingController();
+    final choices = _dynamicModelChoices(s, includeDebate: true);
+    String model = choices.first;
+    String reqModule = 'basic';
+    const modChoices = [
+      ('basic', '基础行情（免费即唤醒）'),
+      ('financial', '财务与基本面'),
+      ('valuation', '估值与因子'),
+      ('capital', '资金与交易'),
+      ('research', '一致预期与评级'),
+      ('index_sector', '指数与板块'),
+      ('fund', '基金与 ETF'),
+    ];
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: p.surface,
+        title: Text('＋ 新增投研部成员（同步至投研部）', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: p.textPrimary)),
+        content: ConstrainedBox(
+          constraints: const BoxConstraints(maxHeight: 420),
+          child: SingleChildScrollView(
+            child: SizedBox(
+              width: 410,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: '成员岗位名（如 行业周期研究员）')),
+                  TextField(controller: roleCtrl, decoration: const InputDecoration(labelText: '核心分工说明')),
+                  const SizedBox(height: 8),
+                  DropdownButtonFormField<String>(
+                    initialValue: model,
+                    dropdownColor: p.surface,
+                    decoration: const InputDecoration(labelText: '绑定模型'),
+                    items: choices.map((m) => DropdownMenuItem(value: m, child: Text(m))).toList(),
+                    onChanged: (v) => model = v ?? choices.first,
+                  ),
+                  const SizedBox(height: 8),
+                  DropdownButtonFormField<String>(
+                    initialValue: reqModule,
+                    dropdownColor: p.surface,
+                    decoration: const InputDecoration(labelText: '绑定唤醒数据原料卡'),
+                    items: modChoices.map((m) => DropdownMenuItem(value: m.$1, child: Text(m.$2))).toList(),
+                    onChanged: (v) => reqModule = v ?? 'basic',
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+          FilledButton(
+            onPressed: () {
+              if (nameCtrl.text.trim().isNotEmpty) {
+                s.addResearchExpert(nameCtrl.text.trim(), roleCtrl.text.trim(), model, requiredModule: reqModule);
+              }
+              Navigator.pop(ctx);
+            },
+            child: const Text('加入专家团'),
+          ),
+        ],
+      ),
+    );
+    nameCtrl.dispose();
+    roleCtrl.dispose();
+  }
+
+  Future<void> _openAddProfileDialog(BuildContext context, StudioStore s, StudioPalette p) async {
+    final nameCtrl = TextEditingController();
+    final lotCtrl = TextEditingController(text: '100');
+    final limCtrl = TextEditingController(text: '10');
+    bool t1 = true;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setS) => AlertDialog(
+          backgroundColor: p.surface,
+          title: Text('＋ 新建自定义市场规则 Profile', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: p.textPrimary)),
+          content: ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 400),
+            child: SingleChildScrollView(
+              child: SizedBox(
+                width: 380,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: '市场规则名称（如 期货/场内宽基扩展）')),
+                    TextField(controller: lotCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: '最小交易手数')),
+                    TextField(controller: limCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: '涨跌停幅度 (%)')),
+                    SwitchListTile(
+                      title: const Text('启用 T+1 交割锁仓', style: TextStyle(fontSize: 13)),
+                      value: t1,
+                      onChanged: (v) => setS(() => t1 = v),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+            FilledButton(
+              onPressed: () {
+                if (nameCtrl.text.trim().isNotEmpty) {
+                  s.addMarketProfile(nameCtrl.text.trim(), t1, int.tryParse(lotCtrl.text) ?? 100, double.tryParse(limCtrl.text) ?? 10.0);
+                }
+                Navigator.pop(ctx);
+              },
+              child: const Text('保存 Profile'),
+            ),
+          ],
+        ),
+      ),
+    );
+    nameCtrl.dispose();
+    lotCtrl.dispose();
+    limCtrl.dispose();
+  }
+}

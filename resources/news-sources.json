@@ -1,0 +1,799 @@
+{
+  "schema_version": "1",
+  "reference_repository": "https://github.com/simonlin1212/investment-news",
+  "reference_commit": "ae793f69e738752060397929a712041d9eab75a3",
+  "industries": [
+    {
+      "id": "ai",
+      "name": "AI / 大模型"
+    },
+    {
+      "id": "semi",
+      "name": "半导体 / 芯片"
+    },
+    {
+      "id": "robot",
+      "name": "机器人 / 自动化"
+    },
+    {
+      "id": "auto",
+      "name": "汽车 / 新能源车"
+    },
+    {
+      "id": "energy",
+      "name": "能源 / 新能源"
+    },
+    {
+      "id": "bio",
+      "name": "生物医药 / 健康"
+    },
+    {
+      "id": "space",
+      "name": "航天 / 太空"
+    },
+    {
+      "id": "security",
+      "name": "网络安全"
+    },
+    {
+      "id": "tech",
+      "name": "科技 / 互联网"
+    },
+    {
+      "id": "consumer",
+      "name": "消费电子 / 数码"
+    },
+    {
+      "id": "macro",
+      "name": "财经 / 宏观"
+    },
+    {
+      "id": "science",
+      "name": "科学 / 前沿"
+    }
+  ],
+  "sources": [
+    {
+      "id": "rss-1",
+      "name": "OpenAI",
+      "industry": "ai",
+      "url": "https://openai.com/news/rss.xml",
+      "enabled": true
+    },
+    {
+      "id": "rss-2",
+      "name": "Google Research",
+      "industry": "ai",
+      "url": "https://research.google/blog/rss/",
+      "enabled": true
+    },
+    {
+      "id": "rss-3",
+      "name": "Hugging Face",
+      "industry": "ai",
+      "url": "https://huggingface.co/blog/feed.xml",
+      "enabled": true
+    },
+    {
+      "id": "rss-4",
+      "name": "量子位",
+      "industry": "ai",
+      "url": "https://www.qbitai.com/feed",
+      "enabled": true
+    },
+    {
+      "id": "rss-5",
+      "name": "MIT Tech Review AI",
+      "industry": "ai",
+      "url": "https://www.technologyreview.com/topic/artificial-intelligence/feed",
+      "enabled": true
+    },
+    {
+      "id": "rss-6",
+      "name": "The Verge AI",
+      "industry": "ai",
+      "url": "https://www.theverge.com/rss/ai-artificial-intelligence/index.xml",
+      "enabled": true
+    },
+    {
+      "id": "rss-7",
+      "name": "TechCrunch AI",
+      "industry": "ai",
+      "url": "https://techcrunch.com/category/artificial-intelligence/feed/",
+      "enabled": true
+    },
+    {
+      "id": "rss-8",
+      "name": "arXiv cs.AI",
+      "industry": "ai",
+      "url": "https://export.arxiv.org/rss/cs.AI",
+      "enabled": true
+    },
+    {
+      "id": "rss-9",
+      "name": "KDnuggets",
+      "industry": "ai",
+      "url": "https://www.kdnuggets.com/feed",
+      "enabled": true
+    },
+    {
+      "id": "rss-10",
+      "name": "MarkTechPost",
+      "industry": "ai",
+      "url": "https://www.marktechpost.com/feed/",
+      "enabled": true
+    },
+    {
+      "id": "rss-11",
+      "name": "BAIR Blog",
+      "industry": "ai",
+      "url": "https://bair.berkeley.edu/blog/feed.xml",
+      "enabled": true
+    },
+    {
+      "id": "rss-12",
+      "name": "Import AI",
+      "industry": "ai",
+      "url": "https://importai.substack.com/feed",
+      "enabled": true
+    },
+    {
+      "id": "rss-13",
+      "name": "DeepMind",
+      "industry": "ai",
+      "url": "https://deepmind.google/blog/rss.xml",
+      "enabled": true
+    },
+    {
+      "id": "rss-14",
+      "name": "智东西",
+      "industry": "ai",
+      "url": "https://zhidx.com/rss",
+      "enabled": true
+    },
+    {
+      "id": "rss-15",
+      "name": "机器之心",
+      "industry": "ai",
+      "url": "https://wechat2rss.xlab.app/feed/51e92aad2728acdd1fda7314be32b16639353001.xml",
+      "enabled": true
+    },
+    {
+      "id": "rss-16",
+      "name": "新智元",
+      "industry": "ai",
+      "url": "https://wechat2rss.xlab.app/feed/ede30346413ea70dbef5d485ea5cbb95cca446e7.xml",
+      "enabled": true
+    },
+    {
+      "id": "rss-17",
+      "name": "DIGITIMES",
+      "industry": "semi",
+      "url": "https://www.digitimes.com/rss/daily.xml",
+      "enabled": true
+    },
+    {
+      "id": "rss-18",
+      "name": "SemiAnalysis",
+      "industry": "semi",
+      "url": "https://semianalysis.substack.com/feed",
+      "enabled": true
+    },
+    {
+      "id": "rss-19",
+      "name": "Semiconductor Engineering",
+      "industry": "semi",
+      "url": "https://semiengineering.com/feed/",
+      "enabled": true
+    },
+    {
+      "id": "rss-20",
+      "name": "EE Times",
+      "industry": "semi",
+      "url": "https://www.eetimes.com/feed/",
+      "enabled": true
+    },
+    {
+      "id": "rss-21",
+      "name": "IEEE Spectrum 半导体",
+      "industry": "semi",
+      "url": "https://spectrum.ieee.org/feeds/topic/semiconductors.rss",
+      "enabled": true
+    },
+    {
+      "id": "rss-22",
+      "name": "SemiWiki",
+      "industry": "semi",
+      "url": "https://semiwiki.com/feed/",
+      "enabled": true
+    },
+    {
+      "id": "rss-23",
+      "name": "Semiconductor Today",
+      "industry": "semi",
+      "url": "https://www.semiconductor-today.com/rss/news.xml",
+      "enabled": true
+    },
+    {
+      "id": "rss-24",
+      "name": "Electronics Weekly",
+      "industry": "semi",
+      "url": "https://www.electronicsweekly.com/feed/",
+      "enabled": true
+    },
+    {
+      "id": "rss-25",
+      "name": "All About Circuits",
+      "industry": "semi",
+      "url": "https://www.allaboutcircuits.com/rss/news/",
+      "enabled": true
+    },
+    {
+      "id": "rss-26",
+      "name": "The Robot Report",
+      "industry": "robot",
+      "url": "https://www.therobotreport.com/feed/",
+      "enabled": true
+    },
+    {
+      "id": "rss-27",
+      "name": "IEEE Spectrum 机器人",
+      "industry": "robot",
+      "url": "https://spectrum.ieee.org/feeds/topic/robotics.rss",
+      "enabled": true
+    },
+    {
+      "id": "rss-28",
+      "name": "Robohub",
+      "industry": "robot",
+      "url": "https://robohub.org/feed/",
+      "enabled": true
+    },
+    {
+      "id": "rss-29",
+      "name": "Robotics & Automation",
+      "industry": "robot",
+      "url": "https://roboticsandautomationnews.com/feed/",
+      "enabled": true
+    },
+    {
+      "id": "rss-30",
+      "name": "Robotics Business Review",
+      "industry": "robot",
+      "url": "https://www.roboticsbusinessreview.com/feed/",
+      "enabled": true
+    },
+    {
+      "id": "rss-31",
+      "name": "Electrek",
+      "industry": "auto",
+      "url": "https://electrek.co/feed/",
+      "enabled": true
+    },
+    {
+      "id": "rss-32",
+      "name": "InsideEVs",
+      "industry": "auto",
+      "url": "https://insideevs.com/rss/articles/all/",
+      "enabled": true
+    },
+    {
+      "id": "rss-33",
+      "name": "The Verge Transport",
+      "industry": "auto",
+      "url": "https://www.theverge.com/rss/transportation/index.xml",
+      "enabled": true
+    },
+    {
+      "id": "rss-34",
+      "name": "TechCrunch Transport",
+      "industry": "auto",
+      "url": "https://techcrunch.com/category/transportation/feed/",
+      "enabled": true
+    },
+    {
+      "id": "rss-35",
+      "name": "CnEVPost",
+      "industry": "auto",
+      "url": "https://cnevpost.com/feed/",
+      "enabled": true
+    },
+    {
+      "id": "rss-36",
+      "name": "CleanTechnica",
+      "industry": "energy",
+      "url": "https://cleantechnica.com/feed/",
+      "enabled": true
+    },
+    {
+      "id": "rss-37",
+      "name": "Utility Dive",
+      "industry": "energy",
+      "url": "https://www.utilitydive.com/feeds/news/",
+      "enabled": true
+    },
+    {
+      "id": "rss-38",
+      "name": "pv magazine",
+      "industry": "energy",
+      "url": "https://www.pv-magazine.com/feed/",
+      "enabled": true
+    },
+    {
+      "id": "rss-39",
+      "name": "Energy Storage News",
+      "industry": "energy",
+      "url": "https://www.energy-storage.news/feed/",
+      "enabled": true
+    },
+    {
+      "id": "rss-40",
+      "name": "OilPrice",
+      "industry": "energy",
+      "url": "https://oilprice.com/rss/main",
+      "enabled": true
+    },
+    {
+      "id": "rss-41",
+      "name": "Canary Media",
+      "industry": "energy",
+      "url": "https://www.canarymedia.com/articles.rss",
+      "enabled": true
+    },
+    {
+      "id": "rss-42",
+      "name": "PV Tech",
+      "industry": "energy",
+      "url": "https://www.pv-tech.org/feed/",
+      "enabled": true
+    },
+    {
+      "id": "rss-43",
+      "name": "Renewable Energy World",
+      "industry": "energy",
+      "url": "https://www.renewableenergyworld.com/feed/",
+      "enabled": true
+    },
+    {
+      "id": "rss-44",
+      "name": "国际能源网",
+      "industry": "energy",
+      "url": "https://www.in-en.com/feed/rss.php?mid=21",
+      "enabled": true
+    },
+    {
+      "id": "rss-45",
+      "name": "STAT News",
+      "industry": "bio",
+      "url": "https://www.statnews.com/feed/",
+      "enabled": true
+    },
+    {
+      "id": "rss-46",
+      "name": "Endpoints News",
+      "industry": "bio",
+      "url": "https://endpts.com/feed/",
+      "enabled": true
+    },
+    {
+      "id": "rss-47",
+      "name": "FierceBiotech",
+      "industry": "bio",
+      "url": "https://www.fiercebiotech.com/rss/xml",
+      "enabled": true
+    },
+    {
+      "id": "rss-48",
+      "name": "FiercePharma",
+      "industry": "bio",
+      "url": "https://www.fiercepharma.com/rss/xml",
+      "enabled": true
+    },
+    {
+      "id": "rss-49",
+      "name": "BioPharma Dive",
+      "industry": "bio",
+      "url": "https://www.biopharmadive.com/feeds/news/",
+      "enabled": true
+    },
+    {
+      "id": "rss-50",
+      "name": "GEN",
+      "industry": "bio",
+      "url": "https://www.genengnews.com/feed/",
+      "enabled": true
+    },
+    {
+      "id": "rss-51",
+      "name": "Nature Biotech",
+      "industry": "bio",
+      "url": "https://www.nature.com/nbt.rss",
+      "enabled": true
+    },
+    {
+      "id": "rss-52",
+      "name": "SpaceNews",
+      "industry": "space",
+      "url": "https://spacenews.com/feed/",
+      "enabled": true
+    },
+    {
+      "id": "rss-53",
+      "name": "Space.com",
+      "industry": "space",
+      "url": "https://www.space.com/feeds/all",
+      "enabled": true
+    },
+    {
+      "id": "rss-54",
+      "name": "Spaceflight Now",
+      "industry": "space",
+      "url": "https://spaceflightnow.com/feed/",
+      "enabled": true
+    },
+    {
+      "id": "rss-55",
+      "name": "Payload",
+      "industry": "space",
+      "url": "https://payloadspace.com/feed/",
+      "enabled": true
+    },
+    {
+      "id": "rss-56",
+      "name": "NASA",
+      "industry": "space",
+      "url": "https://www.nasa.gov/news-release/feed/",
+      "enabled": true
+    },
+    {
+      "id": "rss-57",
+      "name": "NASASpaceflight",
+      "industry": "space",
+      "url": "https://www.nasaspaceflight.com/feed/",
+      "enabled": true
+    },
+    {
+      "id": "rss-58",
+      "name": "Krebs on Security",
+      "industry": "security",
+      "url": "https://krebsonsecurity.com/feed/",
+      "enabled": true
+    },
+    {
+      "id": "rss-59",
+      "name": "The Hacker News",
+      "industry": "security",
+      "url": "https://feeds.feedburner.com/TheHackersNews",
+      "enabled": true
+    },
+    {
+      "id": "rss-60",
+      "name": "BleepingComputer",
+      "industry": "security",
+      "url": "https://www.bleepingcomputer.com/feed/",
+      "enabled": true
+    },
+    {
+      "id": "rss-61",
+      "name": "Dark Reading",
+      "industry": "security",
+      "url": "https://www.darkreading.com/rss.xml",
+      "enabled": true
+    },
+    {
+      "id": "rss-62",
+      "name": "SecurityWeek",
+      "industry": "security",
+      "url": "https://www.securityweek.com/feed/",
+      "enabled": true
+    },
+    {
+      "id": "rss-63",
+      "name": "TechCrunch",
+      "industry": "tech",
+      "url": "https://techcrunch.com/feed/",
+      "enabled": true
+    },
+    {
+      "id": "rss-64",
+      "name": "The Verge",
+      "industry": "tech",
+      "url": "https://www.theverge.com/rss/index.xml",
+      "enabled": true
+    },
+    {
+      "id": "rss-65",
+      "name": "Ars Technica",
+      "industry": "tech",
+      "url": "https://feeds.arstechnica.com/arstechnica/index",
+      "enabled": true
+    },
+    {
+      "id": "rss-66",
+      "name": "Hacker News",
+      "industry": "tech",
+      "url": "https://hnrss.org/frontpage",
+      "enabled": true
+    },
+    {
+      "id": "rss-67",
+      "name": "WIRED",
+      "industry": "tech",
+      "url": "https://www.wired.com/feed/rss",
+      "enabled": true
+    },
+    {
+      "id": "rss-68",
+      "name": "Techmeme",
+      "industry": "tech",
+      "url": "https://www.techmeme.com/feed.xml",
+      "enabled": true
+    },
+    {
+      "id": "rss-69",
+      "name": "36氪",
+      "industry": "tech",
+      "url": "https://36kr.com/feed",
+      "enabled": true
+    },
+    {
+      "id": "rss-70",
+      "name": "钛媒体",
+      "industry": "tech",
+      "url": "https://www.tmtpost.com/rss.xml",
+      "enabled": true
+    },
+    {
+      "id": "rss-71",
+      "name": "IT之家",
+      "industry": "tech",
+      "url": "https://www.ithome.com/rss/",
+      "enabled": true
+    },
+    {
+      "id": "rss-72",
+      "name": "GitHub Blog",
+      "industry": "tech",
+      "url": "https://github.blog/feed/",
+      "enabled": true
+    },
+    {
+      "id": "rss-73",
+      "name": "Stratechery",
+      "industry": "tech",
+      "url": "https://stratechery.com/feed/",
+      "enabled": true
+    },
+    {
+      "id": "rss-74",
+      "name": "虎嗅",
+      "industry": "tech",
+      "url": "https://rss.huxiu.com/",
+      "enabled": true
+    },
+    {
+      "id": "rss-75",
+      "name": "动点科技",
+      "industry": "tech",
+      "url": "https://cn.technode.com/feed/",
+      "enabled": true
+    },
+    {
+      "id": "rss-76",
+      "name": "月光博客",
+      "industry": "tech",
+      "url": "https://www.williamlong.info/rss.xml",
+      "enabled": true
+    },
+    {
+      "id": "rss-77",
+      "name": "Solidot",
+      "industry": "tech",
+      "url": "https://www.solidot.org/index.rss",
+      "enabled": true
+    },
+    {
+      "id": "rss-78",
+      "name": "白鲸出海",
+      "industry": "tech",
+      "url": "https://www.baijingapp.com/feed",
+      "enabled": true
+    },
+    {
+      "id": "rss-79",
+      "name": "Engadget",
+      "industry": "consumer",
+      "url": "https://www.engadget.com/rss.xml",
+      "enabled": true
+    },
+    {
+      "id": "rss-80",
+      "name": "9to5Mac",
+      "industry": "consumer",
+      "url": "https://9to5mac.com/feed/",
+      "enabled": true
+    },
+    {
+      "id": "rss-81",
+      "name": "9to5Google",
+      "industry": "consumer",
+      "url": "https://9to5google.com/feed/",
+      "enabled": true
+    },
+    {
+      "id": "rss-82",
+      "name": "GSMArena",
+      "industry": "consumer",
+      "url": "https://www.gsmarena.com/rss-news-reviews.php3",
+      "enabled": true
+    },
+    {
+      "id": "rss-83",
+      "name": "Android Authority",
+      "industry": "consumer",
+      "url": "https://www.androidauthority.com/feed/",
+      "enabled": true
+    },
+    {
+      "id": "rss-84",
+      "name": "DPReview",
+      "industry": "consumer",
+      "url": "https://www.dpreview.com/feeds/news.xml",
+      "enabled": true
+    },
+    {
+      "id": "rss-85",
+      "name": "少数派",
+      "industry": "consumer",
+      "url": "https://sspai.com/feed",
+      "enabled": true
+    },
+    {
+      "id": "rss-86",
+      "name": "CNBC",
+      "industry": "macro",
+      "url": "https://www.cnbc.com/id/100003114/device/rss/rss.html",
+      "enabled": true
+    },
+    {
+      "id": "rss-87",
+      "name": "Financial Times",
+      "industry": "macro",
+      "url": "https://www.ft.com/rss/home",
+      "enabled": true
+    },
+    {
+      "id": "rss-88",
+      "name": "WSJ Markets",
+      "industry": "macro",
+      "url": "https://feeds.a.dj.com/rss/RSSMarketsMain.xml",
+      "enabled": true
+    },
+    {
+      "id": "rss-89",
+      "name": "MarketWatch",
+      "industry": "macro",
+      "url": "https://feeds.marketwatch.com/marketwatch/topstories/",
+      "enabled": true
+    },
+    {
+      "id": "rss-90",
+      "name": "Yahoo Finance",
+      "industry": "macro",
+      "url": "https://finance.yahoo.com/news/rssindex",
+      "enabled": true
+    },
+    {
+      "id": "rss-91",
+      "name": "华尔街见闻",
+      "industry": "macro",
+      "url": "https://dedicated.wallstreetcn.com/rss.xml",
+      "enabled": true
+    },
+    {
+      "id": "rss-92",
+      "name": "Finextra",
+      "industry": "macro",
+      "url": "https://www.finextra.com/rss/headlines.aspx",
+      "enabled": true
+    },
+    {
+      "id": "rss-93",
+      "name": "SEC",
+      "industry": "macro",
+      "url": "https://www.sec.gov/news/pressreleases.rss",
+      "enabled": true
+    },
+    {
+      "id": "rss-94",
+      "name": "Federal Reserve",
+      "industry": "macro",
+      "url": "https://www.federalreserve.gov/feeds/press_all.xml",
+      "enabled": true
+    },
+    {
+      "id": "rss-95",
+      "name": "Seeking Alpha",
+      "industry": "macro",
+      "url": "https://seekingalpha.com/market_currents.xml",
+      "enabled": true
+    },
+    {
+      "id": "rss-96",
+      "name": "东方财富股票",
+      "industry": "macro",
+      "url": "http://rss.eastmoney.com/rss_stock.xml",
+      "enabled": false
+    },
+    {
+      "id": "rss-97",
+      "name": "东方财富资讯",
+      "industry": "macro",
+      "url": "http://rss.eastmoney.com/rss_partener.xml",
+      "enabled": false
+    },
+    {
+      "id": "rss-98",
+      "name": "经济观察网",
+      "industry": "macro",
+      "url": "http://www.eeo.com.cn/rss.xml",
+      "enabled": false
+    },
+    {
+      "id": "rss-99",
+      "name": "Nature News",
+      "industry": "science",
+      "url": "https://www.nature.com/nature.rss",
+      "enabled": true
+    },
+    {
+      "id": "rss-100",
+      "name": "ScienceDaily",
+      "industry": "science",
+      "url": "https://www.sciencedaily.com/rss/all.xml",
+      "enabled": true
+    },
+    {
+      "id": "rss-101",
+      "name": "Quanta Magazine",
+      "industry": "science",
+      "url": "https://api.quantamagazine.org/feed/",
+      "enabled": true
+    },
+    {
+      "id": "rss-102",
+      "name": "New Scientist",
+      "industry": "science",
+      "url": "https://www.newscientist.com/feed/home/",
+      "enabled": true
+    },
+    {
+      "id": "rss-103",
+      "name": "Live Science",
+      "industry": "science",
+      "url": "https://www.livescience.com/feeds/all",
+      "enabled": true
+    },
+    {
+      "id": "rss-104",
+      "name": "MIT News",
+      "industry": "science",
+      "url": "https://news.mit.edu/rss/research",
+      "enabled": true
+    },
+    {
+      "id": "rss-105",
+      "name": "Science News",
+      "industry": "science",
+      "url": "https://www.sciencenews.org/feed",
+      "enabled": true
+    },
+    {
+      "id": "rss-106",
+      "name": "Ars Technica Science",
+      "industry": "science",
+      "url": "https://feeds.arstechnica.com/arstechnica/science",
+      "enabled": true
+    }
+  ]
+}

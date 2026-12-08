@@ -1,0 +1,13 @@
+[
+  {"id":"identity","name":"股票与证券资料","operations":["CompanyBasicInfo"],"ttl_seconds":3600,"units":"身份字段，无金额换算","coverage":"仅所查询的证券，未核验全部上市及退市名单"},
+  {"id":"quotes","name":"最新行情","operations":["AShareLiveQuote"],"ttl_seconds":5,"units":"股票/ETF价格元、指数点；专题接口字段保留原单位","coverage":"只核对本次请求的证券，不代表全市场"},
+  {"id":"bars","name":"历史走势","operations":["StockRangeQuotation","IndexDailyQuote"],"ttl_seconds":300,"units":"股票/ETF日线价格元、指数点；成交量沿用接口单位，复权口径独立保留","coverage":"保留实际返回日期，未证明交易日无缺口"},
+  {"id":"financials","name":"公司财务","operations":["FinancialStatement"],"ttl_seconds":3600,"units":"各报表保留接口原始单位，不默认按元换算","coverage":"按报表与报告期返回；历史披露时点未核验"},
+  {"id":"estimates","name":"市场预期","operations":["ConsensusExpectation"],"ttl_seconds":1800,"units":"保留预测年份、指标与接口原始单位","coverage":"当前取得样本，不保证覆盖全部机构预测"},
+  {"id":"members","name":"指数与行业成员","operations":["IndexConstituentStocks","ConceptConstituentStocks","StockBelongIndustry"],"ttl_seconds":600,"units":"证券身份与分类字段","coverage":"按模块分页证据判定，单页非完整成员池"},
+  {"id":"ranks","name":"板块与涨跌排行","operations":["SectorRank","MarketSectorConstituentRank","MarketLimitUpDownCount","MarketSectorTradeStats"],"ttl_seconds":15,"units":"涨跌幅%、成交额按原字段单位","coverage":"榜单只代表请求方向和条数，非全市场明细"},
+  {"id":"industry","name":"行业走势与资金","operations":["ConceptDailyIndexQuote","ConceptValuation","ConceptCapitalFlow"],"ttl_seconds":300,"units":"指数点、估值倍、总市值及成交额亿元；其他按字段原单位","coverage":"仅已映射行业及请求日期"},
+  {"id":"chain","name":"产业链","operations":["ThemeChainList","ThemeChainRelaAStock","ConceptClassifyList"],"ttl_seconds":3600,"units":"主题、节点与证券关系","coverage":"数据源接口当前分类，不证明历史成员关系"},
+  {"id":"news","name":"新闻公告与研报","operations":["NewsInfoList","AShareAnnouncement","ResearchReport","PolicyMeetingsList"],"ttl_seconds":120,"units":"文字与时间，正文使用遵守来源许可","coverage":"本次条件与页码范围，未知发布时间保留未知"},
+  {"id":"other","name":"其他已请求资料","operations":[],"ttl_seconds":60,"units":"保留接口原口径","coverage":"接口响应范围，完整度尚未评估"}
+]

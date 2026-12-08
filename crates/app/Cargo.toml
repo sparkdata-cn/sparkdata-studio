@@ -1,0 +1,46 @@
+[package]
+name = "sparkdata-studio"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[features]
+default = []
+vector-memory = ["dep:fastembed", "dep:ort", "dep:sqlite-vec"]
+
+[dependencies]
+sparkdata-harness = { path = "../harness" }
+axum = "=0.8.9"
+tokio = { version = "=1.53.2", features = ["full"] }
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.154"
+reqwest = { version = "=0.12.28", default-features = false, features = ["json", "rustls-tls", "stream"] }
+rust_decimal = { version = "=1.42.1", features = ["maths"] }
+chrono = { version = "=0.4.45", features = ["serde"] }
+tower-http = { version = "=0.6.11", features = ["fs", "limit"] }
+uuid = { version = "=1.28.0", features = ["v4"] }
+sha2 = "=0.10.9"
+rusqlite = { version = "=0.40.2", features = ["bundled"] }
+fs2 = "=0.4.3"
+flate2 = "=1.1.10"
+sqlite-vec = { version = "=0.1.6", optional = true }
+fastembed = { version = "=5.17.3", default-features = false, features = ["ort-load-dynamic"], optional = true }
+dotenvy = "=0.15.7"
+futures-util = "=0.3.34"
+quick-xml = "=0.38.4"
+
+base64 = "=0.22.1"
+image = { version = "=0.25.9", default-features = false, features = ["png", "jpeg", "webp"] }
+
+ort = { version = "=2.0.0-rc.12", default-features = false, features = ["load-dynamic"], optional = true }
+anyhow = "=1.0.102"
+calamine = "=0.36.1"
+rust_xlsxwriter = "=0.100.0"
+pdf-extract = "=0.12.1"
+ttf-parser = "=0.25.1"
+zip = { version = "=9.0.4", default-features = false, features = ["deflate"] }
+lopdf = { version = "=0.42.0", default-features = false }
+subsetter = { version = "=0.2.6", default-features = false }
+
+[build-dependencies]
+flate2 = "=1.1.10"

@@ -1,0 +1,25 @@
+name: sparkdata_studio
+description: SparkData Studio — local-first open-source A-share market research and AI workbench.
+publish_to: none
+version: 0.18.0+20
+environment:
+  sdk: '>=3.4.0 <4.0.0'
+dependencies:
+  flutter_localizations:
+    sdk: flutter
+  flutter:
+    sdk: flutter
+  flutter_markdown_plus: 1.0.12
+  file_selector: 1.1.0
+  http: 1.6.0
+  url_launcher: 6.3.3
+  cupertino_icons: 1.0.8
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+flutter:
+  uses-material-design: true
+  fonts:
+    - family: NotoSansSC
+      fonts:
+        - asset: assets/fonts/NotoSansSC.ttf

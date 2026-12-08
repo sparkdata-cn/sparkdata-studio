@@ -1,0 +1,1136 @@
+use super::*;
+
+/// 内置中国 A 股与主流场内 ETF 高频检索索引（支持 6 位代码、中文简称、拼音首字母毫秒级检索，免 Key 可用）。
+pub(super) const BUILTIN_CN_SYMBOLS: &[(&str, &str, &str, &str)] = &[
+    // 宽基 / 策略 / 行业 / 商品 / 债券 ETF
+    ("XSHG:510300", "沪深300ETF", "ETF主仓", "hs300etf"),
+    ("XSHG:510500", "中证500ETF", "ETF主仓", "zz500etf"),
+    ("XSHG:512100", "中证1000ETF", "ETF主仓", "zz1000etf"),
+    ("XSHG:510050", "上证50ETF", "ETF主仓", "sz50etf"),
+    ("XSHG:588000", "科创50ETF", "ETF主仓", "kc50etf"),
+    ("XSHE:159915", "创业板ETF", "ETF主仓", "cybetf"),
+    ("XSHG:510880", "红利ETF", "红利防守", "hletf"),
+    ("XSHG:512890", "红利低波ETF", "红利防守", "hldbetf"),
+    ("XSHG:518880", "黄金ETF", "避险港", "hjetf"),
+    ("XSHE:159934", "黄金ETF易方达", "避险港", "hjetfyfd"),
+    ("XSHG:511010", "国债ETF", "避险港", "gzetf"),
+    ("XSHG:511260", "十年国债ETF", "避险港", "sngzetf"),
+    ("XSHG:511990", "华宝添益ETF", "避险港", "hbtyetf"),
+    ("XSHG:512880", "证券ETF", "行业ETF", "zqetf"),
+    ("XSHG:512800", "银行ETF", "行业ETF", "yhetf"),
+    ("XSHG:512480", "半导体ETF", "行业ETF", "bdtetf"),
+    ("XSHG:515030", "新能源车ETF", "行业ETF", "xnycetf"),
+    ("XSHG:512010", "医药ETF", "行业ETF", "yyetf"),
+    ("XSHG:512690", "酒ETF", "行业ETF", "jetf"),
+    ("XSHG:512660", "军工ETF", "行业ETF", "jgetf"),
+    ("XSHG:515790", "光伏ETF", "行业ETF", "gfetf"),
+    ("XSHG:512400", "有色金属ETF", "行业ETF", "ysjsetf"),
+    ("XSHG:515220", "煤炭ETF", "行业ETF", "mtetf"),
+    ("XSHG:516160", "新能源ETF", "行业ETF", "xnyetf"),
+    ("XSHE:159928", "消费ETF", "行业ETF", "xfetf"),
+    ("XSHE:159995", "芯片ETF", "行业ETF", "xpetf"),
+    ("XSHE:159819", "人工智能ETF", "行业ETF", "rgznetf"),
+    ("XSHE:159869", "游戏ETF", "行业ETF", "yxetf"),
+    ("XSHE:159949", "创业板50ETF", "ETF主仓", "cyb50etf"),
+    ("XSHG:512760", "芯片ETF国泰", "行业ETF", "xpetfgt"),
+    ("XSHG:560050", "A500ETF", "ETF主仓", "a500etf"),
+    ("XSHE:159338", "中证A500ETF", "ETF主仓", "zza500etf"),
+    // A 股核心蓝筹 / 消费 / 金融 / 科技 / 能源 / 电力 / 医药
+    ("XSHG:600519", "贵州茅台", "核心个股", "gzmt"),
+    ("XSHE:300750", "宁德时代", "核心个股", "ndsd"),
+    ("XSHE:002594", "比亚迪", "核心个股", "byd"),
+    ("XSHG:600900", "长江电力", "红利个股", "cjdl"),
+    ("XSHG:600036", "招商银行", "金融蓝筹", "zsyh"),
+    ("XSHG:601318", "中国平安", "金融蓝筹", "zgpa"),
+    ("XSHG:601398", "工商银行", "红利个股", "gsyh"),
+    ("XSHG:601288", "农业银行", "红利个股", "nyyh"),
+    ("XSHG:601939", "建设银行", "红利个股", "jsyh"),
+    ("XSHG:601988", "中国银行", "红利个股", "zgyh"),
+    ("XSHG:600030", "中信证券", "金融蓝筹", "zxzq"),
+    ("XSHE:300059", "东方财富", "金融科技", "dfcf"),
+    ("XSHE:000858", "五粮液", "消费蓝筹", "wly"),
+    ("XSHG:600809", "山西汾酒", "消费蓝筹", "sxfj"),
+    ("XSHE:000568", "泸州老窖", "消费蓝筹", "lzlj"),
+    ("XSHG:600887", "伊利股份", "消费蓝筹", "ylgf"),
+    ("XSHG:603288", "海天味业", "消费蓝筹", "htwy"),
+    ("XSHE:000333", "美的集团", "消费制造", "mdjt"),
+    ("XSHE:000651", "格力电器", "消费制造", "gldq"),
+    ("XSHG:600690", "海尔智家", "消费制造", "hezj"),
+    ("XSHG:601899", "紫金矿业", "资源龙头", "zjky"),
+    ("XSHG:601088", "中国神华", "红利个股", "zgsh"),
+    ("XSHG:600938", "中国海油", "红利个股", "zghy"),
+    ("XSHG:601857", "中国石油", "红利个股", "zgsy"),
+    ("XSHG:600028", "中国石化", "红利个股", "zgsh2"),
+    ("XSHG:600941", "中国移动", "红利个股", "zgyd"),
+    ("XSHG:601728", "中国电信", "红利个股", "zgdx"),
+    ("XSHG:600050", "中国联通", "通信蓝筹", "zglt"),
+    ("XSHG:688981", "中芯国际", "科技成长", "zxgj"),
+    ("XSHG:688256", "寒武纪", "科技成长", "hwj"),
+    ("XSHG:688041", "海光信息", "科技成长", "hgxx"),
+    ("XSHG:601138", "工业富联", "科技成长", "gyfl"),
+    ("XSHE:300308", "中际旭创", "科技成长", "zjxc"),
+    ("XSHE:300502", "新易盛", "科技成长", "xys"),
+    ("XSHE:002475", "立讯精密", "科技成长", "lxjm"),
+    ("XSHE:002415", "海康威视", "科技蓝筹", "hkws"),
+    ("XSHE:002230", "科大讯飞", "科技成长", "kdxf"),
+    ("XSHE:002371", "北方华创", "科技成长", "bfhc"),
+    ("XSHG:688012", "中微公司", "科技成长", "zwgs"),
+    ("XSHG:603501", "韦尔股份", "科技成长", "wegf"),
+    ("XSHE:300274", "阳光电源", "新能源", "ygdy"),
+    ("XSHG:601012", "隆基绿能", "新能源", "ljln"),
+    ("XSHG:600276", "恒瑞医药", "医药蓝筹", "hryy"),
+    ("XSHE:300760", "迈瑞医疗", "医药蓝筹", "mryl"),
+    ("XSHG:603259", "药明康德", "医药成长", "ymkd"),
+    ("XSHG:600309", "万华化学", "化工龙头", "whhx"),
+    ("XSHG:600031", "三一重工", "高端制造", "syzg"),
+    ("XSHG:601668", "中国建筑", "基建蓝筹", "zgjz"),
+    ("XSHG:601919", "中远海控", "航运红利", "zyhk"),
+    ("XSHG:600019", "宝钢股份", "周期红利", "bggf"),
+    ("XSHE:000001", "平安银行", "金融蓝筹", "payh"),
+    ("XSHE:000002", "万科A", "地产蓝筹", "wka"),
+    ("XSHE:002714", "牧原股份", "农业龙头", "mygf"),
+    ("XSHG:600104", "上汽集团", "汽车制造", "sqjt"),
+    ("XSHG:601633", "长城汽车", "汽车制造", "ccqc"),
+    ("XSHG:601127", "赛力斯", "汽车成长", "sls"),
+    ("XSHG:600406", "国电南瑞", "电力设备", "gdnr"),
+    ("XSHG:600089", "特变电工", "电力设备", "tbdg"),
+];
+
+#[derive(Deserialize)]
+pub(super) struct SymbolSearchQuery {
+    #[serde(default)]
+    q: String,
+}
+
+pub(super) fn search_builtin_symbols(query: &str, existing_pool: &[SymbolPoolItem]) -> Vec<Value> {
+    let q_trim = query.trim();
+    let q_low = q_trim.to_ascii_lowercase();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut results: Vec<(i32, Value)> = Vec::new();
+    let in_pool = |sym: &str| existing_pool.iter().any(|p| p.symbol == sym);
+
+    for &(sym, name, cat, py) in BUILTIN_CN_SYMBOLS {
+        let code = sym.split(':').next_back().unwrap_or(sym);
+        let score = if q_trim.is_empty() {
+            10
+        } else if code == q_trim || sym.eq_ignore_ascii_case(q_trim) || name == q_trim {
+            100
+        } else if code.starts_with(q_trim) || name.starts_with(q_trim) || py.starts_with(&q_low) {
+            80
+        } else if code.contains(q_trim)
+            || name.contains(q_trim)
+            || py.contains(&q_low)
+            || cat.contains(q_trim)
+        {
+            60
+        } else {
+            0
+        };
+        if score > 0 && seen.insert(sym.to_owned()) {
+            results.push((
+                score,
+                json!({
+                    "symbol": sym,
+                    "code": code,
+                    "name": name,
+                    "category": cat,
+                    "in_pool": in_pool(sym),
+                    "source": "builtin_directory",
+                }),
+            ));
+        }
+    }
+    results.sort_by_key(|b| std::cmp::Reverse(b.0));
+    results.into_iter().take(12).map(|(_, v)| v).collect()
+}
+
+/// 交易标的池放大镜搜索接口：支持按 6 位代码、中文简称或拼音首字母秒搜，已配置 Key 时自动联查 SparkData 全市场上市公司。
+pub(super) async fn search_symbol_pool(
+    State(state): State<AppState>,
+    Query(query): Query<SymbolSearchQuery>,
+) -> Result<Json<Value>, AppError> {
+    let q = query.q.trim().to_owned();
+    let existing_pool = store_of(&state)
+        .run(|db| {
+            ensure_seeded(db)?;
+            load_symbol_pool(db)
+        })
+        .await?;
+
+    let mut items = search_builtin_symbols(&q, &existing_pool);
+    let mut seen: std::collections::BTreeSet<String> = items
+        .iter()
+        .filter_map(|v| v["symbol"].as_str().map(str::to_owned))
+        .collect();
+
+    // 若已配置 SparkData API Key 且输入了查询词，实时联查 CompanyBasicInfo 覆盖全市场 5000+ 只 A 股
+    if !q.is_empty() && q.chars().count() <= 30 && state.config.market_key.is_some() {
+        let body = json!({ "parameters": { "stockObject": [q], "pageNo": 1, "pageSize": 8 } });
+        if let Ok(resp) = crate::data_gateway::request(
+            &state.config,
+            "/v1/data/operations/CompanyBasicInfo",
+            &[],
+            Some(body),
+        )
+        .await
+        {
+            for r in extract_operation_rows(&resp).into_iter().take(8) {
+                let raw_code = r["stockcode"]
+                    .as_str()
+                    .or_else(|| r["stockCode"].as_str())
+                    .or_else(|| r["code"].as_str())
+                    .unwrap_or("");
+                let digits = raw_code.split('.').next().unwrap_or("").trim();
+                if digits.len() != 6 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                    continue;
+                }
+                let sym = normalize_symbol(digits);
+                if !analytics::valid_symbol(&sym) || !seen.insert(sym.clone()) {
+                    continue;
+                }
+                let name = r["stockname"]
+                    .as_str()
+                    .or_else(|| r["stockName"].as_str())
+                    .or_else(|| r["secuAbbr"].as_str())
+                    .or_else(|| r["name"].as_str())
+                    .unwrap_or(digits)
+                    .trim();
+                let cat = if digits.starts_with('5') || digits.starts_with("15") {
+                    "ETF主仓"
+                } else {
+                    "A股个股"
+                };
+                let in_pool = existing_pool.iter().any(|p| p.symbol == sym);
+                items.insert(
+                    0,
+                    json!({
+                        "symbol": sym,
+                        "code": digits,
+                        "name": name,
+                        "category": cat,
+                        "in_pool": in_pool,
+                        "source": "sparkdata_live",
+                    }),
+                );
+            }
+        }
+    }
+
+    // 若用户输入了合法 6 位数字代码但不在预设目录且未命中联查，提供标准化直录候选避免卡死
+    let norm = normalize_symbol(&q);
+    if !q.is_empty() && analytics::valid_symbol(&norm) && !seen.contains(&norm) {
+        let code = norm.split(':').next_back().unwrap_or(&norm);
+        let is_etf = code.starts_with('5') || code.starts_with("15");
+        let in_pool = existing_pool.iter().any(|p| p.symbol == norm);
+        items.push(json!({
+            "symbol": norm,
+            "code": code,
+            "name": if is_etf { format!("场内ETF {code}") } else { format!("A股 {code}") },
+            "category": if is_etf { "ETF主仓" } else { "自选个股" },
+            "in_pool": in_pool,
+            "source": "direct_code",
+        }));
+    }
+
+    items.truncate(12);
+    Ok(Json(json!({
+        "query": q,
+        "items": items,
+    })))
+}
+
+#[derive(Deserialize)]
+pub(super) struct AddSymbolReq {
+    symbol: String,
+    name: String,
+    #[serde(default = "default_cat")]
+    category: String,
+    #[serde(default = "default_src")]
+    source: String,
+}
+pub(super) fn default_cat() -> String {
+    "自选标的".into()
+}
+pub(super) fn default_src() -> String {
+    "manual".into()
+}
+
+pub(super) async fn add_symbol_pool(
+    State(state): State<AppState>,
+    Json(req): Json<AddSymbolReq>,
+) -> Result<Json<Value>, AppError> {
+    let sym = normalize_symbol(&req.symbol);
+    if !analytics::valid_symbol(&sym) {
+        return Err(AppError::bad(
+            "invalid_symbol",
+            "请输入有效的 6 位 A 股/ETF 代码或 XSHG:600519 格式",
+        ));
+    }
+    let name = req.name.trim().to_owned();
+    if name.is_empty() || name.chars().count() > 32 {
+        return Err(AppError::bad("invalid_name", "标的名称需为 1 至 32 个字符"));
+    }
+    let cat = if req.category.trim().is_empty() {
+        "自选标的".into()
+    } else {
+        req.category.trim().to_owned()
+    };
+    let src = if req.source == "research" {
+        "research".to_owned()
+    } else {
+        "manual".to_owned()
+    };
+    let items = store_of(&state)
+        .run(move |db| {
+            ensure_seeded(db)?;
+            db.execute(
+                "INSERT INTO symbol_pool(symbol,name,category,source,price,chg,is_neg,added_at)
+                 VALUES(?1,?2,?3,?4,'—','0.00%',0,?5)
+                 ON CONFLICT(symbol) DO UPDATE SET name=excluded.name, category=excluded.category, source=excluded.source",
+                params![sym, name, cat, src, now_date()],
+            )
+            .map_err(|_| failure())?;
+            load_symbol_pool(db)
+        })
+        .await?;
+    Ok(Json(json!({ "items": items })))
+}
+
+pub(super) async fn delete_symbol_pool(
+    State(state): State<AppState>,
+    Path(symbol): Path<String>,
+) -> Result<Json<Value>, AppError> {
+    let sym = normalize_symbol(&symbol);
+    let items = store_of(&state)
+        .run(move |db| {
+            ensure_seeded(db)?;
+            db.execute("DELETE FROM symbol_pool WHERE symbol=?1", params![sym])
+                .map_err(|_| failure())?;
+            load_symbol_pool(db)
+        })
+        .await?;
+    Ok(Json(json!({ "items": items })))
+}
+
+#[derive(Deserialize)]
+pub(super) struct ToggleHubModuleReq {
+    code: String,
+    enabled: bool,
+}
+
+/// 底部 SparkData 全维能力矩阵专属控制接口：仅允许启停已授权/免费模块，严禁无 Key 伪造点亮付费模块。
+pub(super) async fn toggle_data_hub_module(
+    State(state): State<AppState>,
+    Json(req): Json<ToggleHubModuleReq>,
+) -> Result<Json<Value>, AppError> {
+    let code = req.code.trim().to_owned();
+    if !OFFICIAL_MODULE_CODES.contains(&code.as_str()) {
+        return Err(AppError::bad(
+            "invalid_module",
+            "未知的 SparkData 数据模块编码",
+        ));
+    }
+    let market_cfg = state.config.market_key.is_some();
+    let enable = req.enabled;
+    let payload = store_of(&state)
+        .run(move |db| {
+            ensure_seeded(db)?;
+            let unlocked_list = load_unlocked_hub_modules(db, market_cfg)?;
+            let unlocked = code == "basic"
+                || (market_cfg
+                    && unlocked_list
+                        .as_ref()
+                        .is_none_or(|list| list.iter().any(|u| u == &code)));
+            if enable && !unlocked {
+                return Err(AppError::bad(
+                    "module_requires_key",
+                    if market_cfg {
+                        "当前 SparkData 账号尚未开通该数据模块权限，请前往 https://spark-data.cn/plans 开通对应模块后再点亮"
+                    } else {
+                        "该模块属于付费数据模块，请先前往「⚙ 模型与数据源设置」填入已开通对应权限的 SparkData API Key 后再点亮加入采集"
+                    },
+                ));
+            }
+            let mut list = load_enabled_hub_modules(db, market_cfg)?;
+            if enable {
+                if !list.iter().any(|c| c == &code) {
+                    list.push(code.clone());
+                }
+            } else {
+                list.retain(|c| c != &code);
+            }
+            // 按现网 8 模块标准顺序整齐排列
+            list.sort_by_key(|c| {
+                OFFICIAL_MODULE_CODES
+                    .iter()
+                    .position(|x| x == &c.as_str())
+                    .unwrap_or(99)
+            });
+            set_kv(db, "enabled_hub_modules", &json!(list))?;
+            build_data_hub_payload(db, market_cfg)
+        })
+        .await?;
+    Ok(Json(payload))
+}
+
+pub(super) fn classify_http_fault(status_code: u16) -> (&'static str, String) {
+    match status_code {
+        401 => (
+            "http_401",
+            "SparkData API Key 无效或已过期（HTTP 401），请前往设置页核对".into(),
+        ),
+        403 => (
+            "http_403",
+            "当前账号未开通所选模块权限（HTTP 403），请核对订阅模块".into(),
+        ),
+        429 => (
+            "http_429",
+            "请求触发 SparkData 频控限流（HTTP 429），请稍后重试".into(),
+        ),
+        500..=599 => (
+            "http_5xx",
+            format!("SparkData 数据源服务暂时异常（HTTP {status_code}），已切换本地快照保护"),
+        ),
+        _ => (
+            "http_error",
+            format!("SparkData 数据传输返回异常状态码（HTTP {status_code}）"),
+        ),
+    }
+}
+
+/// 真实执行 SparkData 数据源传输校验（不吞错、不伪造成功）：
+/// - 成功完成：返回 `state = "idle"`（静默待命绿灯），刷新最新现网目录与同步时间戳；
+/// - 发生断网/超时/鉴权/权限/限流/5xx 失败：真实返回 `state = "fault"` + 具体失败模块与原因，供界面呈现故障动效。
+pub(super) async fn sync_data_hub(State(state): State<AppState>) -> Result<Json<Value>, AppError> {
+    let started = Instant::now();
+    let market_cfg = state.config.market_key.is_some();
+    let enabled_codes = store_of(&state)
+        .run(move |db| {
+            ensure_seeded(db)?;
+            load_enabled_hub_modules(db, market_cfg)
+        })
+        .await?;
+
+    // 先刷新现网 8 模块实时目录（若断网则自动沿用最新兜底，不影响下方主链路故障判定）
+    let _ = crate::agent_skills::refresh_live_modules_fast(&state).await;
+
+    let mut live_rows = 0usize;
+    let mut live_ok = false;
+    let mut failed_modules: Vec<String> = Vec::new();
+    let mut error_code = String::new();
+    let mut error_message = String::new();
+
+    let probe_timeout = std::time::Duration::from_secs(6);
+    let url = format!("{}/v1/public/klines/daily", state.config.market_base);
+    let mut synced_bench_bars: Option<(String, Vec<(String, f64)>)> = None;
+    match tokio::time::timeout(
+        probe_timeout,
+        state
+            .config
+            .market_client
+            .get(&url)
+            .query(&[("symbol", "XSHG:600519")])
+            .send(),
+    )
+    .await
+    {
+        Err(_) => {
+            error_code = "timeout".into();
+            error_message = "连接 SparkData 数据源超时，已中断本次传输并启用本地快照保护".into();
+            failed_modules = if enabled_codes.is_empty() {
+                vec!["basic".into()]
+            } else {
+                enabled_codes.clone()
+            };
+        }
+        Ok(Err(e)) => {
+            error_code = if e.is_timeout() {
+                "timeout".into()
+            } else {
+                "network_unreachable".into()
+            };
+            error_message =
+                "无法连接 SparkData 数据源（网络不可达或连接中断），已启用本地快照保护".into();
+            failed_modules = if enabled_codes.is_empty() {
+                vec!["basic".into()]
+            } else {
+                enabled_codes.clone()
+            };
+        }
+        Ok(Ok(resp)) => {
+            if !resp.status().is_success() {
+                let (ec, em) = classify_http_fault(resp.status().as_u16());
+                error_code = ec.into();
+                error_message = em;
+                failed_modules = if enabled_codes.is_empty() {
+                    vec!["basic".into()]
+                } else {
+                    enabled_codes.clone()
+                };
+            } else {
+                match resp.json::<Value>().await {
+                    Ok(body) => {
+                        let bars = crate::market::extract_public_bars(&body, "XSHG:600519");
+                        live_ok = true;
+                        live_rows = if bars.is_empty() {
+                            body["data"].as_array().map(Vec::len).unwrap_or(0)
+                        } else {
+                            bars.len()
+                        };
+                        let pairs: Vec<(String, f64)> = bars
+                            .iter()
+                            .filter_map(|b| {
+                                let c = b.close.parse::<f64>().ok()?;
+                                if c > 0.0 && c.is_finite() {
+                                    let dt =
+                                        b.event_time.get(..10).unwrap_or(&b.event_time).to_owned();
+                                    Some((dt, c))
+                                } else {
+                                    None
+                                }
+                            })
+                            .collect();
+                        if pairs.len() >= 10 {
+                            let start = pairs.len().saturating_sub(90);
+                            synced_bench_bars =
+                                Some(("XSHG:600519".into(), pairs[start..].to_vec()));
+                        }
+                    }
+                    Err(_) => {
+                        error_code = "invalid_payload".into();
+                        error_message = "SparkData 响应数据结构解析异常，已保留本地快照保护".into();
+                        failed_modules = if enabled_codes.is_empty() {
+                            vec!["basic".into()]
+                        } else {
+                            enabled_codes.clone()
+                        };
+                    }
+                }
+            }
+        }
+    }
+
+    // 若已配置 SparkData API Key，使用官方合法路由 `/v1/data-readiness` 验活密钥，并并发按模块真实探测订阅权限
+    // （未开通模块归类为「未开通」，不误报为红色传输故障；仅 401/429/5xx/超时/断网触发故障告警）
+    let mut probed_unlocked: Option<Vec<String>> = if market_cfg {
+        None
+    } else {
+        Some(vec!["basic".into()])
+    };
+    let paid_enabled: Vec<String> = enabled_codes
+        .iter()
+        .filter(|c| c.as_str() != "basic")
+        .cloned()
+        .collect();
+    if live_ok && let Some(ref key) = state.config.market_key {
+        let auth_url = format!("{}/v1/data-readiness", state.config.market_base);
+        match tokio::time::timeout(
+            probe_timeout,
+            state
+                .config
+                .market_client
+                .get(&auth_url)
+                .bearer_auth(key)
+                .send(),
+        )
+        .await
+        {
+            Ok(Ok(resp)) if resp.status().is_success() => {
+                // 密钥有效：并发对 7 大付费模块发起零回源开销的契约鉴权探测（400/2xx=已开通，403=未开通）
+                let probe_futs = PAID_MODULE_PROBE_OPS.iter().map(|&(mod_code, op_name)| {
+                    let client = state.config.market_client.clone();
+                    let op_url = format!(
+                        "{}/v1/data/operations/{op_name}",
+                        state.config.market_base
+                    );
+                    let bearer = key.clone();
+                    async move {
+                        let res = tokio::time::timeout(
+                            probe_timeout,
+                            client
+                                .post(&op_url)
+                                .bearer_auth(&bearer)
+                                .json(&json!({ "parameters": { "__studio_entitlement_probe": true } }))
+                                .send(),
+                        )
+                        .await;
+                        (mod_code, res)
+                    }
+                });
+                let results = futures_util::future::join_all(probe_futs).await;
+                let mut unlocked_now = vec!["basic".to_owned()];
+                let mut any_auth_401 = false;
+                let mut all_modules_resolved = true;
+                for (mod_code, res) in results {
+                    match res {
+                        Ok(Ok(r)) => {
+                            let st = r.status().as_u16();
+                            if (200..300).contains(&st) || st == 400 {
+                                // 鉴权已放行（400 为探测占位参数在参数校验层拦截，0 外部回源与 0 额度消耗）
+                                unlocked_now.push(mod_code.to_owned());
+                            } else if st == 403 {
+                                // 该模块当前账号未订阅，诚实归类为未开通（不计入红色故障）
+                            } else if st == 401 {
+                                any_auth_401 = true;
+                                if paid_enabled.iter().any(|c| c == mod_code) {
+                                    failed_modules.push(mod_code.to_owned());
+                                }
+                            } else {
+                                all_modules_resolved = false;
+                                if paid_enabled.iter().any(|c| c == mod_code) {
+                                    let (ec, em) = classify_http_fault(st);
+                                    error_code = ec.into();
+                                    error_message = em;
+                                    failed_modules.push(mod_code.to_owned());
+                                }
+                            }
+                        }
+                        _ => {
+                            all_modules_resolved = false;
+                            if paid_enabled.iter().any(|c| c == mod_code) {
+                                error_code = "auth_probe_failed".into();
+                                error_message =
+                                    "鉴权数据通道连接中断，请检查网络或 SparkData 服务状态".into();
+                                failed_modules.push(mod_code.to_owned());
+                            }
+                        }
+                    }
+                }
+                if any_auth_401 {
+                    let (ec, em) = classify_http_fault(401);
+                    error_code = ec.into();
+                    error_message = em;
+                    probed_unlocked = Some(vec!["basic".into()]);
+                } else if all_modules_resolved {
+                    probed_unlocked = Some(unlocked_now);
+                }
+            }
+            Ok(Ok(resp)) => {
+                let st = resp.status().as_u16();
+                let (ec, em) = classify_http_fault(st);
+                error_code = ec.into();
+                error_message = em;
+                if st == 401 {
+                    probed_unlocked = Some(vec!["basic".into()]);
+                }
+                if paid_enabled.is_empty() {
+                    failed_modules.push("basic".into());
+                } else {
+                    failed_modules.extend(paid_enabled.clone());
+                }
+            }
+            _ => {
+                if !paid_enabled.is_empty() {
+                    error_code = "auth_probe_failed".into();
+                    error_message = "鉴权数据通道连接中断，请检查网络或 API Key 配置".into();
+                    failed_modules.extend(paid_enabled.clone());
+                }
+            }
+        }
+    }
+
+    let elapsed_ms = started.elapsed().as_millis() as i64;
+    let ts = now_iso();
+    let mode = if market_cfg {
+        "authenticated"
+    } else {
+        "public_preview"
+    };
+    let is_fault = !failed_modules.is_empty() || !live_ok;
+    let hub_state = if is_fault { "fault" } else { "idle" };
+    let sync_val = json!({
+        "last_sync": ts,
+        "state": hub_state,
+        "status": hub_state,
+        "latency_ms": elapsed_ms.max(12),
+        "live_online": live_ok && !is_fault,
+        "live_rows": live_rows,
+        "rows_cached": live_rows,
+        "failed_modules": failed_modules,
+        "error_code": error_code,
+        "error_message": error_message,
+        "mode": mode
+    });
+    let copy = sync_val.clone();
+    let mut full_hub = store_of(&state)
+        .run(move |db| {
+            ensure_seeded(db)?;
+            if let Some(ref unlocked_list) = probed_unlocked {
+                set_kv(db, "unlocked_hub_modules", &json!(unlocked_list))?;
+                // 同步清理已启用列表中未开通的模块，避免未开通模块误挂在已启用通道上
+                let mut cur_enabled = load_enabled_hub_modules(db, market_cfg)?;
+                cur_enabled.retain(|c| c == "basic" || unlocked_list.iter().any(|u| u == c));
+                if cur_enabled.is_empty() {
+                    cur_enabled.push("basic".into());
+                }
+                set_kv(db, "enabled_hub_modules", &json!(cur_enabled))?;
+            }
+            set_kv(db, "data_hub_sync", &copy)?;
+            if let Some((bench_sym, pairs)) = synced_bench_bars {
+                let dates: Vec<String> = pairs.iter().map(|(d, _)| d.clone()).collect();
+                let closes: Vec<f64> = pairs.iter().map(|(_, c)| *c).collect();
+                let _ = set_kv(
+                    db,
+                    "overview_benchmark_bars",
+                    &json!({
+                        "symbol": bench_sym,
+                        "dates": dates,
+                        "closes": closes,
+                        "updated_at": now_iso()
+                    }),
+                );
+            }
+            build_data_hub_payload(db, market_cfg)
+        })
+        .await?;
+    // 兼顾顶层直接读取 sync 字段与完整 data_hub 字段
+    if let Some(obj) = full_hub.as_object_mut()
+        && let Some(sync_obj) = sync_val.as_object()
+    {
+        for (k, v) in sync_obj {
+            obj.insert(k.clone(), v.clone());
+        }
+    }
+    Ok(Json(full_hub))
+}
+
+/// 三层透明取数链（优先已鉴权 SparkData 前复权/原始日线 → 免 Key 公开预览日线 → 教学演示基准序列）。
+pub(super) async fn fetch_symbol_daily_bars(
+    state: &AppState,
+    sym: &str,
+    days: i64,
+    min_bars: usize,
+) -> (Option<Vec<DailyBar>>, &'static str) {
+    let is_etf_or_idx = sym.contains(":51")
+        || sym.contains(":15")
+        || sym.contains(":000001")
+        || sym.contains(":000300")
+        || sym.contains(":399");
+    // 1. 若已配置 SPARKDATA_API_KEY，优先经 data_gateway 拉取鉴权历史日线（自动命中 SQLite 缓存）
+    if state.config.market_key.is_some() {
+        let adj = if is_etf_or_idx { "raw" } else { "forward" };
+        if let Ok(input) = crate::market::input_window(&state.config, sym, adj, days).await {
+            let parsed: Vec<DailyBar> = input
+                .bars
+                .into_iter()
+                .filter_map(|b| {
+                    let close: f64 = b.close.parse().ok()?;
+                    let open: f64 = b.open.parse().unwrap_or(close);
+                    let high: f64 = b.high.parse().unwrap_or(close);
+                    let low: f64 = b.low.parse().unwrap_or(close);
+                    let volume: f64 = b.volume.parse().unwrap_or(1_000_000.0);
+                    let date = b.event_time.get(0..10).unwrap_or(&b.event_time).to_owned();
+                    Some(DailyBar {
+                        date,
+                        open,
+                        high,
+                        low,
+                        close,
+                        volume,
+                        suspended: b.suspended || volume <= 0.0,
+                        pe_ttm: None,
+                        pb: None,
+                        roe_pit: None,
+                        rev_yoy_pit: None,
+                    })
+                })
+                .collect();
+            if parsed.len() >= min_bars {
+                if parsed.len() >= 10 {
+                    let start = parsed.len().saturating_sub(90);
+                    let dates: Vec<String> =
+                        parsed[start..].iter().map(|b| b.date.clone()).collect();
+                    let closes: Vec<f64> = parsed[start..].iter().map(|b| b.close).collect();
+                    let sym_owned = sym.to_owned();
+                    let _ = store_of(state)
+                        .run(move |db| {
+                            let existing = get_kv(db, "overview_benchmark_bars", Value::Null)?;
+                            if existing.is_null()
+                                || sym_owned == "XSHG:510300"
+                                || sym_owned == "XSHG:600519"
+                            {
+                                let _ = set_kv(
+                                    db,
+                                    "overview_benchmark_bars",
+                                    &json!({
+                                        "symbol": sym_owned,
+                                        "dates": dates,
+                                        "closes": closes,
+                                        "updated_at": now_iso()
+                                    }),
+                                );
+                            }
+                            Ok(())
+                        })
+                        .await;
+                }
+                return (Some(parsed), "sparkdata_authenticated");
+            }
+        }
+    }
+
+    // 2. 免 Key 公开预览日线
+    let url = format!("{}/v1/public/klines/daily", state.config.market_base);
+    if let Ok(Ok(resp)) = tokio::time::timeout(
+        std::time::Duration::from_secs(6),
+        state
+            .config
+            .market_client
+            .get(&url)
+            .query(&[("symbol", sym)])
+            .send(),
+    )
+    .await
+        && resp.status().is_success()
+        && let Ok(val) = resp.json::<Value>().await
+        && let Some(arr) = val["data"]["snapshot"]["bars"]
+            .as_array()
+            .or_else(|| val["data"]["bars"].as_array())
+            .or_else(|| val["data"].as_array())
+    {
+        let parsed: Vec<DailyBar> = arr
+            .iter()
+            .filter_map(|row| {
+                let date = row["trading_date"]
+                    .as_str()
+                    .or_else(|| row["trade_date"].as_str())
+                    .or_else(|| row["date"].as_str())?
+                    .to_owned();
+                let close = row["close"]
+                    .as_f64()
+                    .or_else(|| row["close"].as_str()?.parse().ok())?;
+                let open = row["open"]
+                    .as_f64()
+                    .or_else(|| row["open"].as_str().and_then(|s| s.parse().ok()))
+                    .unwrap_or(close);
+                let high = row["high"]
+                    .as_f64()
+                    .or_else(|| row["high"].as_str().and_then(|s| s.parse().ok()))
+                    .unwrap_or(close);
+                let low = row["low"]
+                    .as_f64()
+                    .or_else(|| row["low"].as_str().and_then(|s| s.parse().ok()))
+                    .unwrap_or(close);
+                let volume = row["volume"]
+                    .as_f64()
+                    .or_else(|| row["volume"].as_str().and_then(|s| s.parse().ok()))
+                    .unwrap_or(1_000_000.0);
+                Some(DailyBar {
+                    date,
+                    open,
+                    high,
+                    low,
+                    close,
+                    volume,
+                    suspended: volume <= 0.0,
+                    pe_ttm: None,
+                    pb: None,
+                    roe_pit: None,
+                    rev_yoy_pit: None,
+                })
+            })
+            .collect();
+        if parsed.len() >= min_bars {
+            if parsed.len() >= 10 {
+                let start = parsed.len().saturating_sub(90);
+                let dates: Vec<String> = parsed[start..].iter().map(|b| b.date.clone()).collect();
+                let closes: Vec<f64> = parsed[start..].iter().map(|b| b.close).collect();
+                let sym_owned = sym.to_owned();
+                let _ = store_of(state)
+                    .run(move |db| {
+                        let existing = get_kv(db, "overview_benchmark_bars", Value::Null)?;
+                        if existing.is_null()
+                            || sym_owned == "XSHG:510300"
+                            || sym_owned == "XSHG:600519"
+                        {
+                            let _ = set_kv(
+                                db,
+                                "overview_benchmark_bars",
+                                &json!({
+                                    "symbol": sym_owned,
+                                    "dates": dates,
+                                    "closes": closes,
+                                    "updated_at": now_iso()
+                                }),
+                            );
+                        }
+                        Ok(())
+                    })
+                    .await;
+            }
+            return (Some(parsed), "sparkdata_public_preview");
+        }
+    }
+
+    // 3. 标的不在公开白名单或离线时，透明标注使用确定性教学演示基准序列
+    (None, "synthetic_demo")
+}
+
+/// 通用递归提取 SparkData `/v1/data/operations/*` 返回载荷中的记录数组（不依赖任何内部嵌套路径名）。
+pub(super) fn extract_operation_rows(val: &Value) -> Vec<Value> {
+    fn walk(node: &Value, depth: usize) -> Option<Vec<Value>> {
+        if depth > 6 {
+            return None;
+        }
+        match node {
+            Value::Array(arr) if !arr.is_empty() && arr.iter().any(Value::is_object) => {
+                Some(arr.clone())
+            }
+            Value::Object(map) => {
+                for key in ["rows", "items", "records", "list", "data", "result"] {
+                    if let Some(child) = map.get(key)
+                        && let Some(found) = walk(child, depth + 1)
+                    {
+                        return Some(found);
+                    }
+                }
+                for child in map.values() {
+                    if (child.is_object() || child.is_array())
+                        && let Some(found) = walk(child, depth + 1)
+                    {
+                        return Some(found);
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+    walk(val, 0).unwrap_or_default()
+}
+
+pub(super) fn parse_opt_f64(row: &Value, keys: &[&str]) -> Option<f64> {
+    for &k in keys {
+        if let Some(v) = row.get(k) {
+            if let Some(f) = v.as_f64()
+                && f.is_finite()
+            {
+                return Some(f);
+            }
+            if let Some(s) = v.as_str()
+                && let Ok(f) = s.trim().parse::<f64>()
+                && f.is_finite()
+            {
+                return Some(f);
+            }
+        }
+    }
+    None
+}
+
+pub(super) fn normalize_ymd(raw: &str) -> Option<String> {
+    let s = raw.trim();
+    if let Some(prefix) = s.get(..10) {
+        let b = prefix.as_bytes();
+        if (b[4] == b'-' || b[4] == b'/')
+            && (b[7] == b'-' || b[7] == b'/')
+            && b[..4].iter().all(u8::is_ascii_digit)
+            && b[5..7].iter().all(u8::is_ascii_digit)
+            && b[8..10].iter().all(u8::is_ascii_digit)
+        {
+            return Some(format!(
+                "{}-{}-{}",
+                &prefix[..4],
+                &prefix[5..7],
+                &prefix[8..10]
+            ));
+        }
+    }
+    if s.len() == 8 && s.bytes().all(|c| c.is_ascii_digit()) {
+        return Some(format!("{}-{}-{}", &s[..4], &s[4..6], &s[6..8]));
+    }
+    // 兼容中文日期（如 "2026年12月8日"）与短横线不补零（如 "2026-12-8"）
+    let nums: Vec<u32> = s
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|p| !p.is_empty())
+        .filter_map(|p| p.parse::<u32>().ok())
+        .collect();
+    if nums.len() >= 3
+        && (1990..=2100).contains(&nums[0])
+        && (1..=12).contains(&nums[1])
+        && (1..=31).contains(&nums[2])
+    {
+        return Some(format!("{:04}-{:02}-{:02}", nums[0], nums[1], nums[2]));
+    }
+    None
+}
+
+pub(super) fn extract_row_date(row: &Value, keys: &[&str]) -> Option<String> {
+    for &k in keys {
+        if let Some(s) = row.get(k).and_then(Value::as_str)
+            && let Some(d) = normalize_ymd(s)
+        {
+            return Some(d);
+        }
+    }
+    None
+}
+
+/// 依据中国 A 股法定定期报告最晚披露截止日（年报 4/30、中报 8/31、一季报 4/30、三季报 10/31），
+/// 为缺失披露公告日的标准报告期末日计算保守生效次日；非标准期末日直接丢弃，严防未来函数泄露。
+pub(super) fn conservative_statutory_pit_date(end_date: &str) -> Option<String> {
+    let nd = chrono::NaiveDate::parse_from_str(end_date, "%Y-%m-%d").ok()?;
+    let y = nd.year();
+    match (nd.month(), nd.day()) {
+        (12, 31) => Some(format!("{:04}-05-01", y + 1)),
+        (3, 31) => Some(format!("{:04}-05-01", y)),
+        (6, 30) => Some(format!("{:04}-09-01", y)),
+        (9, 30) => Some(format!("{:04}-11-01", y)),
+        _ => None,
+    }
+}
+
+/// 纯函数：严格按时间因果对齐将估值（PE-TTM/PB）与财报 PIT（严格按披露公告日 < bar.date 次日生效）前向注入 `DailyBar`，绝不产生未来函数。
+pub(crate) fn apply_causal_valuation_and_pit_rows(
+    bars: &mut [DailyBar],
+    val_rows: &[Value],
+    fin_rows: &[Value],
+) -> (usize, usize) {
+    bars.sort_by(|a, b| a.date.cmp(&b.date));
+    let mut vals: Vec<(String, Option<f64>, Option<f64>)> = val_rows
+        .iter()
+        .filter_map(|r| {
+            // 估值仅认交易日字段，严禁将财报报告期末日误当交易日
+            let d = extract_row_date(r, &["trading_date", "trade_date", "date", "end_date"])?;
+            let pe = parse_opt_f64(r, &["pe_ttm", "peTtm", "pe_lyr", "pe"]);
+            let pb = parse_opt_f64(r, &["pb", "pb_mrq", "pbMrq"]);
+            if pe.is_none() && pb.is_none() {
+                return None;
+            }
+            Some((d, pe, pb))
+        })
+        .collect();
+    vals.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let mut fins: Vec<(String, Option<f64>, Option<f64>)> = fin_rows
+        .iter()
+        .filter_map(|r| {
+            // 严格优先使用真实披露公告日；若缺失公告日则仅对标准财报季末按法定最晚披露期延后，否则直接丢弃
+            let pit_d = extract_row_date(
+                r,
+                &[
+                    "publish_date",
+                    "announce_date",
+                    "notice_date",
+                    "disclosure_date",
+                    "report_pub_date",
+                    "pub_date",
+                ],
+            )
+            .or_else(|| {
+                let end_d = extract_row_date(r, &["end_date", "report_date"])?;
+                conservative_statutory_pit_date(&end_d)
+            })?;
+            let roe = parse_opt_f64(r, &["roe_pit", "roe", "roe_waa", "roe_diluted", "wroe"]);
+            let rev_yoy = parse_opt_f64(
+                r,
+                &[
+                    "rev_yoy_pit",
+                    "revenue_yoy",
+                    "or_yoy",
+                    "operating_revenue_yoy",
+                    "total_revenue_yoy",
+                    "rev_yoy",
+                ],
+            );
+            if roe.is_none() && rev_yoy.is_none() {
+                return None;
+            }
+            Some((pit_d, roe, rev_yoy))
+        })
+        .collect();
+    fins.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let mut val_hits = 0usize;
+    let mut fin_hits = 0usize;
+    let mut v_idx = 0usize;
+    let mut f_idx = 0usize;
+    let mut cur_pe: Option<f64> = None;
+    let mut cur_pb: Option<f64> = None;
+    let mut cur_roe: Option<f64> = None;
+    let mut cur_rev: Option<f64> = None;
+
+    for bar in bars.iter_mut() {
+        while v_idx < vals.len() && vals[v_idx].0.as_str() <= bar.date.as_str() {
+            if let Some(pe) = vals[v_idx].1 {
+                cur_pe = Some(pe);
+            }
+            if let Some(pb) = vals[v_idx].2 {
+                cur_pb = Some(pb);
+            }
+            v_idx += 1;
+        }
+        if cur_pe.is_some() || cur_pb.is_some() {
+            bar.pe_ttm = cur_pe;
+            bar.pb = cur_pb;
+            val_hits += 1;
+        }
+
+        // 财报多于盘后公告披露，严格采用 `< bar.date`（次一交易日起生效），杜绝当日半日前视泄露
+        while f_idx < fins.len() && fins[f_idx].0.as_str() < bar.date.as_str() {
+            if let Some(roe) = fins[f_idx].1 {
+                cur_roe = Some(roe);
+            }
+            if let Some(rev) = fins[f_idx].2 {
+                cur_rev = Some(rev);
+            }
+            f_idx += 1;
+        }
+        if cur_roe.is_some() || cur_rev.is_some() {
+            bar.roe_pit = cur_roe;
+            bar.rev_yoy_pit = cur_rev;
+            fin_hits += 1;
+        }
+    }
+    (val_hits, fin_hits)
+}
+
+/// 当用户已配置 API Key 且启用估值/财务模块、且标的为个股（非 ETF/指数）时，经本地缓存 data_gateway 实采并按 PIT 因果对齐注入 DailyBar。
+pub(super) async fn enrich_bars_with_live_pit_factors(
+    state: &AppState,
+    sym: &str,
+    bars: &mut [DailyBar],
+    modules: &[String],
+) -> (usize, usize) {
+    if state.config.market_key.is_none() || bars.is_empty() {
+        return (0, 0);
+    }
+    let is_etf_or_idx = sym.contains(":51")
+        || sym.contains(":15")
+        || sym.contains(":000001")
+        || sym.contains(":000300")
+        || sym.contains(":399");
+    if is_etf_or_idx {
+        return (0, 0);
+    }
+    let mut val_rows = Vec::new();
+    let mut fin_rows = Vec::new();
+
+    if modules.iter().any(|m| m == "valuation") {
+        let body = json!({ "parameters": { "stockObject": [sym] } });
+        if let Ok(resp) = crate::data_gateway::request(
+            &state.config,
+            "/v1/data/operations/StockValueAnalysis",
+            &[],
+            Some(body),
+        )
+        .await
+        {
+            val_rows = extract_operation_rows(&resp);
+        }
+    }
+    if modules.iter().any(|m| m == "financial") {
+        let body = json!({ "parameters": { "stockObject": [sym] } });
+        if let Ok(resp) = crate::data_gateway::request(
+            &state.config,
+            "/v1/data/operations/FinancialStatement",
+            &[],
+            Some(body),
+        )
+        .await
+        {
+            fin_rows = extract_operation_rows(&resp);
+        }
+    }
+    apply_causal_valuation_and_pit_rows(bars, &val_rows, &fin_rows)
+}

@@ -1,0 +1,354 @@
+use crate::{
+    config::{Config, is_loopback_url},
+    error::AppError,
+    server::{AppState, ServerState},
+    storage,
+};
+use axum::{
+    Json, Router,
+    extract::{State, rejection::JsonRejection},
+    routing::{get, post},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{collections::HashMap, sync::Arc};
+use tokio::sync::Mutex;
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SavedSettings {
+    pub model_provider: String,
+    pub model_base: String,
+    pub model_name: String,
+    pub model_key: Option<String>,
+    pub market_key: Option<String>,
+    pub codex_model: String,
+    pub workbuddy_model: String,
+    pub theme: String,
+    pub refresh_seconds: u64,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SettingsPatch {
+    model_provider: Option<String>,
+    model_base: Option<String>,
+    model_name: Option<String>,
+    model_key: Option<String>,
+    market_key: Option<String>,
+    #[serde(default)]
+    clear_model_key: bool,
+    #[serde(default)]
+    clear_market_key: bool,
+    codex_model: Option<String>,
+    workbuddy_model: Option<String>,
+    theme: Option<String>,
+    refresh_seconds: Option<u64>,
+}
+
+/// 一键主流大模型预设（后端单一事实源，均为标准公网或本机 loopback 端点）。
+pub fn model_presets() -> Value {
+    json!([
+        {
+            "id": "deepseek",
+            "label": "DeepSeek",
+            "model_base": "https://api.deepseek.com/v1",
+            "model_name": "deepseek-chat",
+            "key_optional": false,
+            "hint": "性价比高，支持 deepseek-chat / deepseek-reasoner"
+        },
+        {
+            "id": "qwen",
+            "label": "通义千问（DashScope）",
+            "model_base": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            "model_name": "qwen-plus",
+            "key_optional": false,
+            "hint": "阿里云百炼标准公网 OpenAI 兼容端点"
+        },
+        {
+            "id": "doubao",
+            "label": "豆包（火山方舟）",
+            "model_base": "https://ark.cn-beijing.volces.com/api/v3",
+            "model_name": "doubao-1-5-pro-32k-250115",
+            "key_optional": false,
+            "hint": "支持填写火山方舟推理接入点 ID 或标准模型名"
+        },
+        {
+            "id": "siliconflow",
+            "label": "硅基流动（SiliconFlow）",
+            "model_base": "https://api.siliconflow.cn/v1",
+            "model_name": "deepseek-ai/DeepSeek-V3",
+            "key_optional": false,
+            "hint": "多模型聚合 OpenAI 兼容端点"
+        },
+        {
+            "id": "openai",
+            "label": "OpenAI",
+            "model_base": "https://api.openai.com/v1",
+            "model_name": "gpt-4o-mini",
+            "key_optional": false,
+            "hint": "OpenAI 官方标准接口"
+        },
+        {
+            "id": "ollama",
+            "label": "Ollama（本机免费模型）",
+            "model_base": "http://127.0.0.1:11434/v1",
+            "model_name": "qwen2.5:7b",
+            "key_optional": true,
+            "hint": "本机运行无需 API Key，数据零外发"
+        },
+        {
+            "id": "custom",
+            "label": "自定义 OpenAI 兼容接口",
+            "model_base": "",
+            "model_name": "",
+            "key_optional": false,
+            "hint": "手动填写任意 HTTPS（或本机 HTTP）OpenAI 兼容服务地址"
+        }
+    ])
+}
+
+fn invalid() -> AppError {
+    AppError::bad(
+        "invalid_settings",
+        "设置无效，请检查地址、模型名称和刷新频率",
+    )
+}
+
+pub fn validate(saved: &SavedSettings) -> Result<(), AppError> {
+    if !matches!(saved.model_provider.as_str(), "api" | "codex" | "workbuddy")
+        || !matches!(saved.theme.as_str(), "dark" | "light" | "system")
+        || !matches!(saved.refresh_seconds, 0 | 15 | 30 | 60)
+        || saved.model_name.trim().is_empty()
+        || [
+            &saved.model_name,
+            &saved.codex_model,
+            &saved.workbuddy_model,
+        ]
+        .iter()
+        .any(|s| s.len() > 120 || s.chars().any(char::is_control) || s.starts_with('-'))
+    {
+        return Err(invalid());
+    }
+    for key in [&saved.model_key, &saved.market_key].into_iter().flatten() {
+        if key.is_empty()
+            || key.len() > 4096
+            || key.chars().any(char::is_whitespace)
+            || key.chars().any(char::is_control)
+        {
+            return Err(invalid());
+        }
+    }
+    let url = reqwest::Url::parse(&saved.model_base).map_err(|_| invalid())?;
+    let host = url.host_str().ok_or_else(invalid)?;
+    let local = matches!(host, "localhost" | "127.0.0.1" | "[::1]");
+    if !(url.scheme() == "https" || url.scheme() == "http" && local)
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || host == "spark-data.cn"
+        || host.ends_with(".spark-data.cn")
+        || saved.model_base.len() > 2048
+        || saved.model_base.chars().any(char::is_control)
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+pub fn public(config: &Config) -> Value {
+    json!({
+        "app_name": "SparkData Studio",
+        "model_provider": config.model_provider,
+        "model_base": config.model_base,
+        "model_name": config.model_name,
+        "model_key_configured": config.model_key.is_some(),
+        "model_key_optional": config.is_local_model_base(),
+        "market_key_configured": config.market_key.is_some(),
+        "market_mode": if config.market_key.is_some() { "authenticated" } else { "public_preview" },
+        "codex_model": config.codex_model,
+        "workbuddy_model": config.workbuddy_model,
+        "theme": config.theme,
+        "refresh_seconds": config.refresh_seconds,
+        "market_base": config.market_base,
+        "data_dir": config.display_data_dir(),
+        "model_presets": model_presets(),
+        "security_notice": "所有密钥与交易复盘数据库仅保存在本机（Unix 默认 0o600 权限）。Windows 用户请避免将本地配置与数据目录同步至公有网盘。",
+        "version": env!("CARGO_PKG_VERSION")
+    })
+}
+
+async fn read(State(state): State<AppState>) -> Json<Value> {
+    Json(public(&state.config))
+}
+
+async fn save(
+    State(state): State<AppState>,
+    body: Result<Json<SettingsPatch>, JsonRejection>,
+) -> Result<Json<Value>, AppError> {
+    let Json(patch) = body.map_err(|_| invalid())?;
+    let mut runtime = state.runtime.write().unwrap_or_else(|e| e.into_inner());
+    let mut saved = runtime.config.saved();
+    let base_changed = patch
+        .model_base
+        .as_ref()
+        .is_some_and(|v| v.trim().trim_end_matches('/') != saved.model_base);
+    let switching_to_local = patch
+        .model_base
+        .as_deref()
+        .is_some_and(|v| is_loopback_url(v.trim()));
+    if base_changed
+        && saved.model_key.is_some()
+        && patch.model_key.as_ref().is_none_or(|v| v.trim().is_empty())
+        && !patch.clear_model_key
+        && !switching_to_local
+    {
+        return Err(AppError::bad(
+            "key_required_for_new_endpoint",
+            "更换服务地址时请重新输入API Key，或清除原Key",
+        ));
+    }
+    if (patch.clear_model_key
+        && patch
+            .model_key
+            .as_ref()
+            .is_some_and(|v| !v.trim().is_empty()))
+        || (patch.clear_market_key
+            && patch
+                .market_key
+                .as_ref()
+                .is_some_and(|v| !v.trim().is_empty()))
+    {
+        return Err(invalid());
+    }
+    macro_rules! update {
+        ($field:ident) => {
+            if let Some(value) = patch.$field {
+                saved.$field = value.trim().to_string();
+            }
+        };
+    }
+    update!(model_provider);
+    update!(model_base);
+    update!(model_name);
+    update!(codex_model);
+    update!(workbuddy_model);
+    update!(theme);
+    saved.model_base = saved.model_base.trim_end_matches('/').to_string();
+    if let Some(value) = patch.refresh_seconds {
+        saved.refresh_seconds = value;
+    }
+    // 切换至本机 Ollama 等免密端点时，自动清除原远端密钥防止跨端发送。
+    let clear_model = patch.clear_model_key
+        || (base_changed
+            && switching_to_local
+            && patch.model_key.as_ref().is_none_or(|v| v.trim().is_empty()));
+    for (value, clear, target) in [
+        (patch.model_key, clear_model, &mut saved.model_key),
+        (
+            patch.market_key,
+            patch.clear_market_key,
+            &mut saved.market_key,
+        ),
+    ] {
+        if clear {
+            *target = None;
+        } else if let Some(value) = value.filter(|v| !v.trim().is_empty()) {
+            *target = Some(value.trim().into());
+        }
+    }
+    validate(&saved)?;
+    if saved.model_provider != "api"
+        && crate::model_gateway::executable(&saved.model_provider).is_none()
+    {
+        return Err(AppError::bad(
+            "cli_not_installed",
+            "未检测到所选本机工具，请安装后重新检测",
+        ));
+    }
+    let mut config = (*runtime.config).clone();
+    storage::write_json(
+        &config.config_dir.join("settings.json"),
+        &serde_json::to_value(&saved).map_err(|_| invalid())?,
+    )?;
+    config.apply(saved);
+    let response = public(&config);
+    runtime.config = Arc::new(config);
+    // 新请求与进行中的旧任务使用不同缓存，避免旧凭据的响应覆盖新配置。
+    runtime.cache = Arc::new(Mutex::new(HashMap::new()));
+    runtime.hub_cache = Arc::new(Mutex::new(HashMap::new()));
+    Ok(Json(response))
+}
+
+async fn detect() -> Json<Value> {
+    Json(crate::model_gateway::detect().await)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TestRequest {
+    target: String,
+}
+
+async fn test(
+    State(state): State<AppState>,
+    body: Result<Json<TestRequest>, JsonRejection>,
+) -> Result<Json<Value>, AppError> {
+    let Json(body) = body.map_err(|_| invalid())?;
+    match body.target.as_str() {
+        "model" => {
+            let _permit = state
+                .model_limit
+                .clone()
+                .try_acquire_owned()
+                .map_err(|_| AppError::bad("model_busy", "模型正在处理任务，请稍后测试"))?;
+            let raw = crate::model_gateway::complete(
+                &state.config,
+                json!({
+                    "max_tokens": 80,
+                    "messages": [{"role": "user", "content": "连接测试：仅返回JSON对象 {\"ok\":true}，不要调用工具。"}],
+                    "response_format": {"type": "json_object"}
+                }),
+                64 * 1024,
+            )
+            .await?;
+            let content = raw["choices"][0]["message"]["content"]
+                .as_str()
+                .unwrap_or("");
+            let value: Value = serde_json::from_str(content).map_err(|_| {
+                AppError::unavailable("model_test_invalid", "已连接，但模型未返回有效JSON")
+            })?;
+            if value["ok"] != true {
+                return Err(AppError::unavailable(
+                    "model_test_invalid",
+                    "已连接，但模型未通过响应格式测试",
+                ));
+            }
+            Ok(Json(
+                json!({"ok": true, "target": body.target, "message": "模型连接正常"}),
+            ))
+        }
+        "market" => {
+            if state.config.market_key.is_some() {
+                crate::market::fetch(&state.config, "/v1/instruments/XSHG:600519", &[]).await?;
+                Ok(Json(
+                    json!({"ok": true, "target": body.target, "mode": "authenticated", "message": "SparkData API Key 鉴权连通正常"}),
+                ))
+            } else {
+                crate::market::fetch(&state.config, "/v1/public/instruments", &[]).await?;
+                Ok(Json(
+                    json!({"ok": true, "target": body.target, "mode": "public_preview", "message": "免 Key 公开预览连通正常（注册免费 API Key 可解锁全市场直查）"}),
+                ))
+            }
+        }
+        _ => Err(invalid()),
+    }
+}
+
+pub(crate) fn routes() -> Router<ServerState> {
+    Router::new()
+        .route("/api/v1/settings", get(read).put(save))
+        .route("/api/v1/settings/detect", get(detect))
+        .route("/api/v1/settings/test", post(test))
+}

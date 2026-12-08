@@ -1,0 +1,115 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  verify-sanitization:
+    name: Pre-Release Sanitization Gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python3 scripts/check-sanitization.py
+
+  build-web:
+    name: Build Flutter Web Bundle
+    needs: verify-sanitization
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - working-directory: apps/flutter
+        run: |
+          flutter pub get
+          flutter build web --release --no-web-resources-cdn
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-bundle
+          path: apps/flutter/build/web
+
+  build-binaries:
+    name: Build Standalone Bundles (${{ matrix.target }})
+    needs: build-web
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: linux-x86_64
+            bin_name: sparkdata-studio
+            ext: tar.gz
+          - os: macos-latest
+            target: macos-arm64
+            bin_name: sparkdata-studio
+            ext: tar.gz
+          - os: windows-latest
+            target: windows-x86_64
+            bin_name: sparkdata-studio.exe
+            ext: zip
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-bundle
+          path: apps/flutter/build/web
+      - name: Build Rust release single-binary (with embedded Flutter Web)
+        env:
+          SPARKDATA_EMBED_WEB: "1"
+          RUSTFLAGS: "--remap-path-prefix=${{ github.workspace }}=/studio"
+        run: cargo build --release --bin sparkdata-studio
+      - name: Package bundle (Unix)
+        if: runner.os != 'Windows'
+        run: |
+          mkdir -p bundle/sparkdata-studio
+          cp target/release/${{ matrix.bin_name }} bundle/sparkdata-studio/
+          cp -r resources bundle/sparkdata-studio/resources
+          cp .env.example LICENSE README.md README.zh-CN.md bundle/sparkdata-studio/
+          tar -czf sparkdata-studio-${{ matrix.target }}.tar.gz -C bundle sparkdata-studio
+      - name: Package bundle (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path bundle/sparkdata-studio | Out-Null
+          Copy-Item target/release/${{ matrix.bin_name }} bundle/sparkdata-studio/
+          Copy-Item -Recurse resources bundle/sparkdata-studio/resources
+          Copy-Item .env.example, LICENSE, README.md, README.zh-CN.md bundle/sparkdata-studio/
+          Compress-Archive -Path bundle/sparkdata-studio -DestinationPath sparkdata-studio-${{ matrix.target }}.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bundle-${{ matrix.target }}
+          path: sparkdata-studio-${{ matrix.target }}.${{ matrix.ext }}
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: build-binaries
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Generate SHA256SUMS.txt
+        working-directory: release-assets
+        run: sha256sum sparkdata-studio-* > SHA256SUMS.txt
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release-assets/sparkdata-studio-*
+            release-assets/SHA256SUMS.txt

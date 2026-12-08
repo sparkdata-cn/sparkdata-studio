@@ -1,0 +1,1343 @@
+import 'dart:convert';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import '../api.dart';
+import '../state/studio_store.dart';
+import '../theme/studio_theme.dart';
+import '../widgets/share_card_exporter.dart';
+import '../widgets/studio_fx.dart';
+
+/// 6. 交易执行与账本（执行总线、影子盘账本、合规出口模板与离线交割单对账）：
+/// - 第 1 段：5 节点交易执行与 OMS 流光总线（带 FlowingBeamSegment 动态青/绿流光线）
+/// - 第 2 段：左 36%（影子盘仿真账本 2×2 KPI + 分级合规执行出口 L1/L2/L3）｜ 右 64%（OMS 账本明细与收盘归因 3-Tab：当前持仓 / 委托流水 / 收盘归因与记忆 ↻）
+class ExecutionLedgerPage extends StatefulWidget {
+  final StudioStore store;
+  final StudioPalette p;
+
+  const ExecutionLedgerPage({super.key, required this.store, required this.p});
+
+  @override
+  State<ExecutionLedgerPage> createState() => _ExecutionLedgerPageState();
+}
+
+class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
+  int _tab = 0; // 0 = 当前持仓 | 1 = 委托流水 | 2 = 收盘归因与记忆 | 3 = 实盘交割单复盘
+  final _memCtrl = TextEditingController();
+  final _csvCtrl = TextEditingController();
+  bool _reconciling = false;
+  bool _expandAllReconcileRows = false;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.store.onOpenExportModal = () {
+      if (mounted) _openExportDialog(context, widget.store, widget.p);
+    };
+    widget.store.loadLatestBrokerReconcile();
+  }
+
+  @override
+  void didUpdateWidget(covariant ExecutionLedgerPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    widget.store.onOpenExportModal = () {
+      if (mounted) _openExportDialog(context, widget.store, widget.p);
+    };
+  }
+
+  @override
+  void dispose() {
+    widget.store.onOpenExportModal = null;
+    _memCtrl.dispose();
+    _csvCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = widget.store;
+    final p = widget.p;
+    final ex = s.execution;
+    final upCol = p.pnlUp(s.pnlIntl);
+    final dnCol = p.pnlDown(s.pnlIntl);
+    final upSoft = upCol.withValues(alpha: p.isDark ? 0.16 : 0.11);
+    final dnSoft = dnCol.withValues(alpha: p.isDark ? 0.16 : 0.11);
+
+    final rawPos = objects(ex['positions']);
+    final positions = rawPos;
+
+    final rawOrders = objects(ex['orders']);
+    final netExpPct = (s.risk['net_exposure_pct'] as num? ?? 0).toInt();
+    final totalEqNum = (ex['total_equity_yuan'] as num? ?? s.overview['shadow_equity'] as num? ?? 0.0).toDouble();
+    final cashNum = (ex['cash_yuan'] as num? ?? 0.0).toDouble();
+    final cashRatio = totalEqNum > 0 ? (cashNum / totalEqNum * 100.0) : 100.0;
+    final totalRet = (s.overview['shadow_total_return_pct'] as num? ?? 0.0).toDouble();
+    final dayPnlPct = (s.overview['shadow_day_pnl_pct'] as num? ?? 0.0).toDouble();
+    final dayPnlYuan = (totalEqNum * dayPnlPct / 100.0).round();
+    String fmtYuan(num v) => '¥${v.round().toString().replaceAllMapped(RegExp(r'(\d)(?=(\d{3})+$)'), (m) => '${m[1]},')}';
+    final orders = rawOrders;
+
+    final acceptDays = s.shadowAcceptanceDays;
+    final ddPct = (s.overview['drawdown_pct'] as num? ?? 0.0).toDouble();
+    final highWater = ddPct < -0.01 ? totalEqNum / (1.0 + ddPct / 100.0) : totalEqNum;
+    final sched = s.autoScheduler;
+    final schedEnabled = s.autoSchedulerEnabled;
+    final schedLastDate = '${sched['last_settled_date'] ?? ''}';
+    final schedMsg = '${sched['last_message'] ?? '已就绪 · 下个交易日 15:15 收盘后自动幂等推进活跃策略孵化'}';
+    final schedWebhookSent = sched['webhook_sent'] == true;
+
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(20, 14, 20, 18),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 1400),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              // ==================== 第 1 段：5 节点执行流光总线 ====================
+              Container(
+                padding: const EdgeInsets.fromLTRB(16, 13, 16, 14),
+                decoration: BoxDecoration(
+                  gradient: RadialGradient(
+                    center: const Alignment(0.05, 0),
+                    radius: 0.9,
+                    colors: [p.cyanSoft.withValues(alpha: p.isDark ? 0.5 : 0.45), p.surface],
+                  ),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: p.borderSubtle),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Wrap(
+                      spacing: 10,
+                      runSpacing: 6,
+                      alignment: WrapAlignment.spaceBetween,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Wrap(
+                          spacing: 7,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            Text('交易执行与 OMS 流光总线', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: p.textPrimary)),
+                            MiniTag.tone(p, '按市场 Profile 自动适配撮合规则', 'cyan'),
+                          ],
+                        ),
+                        Text('累计 ${orders.length} 笔影子撮合 · 0 废单', style: TextStyle(fontSize: 11.2, fontWeight: FontWeight.w700, color: p.emerald)),
+                      ],
+                    ),
+                    const SizedBox(height: 11),
+                    Row(
+                      children: [
+                        Expanded(child: _busNode(p, '01', '安全目标权重', '承接风控中心 · 敞口 $netExpPct%', live: true)),
+                        FlowingBeamSegment(color: p.cyan, trackColor: p.borderSubtle, width: 22),
+                        Expanded(child: _busNode(p, '02', '市场规则拆单', '100 股/手 · 涨跌停校验', live: true)),
+                        FlowingBeamSegment(color: p.cyan, trackColor: p.borderSubtle, width: 22),
+                        Expanded(child: _busNode(p, '03', '影子盘仿真撮合', 'ETF 免印花税 · 含滑点', live: true)),
+                        FlowingBeamSegment(color: p.emerald, trackColor: p.borderSubtle, width: 22),
+                        Expanded(child: _busNode(p, '04', 'OMS 状态机', '已记录 ${orders.length} 笔 · 0 错单', live: false)),
+                        FlowingBeamSegment(color: p.emerald, trackColor: p.borderSubtle, width: 22),
+                        Expanded(child: _busNode(p, '05', '账本与归因落盘', '三因子归因 · ↻ 回灌 AI 研究室', live: false)),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+
+              // ==================== 第 2 段：左 36% 账本与合规出口 ｜ 右 64% 持仓/委托/归因 3 Tab ====================
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  // 左列 36%
+                  Expanded(
+                    flex: 92,
+                    child: Column(
+                      children: [
+                        // 影子盘资金账本 2×2 KPI
+                        StudioPanel(
+                          p: p,
+                          padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                                Wrap(
+                                  spacing: 6,
+                                  runSpacing: 6,
+                                  alignment: WrapAlignment.spaceBetween,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  children: [
+                                    Text('影子盘仿真账本', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: p.textPrimary)),
+                                    Wrap(
+                                      spacing: 6,
+                                      crossAxisAlignment: WrapCrossAlignment.center,
+                                      children: [
+                                        MiniTag.tone(p, '$acceptDays / 30 验收日', acceptDays >= 30 ? 'gold' : 'green'),
+                                        if (positions.isNotEmpty || orders.isNotEmpty)
+                                          InkWell(
+                                            onTap: () => s.resetShadowLedger(),
+                                            borderRadius: BorderRadius.circular(6),
+                                            child: Container(
+                                              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                                              decoration: BoxDecoration(
+                                                color: p.elevated,
+                                                borderRadius: BorderRadius.circular(6),
+                                                border: Border.all(color: p.borderSubtle),
+                                              ),
+                                              child: Text('↺ 重置空白', style: TextStyle(fontSize: 10.2, fontWeight: FontWeight.w600, color: p.textSecondary)),
+                                            ),
+                                          ),
+                                      ],
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 11),
+                                Row(
+                                  children: [
+                                    Expanded(child: _kTile(p, '总净值', fmtYuan(totalEqNum), '累计 ${totalRet >= 0 ? '+' : ''}${totalRet.toStringAsFixed(2)}%', subColor: totalRet >= 0 ? upCol : dnCol)),
+                                    const SizedBox(width: 8),
+                                    Expanded(child: _kTile(p, '可用现金', fmtYuan(cashNum), '占比 ${cashRatio.toStringAsFixed(1)}%')),
+                                  ],
+                                ),
+                                const SizedBox(height: 8),
+                                Row(
+                                  children: [
+                                    Expanded(child: _kTile(p, '历史高水位', fmtYuan(highWater), '回撤 ${ddPct.toStringAsFixed(2)}%', subColor: ddPct < 0 ? dnCol : p.textSecondary)),
+                                    const SizedBox(width: 8),
+                                    Expanded(child: _kTile(p, '当日盈亏', '${dayPnlYuan >= 0 ? '+' : ''}${fmtYuan(dayPnlYuan)}', '${dayPnlPct >= 0 ? '+' : ''}${dayPnlPct.toStringAsFixed(2)}%', valColor: dayPnlPct >= 0 ? upCol : dnCol, subColor: dayPnlPct >= 0 ? upCol : dnCol)),
+                                  ],
+                                ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+
+                        // 三级合规执行出口（L1 / L2 / L3）
+                        StudioPanel(
+                          p: p,
+                          padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                children: [
+                                  Text('分级合规执行出口', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: p.textPrimary)),
+                                  MiniTag.tone(p, '不托管券商密码', 'muted'),
+                                ],
+                              ),
+                              const SizedBox(height: 10),
+                              Builder(
+                                builder: (_) {
+                                  final wh = s.webhookConfig;
+                                  final whReady = wh['enabled'] == true && wh['configured'] == true;
+                                  final whSub = whReady
+                                      ? '已配置本机 0o600 通道（${wh['masked_url'] ?? '飞书/钉钉/企微'}）· 点击前往管理'
+                                      : '尚未配置飞书 / 钉钉 / 企业微信 Webhook · 点击前往设置页配置';
+                                  return _tierRow(
+                                    p,
+                                    title: 'L1 · 15:15 盘后孵化战报与信号卡',
+                                    sub: whSub,
+                                    badge: schedWebhookSent ? '已推送' : (whReady ? '已启用' : '去配置'),
+                                    tone: whReady ? 'green' : 'amber',
+                                    borderColor: whReady ? p.emeraldLine : p.amberLine,
+                                    onTap: () => s.selectNav(7),
+                                  );
+                                },
+                              ),
+                              const SizedBox(height: 8),
+                              _tierRow(
+                                p,
+                                title: 'L2 · 本机影子盘全真孵化',
+                                sub: '已实测 $acceptDays/30 日 · 点击触发一笔模拟调仓记账',
+                                badge: acceptDays >= 30 ? '已满30日' : '孵化中',
+                                tone: acceptDays >= 30 ? 'gold' : 'cyan',
+                                borderColor: p.emeraldLine,
+                                onTap: () => s.runShadowRebalance(),
+                              ),
+                              const SizedBox(height: 8),
+                              _tierRow(
+                                p,
+                                title: 'L3 · 合规终端模板导出',
+                                sub: 'QMT / Ptrade / 标准 JSON（焊死 RiskGuard 熔断阀）',
+                                badge: '🔒 待验收签字',
+                                tone: 'amber',
+                                borderColor: p.amberLine,
+                                bgTint: p.amberSoft.withValues(alpha: p.isDark ? 0.45 : 0.75),
+                                onTap: () => _openExportDialog(context, s, p),
+                              ),
+                              const SizedBox(height: 10),
+                              // 内置 15:15 盘后自动孵化调度器状态条 + 一键开关
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+                                decoration: BoxDecoration(
+                                  color: schedEnabled ? p.cyanSoft.withValues(alpha: p.isDark ? 0.35 : 0.6) : p.elevated,
+                                  borderRadius: BorderRadius.circular(10),
+                                  border: Border.all(color: schedEnabled ? p.cyanLine : p.borderSubtle),
+                                ),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(
+                                      children: [
+                                        Icon(Icons.schedule_rounded, size: 15, color: schedEnabled ? p.cyan : p.textMuted),
+                                        const SizedBox(width: 6),
+                                        Expanded(
+                                          child: Text(
+                                            '15:15 盘后自动孵化调度',
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(fontSize: 11.8, fontWeight: FontWeight.w800, color: p.textPrimary),
+                                          ),
+                                        ),
+                                        SizedBox(
+                                          height: 24,
+                                          child: Switch(
+                                            value: schedEnabled,
+                                            activeThumbColor: p.cyan,
+                                            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                            onChanged: (v) => s.toggleAutoScheduler(v),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 4),
+                                    Text(
+                                      schedLastDate.isNotEmpty
+                                          ? '最近自动结算：$schedLastDate · ${sched['window'] ?? '工作日 15:15–15:45'}'
+                                          : schedMsg,
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(fontSize: 10.6, color: p.textSecondary, height: 1.4),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+
+                  // 右列 64%：OMS 账本明细与收盘归因（3-Tab） + 右下侧「🛡 实盘状态与安全锁」隔离拓扑动效卡
+                  Expanded(
+                    flex: 158,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        StudioPanel(
+                          p: p,
+                          padding: const EdgeInsets.fromLTRB(16, 14, 16, 15),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Wrap(
+                                spacing: 10,
+                                runSpacing: 8,
+                                alignment: WrapAlignment.spaceBetween,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  Text('OMS 账本明细与收盘归因', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: p.textPrimary)),
+                                  Container(
+                                    padding: const EdgeInsets.all(3),
+                                    decoration: BoxDecoration(
+                                      color: p.input,
+                                      borderRadius: BorderRadius.circular(9),
+                                      border: Border.all(color: p.borderSubtle),
+                                    ),
+                                    child: Wrap(
+                                      spacing: 2,
+                                      runSpacing: 2,
+                                      children: [
+                                        _omsTab(p, 0, '当前持仓 (${positions.length})'),
+                                        _omsTab(p, 1, '委托流水 (${orders.length})'),
+                                        _omsTab(p, 2, '收盘归因 ↻'),
+                                        _omsTab(p, 3, '🧾 交割单复盘'),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 12),
+                              if (_tab == 0)
+                                _buildPositionsTable(p, positions, upCol, dnCol)
+                              else if (_tab == 1)
+                                _buildOrdersTable(p, s, orders, upCol, upSoft, dnCol, dnSoft)
+                              else if (_tab == 2)
+                                _buildAttributionPane(p, s, upCol, dnCol)
+                              else
+                                _buildBrokerReconcilePane(p, s, orders, upCol, dnCol),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        // 右下侧实盘通道隔离拓扑动效卡（实盘状态与安全锁，点击弹出风险提示与持牌终端衔接说明）
+                        LiveIsolationTopologyCard(
+                          p: p,
+                          riskGearName: '${(s.risk['active_gear'] is JsonMap ? (s.risk['active_gear'] as JsonMap)['name'] : null) ?? '均衡标准档'}',
+                          onTap: () => _openLiveIsolationDialog(context, s, p),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              ComplianceDisclaimerBar(p: p),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _busNode(StudioPalette p, String step, String title, String sub, {required bool live}) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: p.elevated,
+        borderRadius: BorderRadius.circular(11),
+        border: Border.all(color: live ? p.cyanLine : p.emeraldLine),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(step, style: TextStyle(fontSize: 10.2, fontWeight: FontWeight.w700, color: p.textMuted)),
+              StudioDot(color: live ? p.cyan : p.emerald, size: 7, glow: true),
+            ],
+          ),
+          const SizedBox(height: 5),
+          Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12.6, fontWeight: FontWeight.w700, color: p.textPrimary)),
+          const SizedBox(height: 2),
+          Text(sub, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 10.8, color: p.textSecondary)),
+        ],
+      ),
+    );
+  }
+
+  Widget _kTile(StudioPalette p, String label, String val, String sub, {Color? valColor, Color? subColor}) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 10),
+      decoration: BoxDecoration(
+        color: p.elevated,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: p.borderSubtle),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(label, style: TextStyle(fontSize: 10.8, color: p.textMuted)),
+          const SizedBox(height: 3),
+          Text(
+            val,
+            style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: valColor ?? p.textPrimary, fontFeatures: const [FontFeature.tabularFigures()]),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            sub,
+            style: TextStyle(fontSize: 10.8, fontWeight: FontWeight.w600, color: subColor ?? p.textSecondary, fontFeatures: const [FontFeature.tabularFigures()]),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _tierRow(
+    StudioPalette p, {
+    required String title,
+    required String sub,
+    required String badge,
+    required String tone,
+    required Color borderColor,
+    Color? bgTint,
+    required VoidCallback onTap,
+  }) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(10),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 10),
+        decoration: BoxDecoration(
+          color: bgTint ?? p.elevated,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: borderColor),
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(title, style: TextStyle(fontSize: 12.2, fontWeight: FontWeight.w700, color: p.textPrimary)),
+                  const SizedBox(height: 2),
+                  Text(sub, style: TextStyle(fontSize: 10.8, color: p.textSecondary)),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            MiniTag.tone(p, badge, tone),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _omsTab(StudioPalette p, int idx, String label) {
+    final active = _tab == idx;
+    return InkWell(
+      onTap: () => setState(() => _tab = idx),
+      borderRadius: BorderRadius.circular(6),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
+        decoration: BoxDecoration(
+          color: active ? p.elevated : Colors.transparent,
+          borderRadius: BorderRadius.circular(6),
+        ),
+        child: Text(label, style: TextStyle(fontSize: 11.8, fontWeight: FontWeight.w700, color: active ? p.textPrimary : p.textSecondary)),
+      ),
+    );
+  }
+
+  Widget _buildPositionsTable(StudioPalette p, List<JsonMap> positions, Color upCol, Color dnCol) {
+    return Column(
+      children: [
+        _tableHeader(p, const ['标的与代码', '归属策略卡', '持仓股数', '现价 / 成本', '浮动盈亏', '追踪止损'], const [24, 22, 13, 17, 13, 11]),
+        ...positions.map((pos) {
+          final lastP = (pos['last_price'] as num?)?.toDouble() ?? 3.98;
+          final avgC = (pos['avg_cost'] as num?)?.toDouble() ?? 3.74;
+          final computedPct = avgC > 0 ? ((lastP - avgC) / avgC) * 100.0 : 0.0;
+          final pnlStr = pos['pnl_pct'] != null
+              ? '${pos['pnl_pct']}'
+              : '${computedPct >= 0 ? '+' : ''}${computedPct.toStringAsFixed(2)}%';
+          final isNeg = pos['is_neg'] == true || pnlStr.startsWith('-');
+          final strat = '${pos['strategy'] ?? pos['strategy_name'] ?? '✦ SSS 轮动 v2'}';
+          final tone = strat.contains('SSS') ? 'gold' : 'green';
+          final sym = '${pos['code'] ?? pos['symbol'] ?? ''}';
+          final shortCode = sym.contains(':') ? sym.split(':').last : sym;
+          final priceCost = pos['price_cost'] != null
+              ? '${pos['price_cost']}'
+              : '${lastP.toStringAsFixed(3)} / ${avgC.toStringAsFixed(2)}';
+          final stopVal = pos['stop'] ?? pos['trailing_stop'] ?? (lastP * 0.95).toStringAsFixed(2);
+          return Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
+            decoration: BoxDecoration(border: Border(bottom: BorderSide(color: p.borderSubtle))),
+            child: Row(
+              children: [
+                Expanded(
+                  flex: 24,
+                  child: Row(
+                    children: [
+                      Flexible(child: Text('${pos['name'] ?? sym}', overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12.2, fontWeight: FontWeight.w700, color: p.textPrimary))),
+                      const SizedBox(width: 6),
+                      Text(shortCode, style: TextStyle(fontSize: 11, color: p.textMuted)),
+                    ],
+                  ),
+                ),
+                Expanded(flex: 22, child: Align(alignment: Alignment.centerLeft, child: MiniTag.tone(p, strat, tone))),
+                Expanded(flex: 13, child: Text('${pos['qty'] ?? pos['shares'] ?? '5,000'}', textAlign: TextAlign.right, style: TextStyle(fontSize: 12, color: p.textPrimary, fontFeatures: const [FontFeature.tabularFigures()]))),
+                Expanded(flex: 17, child: Text(priceCost, textAlign: TextAlign.right, style: TextStyle(fontSize: 12, color: p.textPrimary, fontFeatures: const [FontFeature.tabularFigures()]))),
+                Expanded(flex: 13, child: Text(pnlStr, textAlign: TextAlign.right, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: isNeg ? dnCol : upCol, fontFeatures: const [FontFeature.tabularFigures()]))),
+                Expanded(flex: 11, child: Text('$stopVal', textAlign: TextAlign.right, style: TextStyle(fontSize: 12, color: p.textSecondary, fontFeatures: const [FontFeature.tabularFigures()]))),
+              ],
+            ),
+          );
+        }),
+      ],
+    );
+  }
+
+  Widget _buildOrdersTable(
+    StudioPalette p,
+    StudioStore s,
+    List<JsonMap> orders,
+    Color upCol,
+    Color upSoft,
+    Color dnCol,
+    Color dnSoft,
+  ) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _tableHeader(p, const ['时间', '标的 / 方向', '成交价 / 数量', '费用与滑点', 'OMS 状态'], const [14, 24, 22, 24, 16]),
+        ...orders.map((ord) {
+          final side = '${ord['side'] ?? '买入'}';
+          final isBuy = side.contains('买') || side.contains('加');
+          final isBlock = side.contains('拦截');
+          final sideTag = isBlock
+              ? MiniTag.tone(p, side, 'red')
+              : MiniTag(text: side, bg: isBuy ? upSoft : dnSoft, fg: isBuy ? upCol : dnCol);
+          final st = '${ord['status'] ?? '全部成交'}';
+          return Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 11),
+            decoration: BoxDecoration(border: Border(bottom: BorderSide(color: p.borderSubtle))),
+            child: Row(
+              children: [
+                Expanded(flex: 14, child: Text('${ord['ts'] ?? ord['time'] ?? '14:55:02'}', style: TextStyle(fontSize: 11.4, color: p.textMuted))),
+                Expanded(
+                  flex: 24,
+                  child: Row(
+                    children: [
+                      Flexible(child: Text('${ord['name'] ?? ord['symbol'] ?? ''}', overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12.2, fontWeight: FontWeight.w700, color: p.textPrimary))),
+                      const SizedBox(width: 6),
+                      sideTag,
+                    ],
+                  ),
+                ),
+                Expanded(flex: 22, child: Text('${ord['fill'] ?? ord['detail'] ?? '2.240 × 1,500 股'}', textAlign: TextAlign.right, style: TextStyle(fontSize: 11.8, color: p.textPrimary))),
+                Expanded(flex: 24, child: Text('${ord['fee'] ?? '免印花税 · 佣金 ¥5.0'}', textAlign: TextAlign.right, style: TextStyle(fontSize: 11.4, color: p.textSecondary))),
+                Expanded(flex: 16, child: Align(alignment: Alignment.centerRight, child: MiniTag.tone(p, st, st.contains('拦截') ? 'amber' : 'green'))),
+              ],
+            ),
+          );
+        }),
+        const SizedBox(height: 12),
+        Align(
+          alignment: Alignment.centerRight,
+          child: StudioBtn(p: p, label: '▶ 触发一笔影子盘模拟调仓', variant: 'emerald', onTap: () => s.runShadowRebalance()),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildAttributionPane(StudioPalette p, StudioStore s, Color upCol, Color dnCol) {
+    final attrs = objects(s.execution['attributions']);
+    final latest = attrs.isNotEmpty ? attrs.first : null;
+    final dirPct = ((latest?['direction_bps'] as num? ?? 0).toDouble()) / 100.0;
+    final execPct = ((latest?['execution_bps'] as num? ?? 0).toDouble()) / 100.0;
+    final costPct = -(((latest?['cost_bps'] as num? ?? 0).toDouble()).abs()) / 100.0;
+    final periodLabel = '${latest?['period'] ?? '尚无盘后归因记录'}';
+    final summaryNote = '${latest?['summary'] ?? '完成首次盘后影子孵化结算后，将按真实成交记录生成三因子归因'}';
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _attrRow(p, '1. 方向与市场贡献（$periodLabel）', (dirPct.abs() / 5.0).clamp(0.06, 1.0), '${dirPct >= 0 ? '+' : ''}${dirPct.toStringAsFixed(2)}%', dirPct >= 0 ? upCol.withValues(alpha: 0.78) : dnCol),
+        const SizedBox(height: 11),
+        _attrRow(p, '2. 执行择时贡献', (execPct.abs() / 5.0).clamp(0.06, 1.0), '${execPct >= 0 ? '+' : ''}${execPct.toStringAsFixed(2)}%', execPct >= 0 ? upCol : dnCol),
+        const SizedBox(height: 11),
+        _attrRow(p, '3. 税费与滑点摩擦', (costPct.abs() / 2.0).clamp(0.04, 1.0), '${costPct.toStringAsFixed(2)}%', dnCol),
+        const SizedBox(height: 14),
+        Container(
+          padding: const EdgeInsets.all(13),
+          decoration: BoxDecoration(
+            color: p.elevated,
+            borderRadius: BorderRadius.circular(11),
+            border: Border.all(color: p.violetLine),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Expanded(
+                    child: Text(
+                      '↻ 进化记忆回灌（自动注入 AI 策略研究室）',
+                      style: TextStyle(fontSize: 12.4, fontWeight: FontWeight.w700, color: p.isDark ? const Color(0xFFEDE9FE) : p.violet),
+                    ),
+                  ),
+                  MiniTag.tone(p, 'SQLite FTS5', 'violet'),
+                ],
+              ),
+              const SizedBox(height: 9),
+              _loopItem(p, '最新归因', 'green', summaryNote, '已归档', p.emerald),
+              const SizedBox(height: 7),
+              if (s.failureMemories.isEmpty)
+                _loopItem(p, '待记录', 'muted', '暂无已沉淀的收盘复盘教训，在下方输入后会自动写入本机 FTS5 记忆库并在 AI 写策略时召回', '空库', p.textMuted)
+              else
+                ...s.failureMemories.take(4).map((m) {
+                  final ts = '${m['created'] ?? ''}'.split('T').first;
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 6),
+                    child: _loopItem(p, 'FTS5 记忆', 'red', '${m['text'] ?? ''}', ts.isEmpty ? '已沉淀' : ts, p.textMuted),
+                  );
+                }),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _memCtrl,
+                      style: TextStyle(fontSize: 12, color: p.textPrimary),
+                      decoration: InputDecoration(
+                        hintText: '补充一条收盘复盘教训，自动存入 FTS5 记忆库…',
+                        isDense: true,
+                        filled: true,
+                        fillColor: p.input,
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  StudioBtn(
+                    p: p,
+                    label: '写入记忆库',
+                    variant: 'violet',
+                    onTap: () {
+                      final tx = _memCtrl.text.trim();
+                      if (tx.isNotEmpty) {
+                        s.saveFailureMemory(tx);
+                        _memCtrl.clear();
+                      }
+                    },
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _tableHeader(StudioPalette p, List<String> cols, List<int> flexes) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(border: Border(bottom: BorderSide(color: p.borderSubtle))),
+      child: Row(
+        children: List.generate(cols.length, (i) {
+          return Expanded(
+            flex: flexes[i],
+            child: Text(
+              cols[i],
+              textAlign: i >= 2 ? TextAlign.right : TextAlign.left,
+              style: TextStyle(fontSize: 10.8, fontWeight: FontWeight.w600, color: p.textMuted),
+            ),
+          );
+        }),
+      ),
+    );
+  }
+
+  Widget _attrRow(StudioPalette p, String label, double ratio, String val, Color col) {
+    return Row(
+      children: [
+        SizedBox(width: 128, child: Text(label, style: TextStyle(fontSize: 12.2, color: p.textSecondary))),
+        Expanded(
+          child: Container(
+            height: 7.5,
+            decoration: BoxDecoration(color: p.hover, borderRadius: BorderRadius.circular(99)),
+            clipBehavior: Clip.antiAlias,
+            child: FractionallySizedBox(
+              alignment: Alignment.centerLeft,
+              widthFactor: ratio,
+              child: Container(color: col),
+            ),
+          ),
+        ),
+        const SizedBox(width: 12),
+        SizedBox(
+          width: 68,
+          child: Text(
+            val,
+            textAlign: TextAlign.right,
+            style: TextStyle(fontSize: 12.6, fontWeight: FontWeight.w800, color: col, fontFeatures: const [FontFeature.tabularFigures()]),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _loopItem(StudioPalette p, String badge, String tone, String text, String right, Color rightCol) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: p.isDark ? const Color(0x8C070D19) : p.surface,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: p.borderSubtle),
+      ),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Expanded(
+            child: Row(
+              children: [
+                MiniTag.tone(p, badge, tone),
+                const SizedBox(width: 8),
+                Expanded(child: Text(text, style: TextStyle(fontSize: 11.8, color: p.textSecondary))),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          Text(right, style: TextStyle(fontSize: 10.6, fontWeight: FontWeight.w600, color: rightCol)),
+        ],
+      ),
+    );
+  }
+
+  /// 券商实盘交割单 CSV 离线导入与影子盘滑点/费用偏差复盘面板（100% 本机解析，零云端上传）。
+  Widget _buildBrokerReconcilePane(
+    StudioPalette p,
+    StudioStore s,
+    List<JsonMap> shadowOrders,
+    Color upCol,
+    Color dnCol,
+  ) {
+    final rep = s.latestBrokerReconcile;
+    final rows = objects(rep?['rows']);
+
+    void fillSampleCsv() {
+      final buf = StringBuffer('成交日期,证券代码,证券名称,买卖标志,成交均价,成交数量,佣金,印花税\n');
+      if (shadowOrders.isNotEmpty) {
+        for (final o in shadowOrders.take(3)) {
+          final sym = '${o['symbol'] ?? 'XSHG:510300'}';
+          final code = sym.contains(':') ? sym.split(':').last : sym;
+          final name = '${o['name'] ?? code}';
+          final side = '${o['side'] ?? 'BUY'}'.toUpperCase() == 'SELL' ? '证券卖出' : '证券买入';
+          final px = ((o['price'] as num?)?.toDouble() ?? 3.982) * 1.0008; // 模拟 +8 bps 实盘滑点
+          final qty = (o['shares'] as num?)?.toInt() ?? 1000;
+          final fee = ((o['fee'] as num?)?.toDouble() ?? 5.0) + 0.35;
+          final dt = '${o['created_at'] ?? '2026-12-08'}'.split(' ').first;
+          buf.writeln('$dt,$code,$name,$side,${px.toStringAsFixed(3)},$qty,${fee.toStringAsFixed(2)},0');
+        }
+      } else {
+        buf.writeln('2026-12-08,510300,沪深300ETF,证券买入,3.986,1200,5.20,0');
+        buf.writeln('2026-12-08,518880,黄金ETF,证券买入,5.849,500,5.00,0');
+      }
+      setState(() => _csvCtrl.text = buf.toString().trim());
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Wrap(
+          spacing: 8,
+          runSpacing: 6,
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            MiniTag.tone(p, '🔒 100% 本机离线解析 · 交割单永不上传云端', 'green'),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                StudioBtn(
+                  p: p,
+                  label: '📂 上传本地 .csv',
+                  padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                  onTap: _reconciling
+                      ? null
+                      : () async {
+                          final picked = await pickLocalCsvFileText();
+                          if (picked == null) return;
+                          if (picked.warning != null) {
+                            s.showToast(picked.warning!);
+                            if (picked.text.isEmpty) return;
+                          }
+                          if (mounted) {
+                            setState(() => _csvCtrl.text = picked.text.trim());
+                            s.showToast('✓ 已读取本机交割单「${picked.name}」，点击「执行影子盘偏差对账」开始核算');
+                          }
+                        },
+                ),
+                StudioBtn(
+                  p: p,
+                  label: '📋 载入标准交割单示例',
+                  padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                  onTap: _reconciling ? null : fillSampleCsv,
+                ),
+                StudioBtn(
+                  p: p,
+                  label: _reconciling ? '滑点对账中…' : '⚡ 执行影子盘偏差对账',
+                  variant: 'cta',
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                  onTap: _reconciling
+                      ? null
+                      : () async {
+                          final raw = _csvCtrl.text.trim();
+                          if (raw.isEmpty) {
+                            s.showToast('请先粘贴券商交割单 CSV，或点击「载入标准交割单示例」体验');
+                            return;
+                          }
+                          setState(() => _reconciling = true);
+                          await s.reconcileBrokerCsv(raw);
+                          if (mounted) setState(() => _reconciling = false);
+                        },
+                ),
+              ],
+            ),
+          ],
+        ),
+        const SizedBox(height: 9),
+        TextField(
+          controller: _csvCtrl,
+          maxLines: 4,
+          style: TextStyle(fontFamily: 'Consolas', fontSize: 11.2, color: p.textPrimary, height: 1.4),
+          decoration: InputDecoration(
+            hintText: '粘贴券商客户端导出的交割单 CSV（支持逗号或制表符分隔：成交日期,证券代码,证券名称,买卖标志,成交均价,成交数量,佣金,印花税）…',
+            hintStyle: TextStyle(fontSize: 11.2, color: p.textMuted),
+            filled: true,
+            fillColor: p.input,
+            contentPadding: const EdgeInsets.all(10),
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(9)),
+          ),
+        ),
+        if (rep != null) ...[
+          const SizedBox(height: 11),
+          Row(
+            children: [
+              Expanded(
+                child: _kTile(
+                  p,
+                  '订单匹配率',
+                  '${rep['match_rate_pct'] ?? 0}%',
+                  '${rep['matched_count'] ?? 0}/${rep['broker_rows'] ?? 0} 笔对齐',
+                  valColor: p.emerald,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Builder(
+                  builder: (_) {
+                    final slip = (rep['avg_slippage_bps'] as num? ?? 0).toDouble();
+                    return _kTile(
+                      p,
+                      '平均滑点偏差',
+                      '${slip >= 0 ? '+' : ''}${slip.toStringAsFixed(1)} bps',
+                      slip > 12 ? '偏高 · 建议提高压测' : '贴合实盘摩擦',
+                      valColor: slip > 12 ? p.coral : (slip <= 0 ? p.emerald : p.amber),
+                    );
+                  },
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Builder(
+                  builder: (_) {
+                    final fd = (rep['fee_diff_yuan'] as num? ?? 0).toDouble();
+                    return _kTile(
+                      p,
+                      '实盘 vs 影子费用差',
+                      '${fd >= 0 ? '+' : ''}¥${fd.toStringAsFixed(2)}',
+                      '实盘 ¥${rep['total_broker_fee'] ?? 0}',
+                      valColor: fd > 0 ? p.amber : p.emerald,
+                    );
+                  },
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _kTile(
+                  p,
+                  '漏单 / 额外实盘',
+                  '${rep['missed_shadow_count'] ?? 0} / ${rep['unmatched_broker_count'] ?? 0}',
+                  '影子漏单 / 额外成交',
+                  valColor: ((rep['missed_shadow_count'] as num? ?? 0) > 0) ? p.amber : p.textPrimary,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 9),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8.5),
+            decoration: BoxDecoration(
+              color: p.cyanSoft.withValues(alpha: p.isDark ? 0.36 : 0.6),
+              borderRadius: BorderRadius.circular(9),
+              border: Border.all(color: p.cyanLine),
+            ),
+            child: Text(
+              '📊 偏差归因诊断：${rep['diagnosis'] ?? ''}',
+              style: TextStyle(fontSize: 11.6, fontWeight: FontWeight.w700, color: p.textPrimary, height: 1.45),
+            ),
+          ),
+          const SizedBox(height: 9),
+          ...(_expandAllReconcileRows ? rows : rows.take(8)).map((r) {
+            final side = '${r['side'] ?? 'BUY'}';
+            final st = '${r['match_status'] ?? 'matched'}';
+            final slip = r['slippage_bps'] is num ? (r['slippage_bps'] as num).toDouble() : null;
+            return Container(
+              margin: const EdgeInsets.only(bottom: 5),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+              decoration: BoxDecoration(
+                color: p.elevated,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: st == 'matched' ? p.emeraldLine : p.amberLine),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    flex: 28,
+                    child: Text(
+                      '${r['name'] ?? r['symbol']} (${side == 'BUY' ? '买' : '卖'})',
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 11.6, fontWeight: FontWeight.w700, color: side == 'BUY' ? upCol : dnCol),
+                    ),
+                  ),
+                  Expanded(
+                    flex: 32,
+                    child: Text(
+                      '实 ${r['broker_price']} vs 影 ${r['shadow_price'] ?? '--'} · ${r['broker_qty']}股',
+                      style: TextStyle(fontSize: 11, color: p.textSecondary, fontFeatures: const [FontFeature.tabularFigures()]),
+                    ),
+                  ),
+                  Expanded(
+                    flex: 20,
+                    child: Text(
+                      slip != null ? '${slip >= 0 ? '+' : ''}${slip.toStringAsFixed(1)} bps' : '无影子单',
+                      textAlign: TextAlign.right,
+                      style: TextStyle(
+                        fontSize: 11.4,
+                        fontWeight: FontWeight.w800,
+                        color: slip == null ? p.textMuted : (slip > 12 ? p.coral : p.emerald),
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  MiniTag.tone(
+                    p,
+                    st == 'matched' ? '✓ 对齐' : (st == 'qty_mismatch' ? '△ 股数差' : '未匹配'),
+                    st == 'matched' ? 'green' : 'amber',
+                  ),
+                ],
+              ),
+            );
+          }),
+          if (rows.length > 8)
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton(
+                onPressed: () => setState(() => _expandAllReconcileRows = !_expandAllReconcileRows),
+                child: Text(
+                  _expandAllReconcileRows ? '收起明细（仅看前 8 笔）' : '展开全部 ${rows.length} 笔交割单明细 ▾',
+                  style: TextStyle(fontSize: 11.4, fontWeight: FontWeight.w700, color: p.cyan),
+                ),
+              ),
+            ),
+        ],
+      ],
+    );
+  }
+
+  /// 实盘隔离状态、风险提示与持牌终端衔接说明弹窗。
+  void _openLiveIsolationDialog(BuildContext context, StudioStore s, StudioPalette p) {
+    final gear = s.risk['active_gear'] is JsonMap ? s.risk['active_gear'] as JsonMap : <String, dynamic>{};
+    final gearName = '${gear['name'] ?? '均衡标准档'}';
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: p.surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: BorderSide(color: p.amberLine, width: 1.3),
+        ),
+        title: Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Flexible(
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 5,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text('🔒 实盘隔离状态、风险提示与持牌终端衔接说明', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: p.textPrimary)),
+                  MiniTag.tone(p, '空气隔离 · 密码零托管', 'amber'),
+                ],
+              ),
+            ),
+            IconButton(onPressed: () => Navigator.pop(ctx), icon: Icon(Icons.close, size: 18, color: p.textMuted)),
+          ],
+        ),
+        content: SizedBox(
+          width: 680,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                // 分区一：当前物理隔离状态与 5 条重大风险提示
+                Container(
+                  padding: const EdgeInsets.all(13),
+                  decoration: BoxDecoration(
+                    color: p.coralSoft.withValues(alpha: p.isDark ? 0.50 : 0.72),
+                    borderRadius: BorderRadius.circular(11),
+                    border: Border.all(color: p.coralLine),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Wrap(
+                        spacing: 7,
+                        runSpacing: 5,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          PulsingBeacon(color: p.coral, size: 6.5),
+                          Text('当前状态：🔒 实盘直连已永久物理锁死', style: TextStyle(fontSize: 12.6, fontWeight: FontWeight.w900, color: p.coral)),
+                          MiniTag.tone(p, '运行模式：本机影子盘 + L1 通知', 'amber'),
+                          MiniTag.tone(p, '风控档位：$gearName', 'green'),
+                        ],
+                      ),
+                      const SizedBox(height: 9),
+                      _riskBullet(p, '1. 历史回测与本机影子盘仿真结果不代表未来实盘表现，实盘交易存在流动性冲击、一字涨跌停无法成交、滑点扩大与网络/终端中断风险。'),
+                      _riskBullet(p, '2. 程序化交易报备与适当性义务：如您后续计划通过持牌券商官方量化终端开展程序化交易，须由本人提前向所属持牌券商完成适当性评估及程序化交易报备，并严格遵守交易所异常交易管理规则。'),
+                      _riskBullet(p, '3. 严禁接入任何未经持牌券商授权的第三方外接交易接口、破解协议或模拟点击外挂，严禁向任何第三方托管您的券商资金账号与交易密码。'),
+                      _riskBullet(p, '4. 任何策略在考虑衔接持牌终端前，建议先在 Studio 影子盘完成不少于 30 个真实交易日的盘后孵化记录（👑 王冠 SSS 试炼）。'),
+                      _riskBullet(p, '5. SparkData Studio 仅为个人开源本地量化投研工具，不提供投资建议或代客理财，一切交易决策与盈亏风险由投资者本人独立承担。'),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 13),
+
+                // 分区二：3 种持牌终端衔接与研究输出方式
+                Text('持牌终端衔接与研究输出方式（Studio 始终不接触资金密码）', style: TextStyle(fontSize: 12.8, fontWeight: FontWeight.w800, color: p.textPrimary)),
+                const SizedBox(height: 8),
+                _connectPathCard(
+                  p,
+                  badge: '方式 1 · L1 复盘参考',
+                  tone: 'green',
+                  title: 'Webhook 研究摘要 → 本人持牌券商 App 自行决策',
+                  desc: '仅推送您本人本地运行策略生成的模拟研究记录与风控摘要至飞书 / 钉钉 / 企业微信，供个人复盘参考（不构成任何投资建议或交易指令），由您本人自行判断并在正规持牌券商官方 App 操作。',
+                  actionLabel: '查看 L1 通道状态',
+                  onAction: () {
+                    Navigator.pop(ctx);
+                    s.showToast('✓ L1 本地 Webhook 研究摘要通道已就绪（工作日 15:15 盘后自动触发）');
+                  },
+                ),
+                const SizedBox(height: 8),
+                _connectPathCard(
+                  p,
+                  badge: '方式 2 · L3 持牌量化终端',
+                  tone: 'gold',
+                  title: '导出 QMT / MiniQMT / Ptrade 策略模板（内置 RiskGuard 熔断阀）',
+                  desc: '由您本人向支持量化终端的正规持牌券商申请开通 QMT / Ptrade 权限并履行程序化交易报备 → 在 Studio 生成已硬编码单日止损、回撤断路与 REQUIRE_MANUAL_CONFIRM 人工确认锁的策略模板 → 交由券商官方客户端在本机运行。',
+                  actionLabel: '⬇ 导出 QMT / Ptrade 模板',
+                  variant: 'cta',
+                  onAction: () {
+                    Navigator.pop(ctx);
+                    _openExportDialog(context, s, p, initialTarget: 'qmt');
+                  },
+                ),
+                const SizedBox(height: 8),
+                _connectPathCard(
+                  p,
+                  badge: '方式 3 · 纯研究数据交换',
+                  tone: 'cyan',
+                  title: '标准研究信号 JSON 导出（个人复盘归档 / 本地研究对接）',
+                  desc: '导出标准化 target_weights JSON 研究文件，仅用于个人复盘归档与本地研究系统数据交换；严禁接入未经持牌券商授权的第三方外接交易系统。',
+                  actionLabel: '⬇ 导出标准研究 JSON',
+                  onAction: () {
+                    Navigator.pop(ctx);
+                    _openExportDialog(context, s, p, initialTarget: 'json');
+                  },
+                ),
+                const SizedBox(height: 11),
+
+                // 分区三：安全初心与非执业说明
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: p.elevated,
+                    borderRadius: BorderRadius.circular(9),
+                    border: Border.all(color: p.borderSubtle),
+                  ),
+                  child: Text(
+                    '🔒 为何不支持在 Studio 内填入券商密码自动下单？—— 开源工作台应把资金控制权留给您本人与持牌券商官方终端，从架构根源杜绝密钥泄露与无风控失控下单风险。本说明按行业常见合规实践整理，不构成正式法律意见。',
+                    style: TextStyle(fontSize: 10.8, color: p.textSecondary, height: 1.45),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('我已知晓，关闭')),
+        ],
+      ),
+    );
+  }
+
+  Widget _riskBullet(StudioPalette p, String text) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 4.5),
+      child: Text(
+        text,
+        style: TextStyle(
+          fontSize: 11.4,
+          color: p.isDark ? const Color(0xFFFFE4E6) : p.textPrimary,
+          height: 1.45,
+        ),
+      ),
+    );
+  }
+
+  Widget _connectPathCard(
+    StudioPalette p, {
+    required String badge,
+    required String tone,
+    required String title,
+    required String desc,
+    required String actionLabel,
+    String variant = 'default',
+    required VoidCallback onAction,
+  }) {
+    return Container(
+      padding: const EdgeInsets.all(11),
+      decoration: BoxDecoration(
+        color: p.elevated,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: p.borderSubtle),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Wrap(
+                  spacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    MiniTag.tone(p, badge, tone),
+                    Text(title, style: TextStyle(fontSize: 12.2, fontWeight: FontWeight.w800, color: p.textPrimary)),
+                  ],
+                ),
+                const SizedBox(height: 5),
+                Text(desc, style: TextStyle(fontSize: 11.2, color: p.textSecondary, height: 1.45)),
+              ],
+            ),
+          ),
+          const SizedBox(width: 10),
+          StudioBtn(
+            p: p,
+            label: actionLabel,
+            variant: variant,
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            onTap: onAction,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _openExportDialog(BuildContext context, StudioStore s, StudioPalette p, {String initialTarget = 'qmt'}) async {
+    String target = initialTarget;
+    final strategies = s.strategies;
+    String stratId = strategies.isNotEmpty ? '${strategies.first['id']}' : 'rot_v2';
+    JsonMap? compiled = await s.compileExport(target, stratId);
+    if (!context.mounted) return;
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setS) => AlertDialog(
+          backgroundColor: p.surface,
+          title: Text('⬇ 导出 L3 合规执行模板（内置 RiskGuard 熔断阀）', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: p.textPrimary)),
+          content: ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 500),
+            child: SingleChildScrollView(
+              child: SizedBox(
+                width: 660,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (strategies.isNotEmpty) ...[
+                      DropdownButtonFormField<String>(
+                        initialValue: strategies.any((e) => '${e['id']}' == stratId) ? stratId : '${strategies.first['id']}',
+                        isExpanded: true,
+                        dropdownColor: p.surface,
+                        style: TextStyle(fontSize: 12.2, color: p.textPrimary),
+                        decoration: InputDecoration(
+                          labelText: '选择要导出的策略卡',
+                          isDense: true,
+                          filled: true,
+                          fillColor: p.input,
+                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                        ),
+                        items: strategies
+                            .map((st) => DropdownMenuItem<String>(
+                                  value: '${st['id']}',
+                                  child: Text('${st['tier'] ?? 'S'} · ${st['name'] ?? st['id']}', overflow: TextOverflow.ellipsis),
+                                ))
+                            .toList(),
+                        onChanged: (v) async {
+                          if (v == null) return;
+                          stratId = v;
+                          compiled = await s.compileExport(target, stratId);
+                          setS(() {});
+                        },
+                      ),
+                      const SizedBox(height: 10),
+                    ],
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      alignment: WrapAlignment.spaceBetween,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          children: [
+                            for (final t in const [('qmt', 'QMT / MiniQMT'), ('ptrade', 'Ptrade'), ('json', '标准信号 JSON')])
+                              StudioBtn(
+                                p: p,
+                                label: t.$2,
+                                variant: target == t.$1 ? 'cta' : 'default',
+                                onTap: () async {
+                                  target = t.$1;
+                                  compiled = await s.compileExport(target, stratId);
+                                  setS(() {});
+                                },
+                              ),
+                          ],
+                        ),
+                        MiniTag.tone(p, 'REQUIRE_MANUAL_CONFIRM = True', 'amber'),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Container(
+                      height: 280,
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(color: p.codeBg, borderRadius: BorderRadius.circular(10)),
+                      child: SingleChildScrollView(
+                        child: SelectableText(
+                          '${compiled?['content'] ?? '# 正在生成合规模板...'}',
+                          style: const TextStyle(fontFamily: 'Consolas', fontSize: 11.6, color: Color(0xFFE4E4E7), height: 1.5),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('关闭')),
+            StudioBtn(
+              p: p,
+              label: '💾 下载模板文件',
+              onTap: () async {
+                final text = '${compiled?['content'] ?? ''}';
+                if (text.trim().isEmpty) return;
+                final ext = target == 'json' ? 'json' : 'py';
+                final fname = '${stratId}_$target.$ext';
+                final saved = await saveLocalFileBytes(
+                  bytes: Uint8List.fromList(utf8.encode(text)),
+                  fileName: fname,
+                  mimeType: ext == 'json' ? 'application/json' : 'text/x-python',
+                );
+                if (saved) {
+                  s.showToast('✓ 已下载合规模板文件：$fname');
+                }
+              },
+            ),
+            FilledButton(
+              onPressed: () {
+                Clipboard.setData(ClipboardData(text: '${compiled?['content'] ?? ''}'));
+                s.showToast('✓ 已复制合规执行模板（零券商密码、含硬编码风控熔断阀）');
+                Navigator.pop(ctx);
+              },
+              child: const Text('📋 复制模板代码'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

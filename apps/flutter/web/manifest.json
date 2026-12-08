@@ -1,0 +1,35 @@
+{
+  "name": "SparkData Studio",
+  "short_name": "SparkData Studio",
+  "start_url": ".",
+  "display": "standalone",
+  "background_color": "#111918",
+  "theme_color": "#111918",
+  "description": "SparkData Studio：开源、本地优先的 A 股结构化市场数据与 AI 研究工作台。",
+  "orientation": "any",
+  "prefer_related_applications": false,
+  "icons": [
+    {
+      "src": "icons/Icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "icons/Icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    },
+    {
+      "src": "icons/Icon-maskable-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "icons/Icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

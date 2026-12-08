@@ -1,0 +1,23 @@
+services:
+  studio:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: sparkdata/studio:latest
+    container_name: sparkdata-studio
+    restart: unless-stopped
+    # 仅映射宿主机本机回环地址，防止局域网或公网误暴露
+    ports:
+      - "127.0.0.1:8787:8787"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      SPARKDATA_STUDIO_HOME: /data
+      SPARKDATA_BASE_URL: ${SPARKDATA_BASE_URL:-https://spark-data.cn}
+      SPARKDATA_MEMORY_MODE: ${SPARKDATA_MEMORY_MODE:-fts5}
+    volumes:
+      - sparkdata_studio_data:/data
+
+volumes:
+  sparkdata_studio_data:

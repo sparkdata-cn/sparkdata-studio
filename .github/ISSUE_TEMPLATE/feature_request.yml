@@ -1,0 +1,18 @@
+name: Feature Request / 功能建议
+description: Propose a new workbench feature, Market Profile, or strategy recipe idea
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Use Case / 使用场景与痛点
+      placeholder: 你在个人量化研究或回测中希望解决什么问题？
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution / 建议方案
+      placeholder: 描述你期望的交互方式、接口或风控/回测能力...
+    validations:
+      required: true

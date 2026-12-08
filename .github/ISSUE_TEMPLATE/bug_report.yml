@@ -1,0 +1,42 @@
+name: Bug Report / 问题反馈
+description: Report a reproducible bug in SparkData Studio (never include API keys or real broker CSVs)
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈问题！请勿在 Issue 中粘贴真实 API Key、Webhook URL 或包含个人隐私的实盘交割单。
+  - type: textarea
+    id: summary
+    attributes:
+      label: Problem Description / 问题描述
+      placeholder: 简述遇到的问题与预期行为...
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System / 操作系统
+      options:
+        - Windows 11 / 10
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+        - Linux (Ubuntu / Debian / WSL)
+        - Docker Compose
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Reproduction Steps / 复现步骤
+      placeholder: |
+        1. 启动 sparkdata-studio
+        2. 进入某个页面并点击...
+        3. 观察到报错...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Sanitized Logs / 脱敏日志或截图
+      placeholder: 粘贴不含密钥的控制台或终端报错摘要...

@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# 一键构建 SparkData Studio 零外置目录单二进制发行包（Linux / macOS）
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+PROFILE="${1:-release}"
+
+echo "[1/3] Building Flutter Web assets (--no-web-resources-cdn)..."
+(
+  cd "$ROOT_DIR/apps/flutter"
+  flutter build web --release --no-web-resources-cdn
+)
+
+echo "[2/3] Compiling single-binary sparkdata-studio with embedded Web assets..."
+cd "$ROOT_DIR"
+export SPARKDATA_EMBED_WEB=1
+export RUSTFLAGS="--remap-path-prefix=${ROOT_DIR}=/sparkdata-studio"
+if [ "$PROFILE" = "debug" ]; then
+  cargo build --bin sparkdata-studio
+  BIN_PATH="$ROOT_DIR/target/debug/sparkdata-studio"
+else
+  cargo build --release --bin sparkdata-studio
+  BIN_PATH="$ROOT_DIR/target/release/sparkdata-studio"
+fi
+
+echo "[3/3] Staging standalone distribution package..."
+OS_NAME="$(uname -s | tr '[:upper:]' '[:lower:]')"
+ARCH_NAME="$(uname -m)"
+OUT_DIR="$ROOT_DIR/dist/sparkdata-studio-${OS_NAME}-${ARCH_NAME}"
+mkdir -p "$OUT_DIR"
+cp "$BIN_PATH" "$OUT_DIR/sparkdata-studio"
+chmod +x "$OUT_DIR/sparkdata-studio"
+cp "$ROOT_DIR/LICENSE" "$OUT_DIR/LICENSE"
+cp "$ROOT_DIR/README.zh-CN.md" "$OUT_DIR/README.zh-CN.md"
+
+if command -v sha256sum >/dev/null 2>&1; then
+  (cd "$OUT_DIR" && sha256sum sparkdata-studio > SHA256SUMS.txt)
+elif command -v shasum >/dev/null 2>&1; then
+  (cd "$OUT_DIR" && shasum -a 256 sparkdata-studio > SHA256SUMS.txt)
+fi
+
+echo "Done! Standalone single binary ready at: $OUT_DIR/sparkdata-studio"
+echo "Run ./sparkdata-studio (no APP_WEB_ROOT needed) to open http://127.0.0.1:8787"

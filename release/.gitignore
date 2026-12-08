@@ -1,0 +1,16 @@
+# 只提交启动/构建脚本与说明；大体积产物和隔离构建环境留在本机。
+.tools/
+.work/
+macos/SparkData.app/
+macos/backend/
+windows/app/
+windows/backend/
+web/
+*.zip
+*.dmg
+*.apk
+*.aab
+*.exe
+*.msi
+*.sha256
+manifest.json

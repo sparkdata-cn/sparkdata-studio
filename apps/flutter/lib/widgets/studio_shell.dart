@@ -1,0 +1,1007 @@
+import 'package:flutter/material.dart';
+import '../api.dart';
+import '../pages/ai_lab_page.dart';
+import '../pages/community_cards_page.dart';
+import '../pages/data_hub_page.dart';
+import '../pages/execution_ledger_page.dart';
+import '../pages/overview_page.dart';
+import '../pages/research_dept_page.dart';
+import '../pages/risk_center_page.dart';
+import '../pages/settings_page.dart';
+import '../pages/strategy_library_page.dart';
+import '../state/studio_store.dart';
+import '../theme/studio_theme.dart';
+import 'studio_fx.dart';
+
+/// SparkData Studio 统一壳层（9 页侧栏导航 + 顶栏全局控制 + 双主题规范）：
+/// - 左侧 228px「6+1 导航 + 底部设置」（层级清爽、现代无衬线徽标、当前区克制高亮 + 左侧 3px 蓝条）
+/// - 顶部 52px 全局控制栏：按当前功能区呈现专属左侧状态胶囊 + 右侧「深空蓝/暖纸浅」「红涨绿跌/绿涨红跌」与页面主动作按钮
+class StudioShell extends StatelessWidget {
+  final StudioStore store;
+
+  const StudioShell({super.key, required this.store});
+
+  @override
+  Widget build(BuildContext context) {
+    final s = store;
+    final p = StudioPalette.of(s.isDark);
+    final modules = objects(s.dataHub['modules']);
+    final enabledCount = modules.where((m) => m['enabled'] == true).length;
+    final litCount = modules.isEmpty ? 1 : enabledCount;
+    final totalMod = modules.isEmpty ? 8 : modules.length;
+    final sssCnt = s.strategies.where((e) => e['tier'] == 'SSS').length;
+
+    return Scaffold(
+      backgroundColor: p.canvas,
+      body: Stack(
+        children: [
+          Row(
+            children: [
+              // ==================== 左侧 238px 统一 6+1 导航栏 ====================
+              Container(
+                width: 238,
+                decoration: BoxDecoration(
+                  color: p.sidebar,
+                  border: Border(right: BorderSide(color: p.borderSubtle)),
+                ),
+                padding: const EdgeInsets.fromLTRB(12, 16, 12, 14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    // 品牌锚点（14.8px 粗体居顶）
+                    Container(
+                      padding: const EdgeInsets.fromLTRB(6, 2, 6, 14),
+                      margin: const EdgeInsets.only(bottom: 10),
+                      decoration: BoxDecoration(border: Border(bottom: BorderSide(color: p.borderSubtle))),
+                      child: Row(
+                        children: [
+                          Container(
+                            width: 28,
+                            height: 28,
+                            decoration: BoxDecoration(
+                              gradient: p.isDark
+                                  ? null
+                                  : const LinearGradient(
+                                      begin: Alignment.topCenter,
+                                      end: Alignment.bottomCenter,
+                                      colors: [Color(0xFF2C63BC), Color(0xFF204E9A)],
+                                    ),
+                              color: p.isDark ? p.ctaBg : null,
+                              borderRadius: BorderRadius.circular(8),
+                              boxShadow: p.isDark
+                                  ? null
+                                  : const [BoxShadow(color: Color(0x552456A6), blurRadius: 10, offset: Offset(0, 3))],
+                            ),
+                            alignment: Alignment.center,
+                            child: Text('SD', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: p.ctaText)),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'SparkData Studio',
+                                  style: TextStyle(fontSize: 14.8, fontWeight: FontWeight.w700, color: p.textPrimary, height: 1.2),
+                                ),
+                                Text('个人开源 AI 量化工作台', style: TextStyle(fontSize: 11, color: p.textMuted)),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+
+                    // 主交易闭环（1 ~ 6）
+                    _navItem(
+                      p,
+                      s,
+                      0,
+                      '◈',
+                      '总控台',
+                      trailing: PulsingBeacon(color: p.emerald, size: 7, active: s.activeNav == 0),
+                    ),
+                    _navItem(
+                      p,
+                      s,
+                      1,
+                      '⇶',
+                      '数据枢纽',
+                      badge: s.dataHubState == 'fault'
+                          ? '故障'
+                          : (s.dataHubState == 'running' ? '运行' : '$litCount/$totalMod 亮'),
+                      tone: s.dataHubState == 'fault' ? 'red' : 'green',
+                    ),
+                    _navItem(p, s, 2, '◎', 'AI 策略研究室', badge: 'DIY', tone: 'violet'),
+                    _navItem(p, s, 3, '✦', '策略资产库', badge: '$sssCnt SSS', tone: 'gold'),
+                    _navItem(p, s, 4, '❖', '风控中心', badge: _circuitLevel(s), tone: _circuitLevel(s) == 'L0' ? 'green' : 'red'),
+                    _navItem(p, s, 5, '⚡', '交易执行与账本', badge: '影子盘', tone: s.activeNav == 5 ? 'cyan' : 'muted'),
+
+                    // 开源生态与研究区细分隔线
+                    Container(
+                      margin: const EdgeInsets.fromLTRB(6, 10, 6, 5),
+                      padding: const EdgeInsets.only(top: 9),
+                      decoration: BoxDecoration(border: Border(top: BorderSide(color: p.borderSubtle))),
+                      child: Text('开源生态与研究', style: TextStyle(fontSize: 10.8, fontWeight: FontWeight.w500, color: p.textMuted)),
+                    ),
+                    _navItem(
+                      p,
+                      s,
+                      8,
+                      '🌐',
+                      '社区卡牌库',
+                      badge: '开源·${s.communityCards.isEmpty ? 10 : s.communityCards.length}卡',
+                      tone: 'cyan',
+                    ),
+                    _navItem(p, s, 6, '🔬', '投研部', badge: '选标研判', tone: 'cyan'),
+
+                    const Spacer(),
+
+                    // 底部「⚙ 模型与数据源设置」
+                    Container(
+                      padding: const EdgeInsets.only(top: 11),
+                      decoration: BoxDecoration(border: Border(top: BorderSide(color: p.borderSubtle))),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          _settingsFootItem(p, s),
+                          const SizedBox(height: 6),
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+                            child: Row(
+                              children: [
+                                StudioDot(color: p.emerald, size: 7, glow: true),
+                                const SizedBox(width: 7),
+                                Expanded(
+                                  child: Text(
+                                    '${Uri.base.host.isNotEmpty ? (Uri.base.hasPort ? '${Uri.base.host}:${Uri.base.port}' : Uri.base.host) : '127.0.0.1:8787'} · 本地优先',
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(fontSize: 11, color: p.textMuted),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+
+              // ==================== 右侧主舞台 ====================
+              Expanded(
+                child: Column(
+                  children: [
+                    // 顶栏 52px（各页专属左右控件 + 全局主题与涨跌色胶囊）
+                    Container(
+                      height: 52,
+                      padding: const EdgeInsets.symmetric(horizontal: 20),
+                      decoration: BoxDecoration(
+                        color: p.isDark ? const Color(0xEB070D19) : const Color(0xF0FAF8F3),
+                        border: Border(bottom: BorderSide(color: p.borderSubtle)),
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: SingleChildScrollView(
+                              scrollDirection: Axis.horizontal,
+                              child: Row(children: _buildTopbarLeft(p, s, litCount, totalMod, sssCnt)),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Flexible(
+                            flex: 0,
+                            child: SingleChildScrollView(
+                              scrollDirection: Axis.horizontal,
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                // 全局深/浅主题切换胶囊
+                                _segContainer(
+                                  p,
+                                  children: [
+                                    _segOpt(p, '☾ 深空蓝', s.isDark, () => s.setTheme(true)),
+                                    _segOpt(p, '☀ 暖纸浅', !s.isDark, () => s.setTheme(false)),
+                                  ],
+                                ),
+                                if (_showPnlToggle(s.activeNav)) ...[
+                                  const SizedBox(width: 7),
+                                  _segContainer(
+                                    p,
+                                    children: [
+                                      _segOpt(
+                                        p,
+                                        '红涨绿跌',
+                                        !s.pnlIntl,
+                                        () => s.setPnlScheme(false),
+                                        dotColor: p.isDark ? const Color(0xFFFB7185) : const Color(0xFFB3372C),
+                                      ),
+                                      _segOpt(
+                                        p,
+                                        '绿涨红跌',
+                                        s.pnlIntl,
+                                        () => s.setPnlScheme(true),
+                                        dotColor: p.isDark ? const Color(0xFF34D399) : const Color(0xFF187648),
+                                      ),
+                                    ],
+                                  ),
+                                ],
+                                ..._buildTopbarRightActions(context, p, s),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+
+                    // 当前功能区主内容
+                    Expanded(
+                      child: s.loading
+                          ? Center(child: CircularProgressIndicator(color: p.brandAccent))
+                          : _buildPage(s, p),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+
+          // 右下角持久化提示通知栈（精致多行卡片，停留直至用户点击「好的」或「×」手动关闭）
+          if (s.notices.isNotEmpty)
+            Positioned(
+              right: 22,
+              bottom: 18,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minWidth: 320, maxWidth: 420),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    if (s.notices.length > 1)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 7),
+                        child: Material(
+                          color: Colors.transparent,
+                          child: InkWell(
+                            onTap: s.clearNotices,
+                            borderRadius: BorderRadius.circular(99),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 4.5),
+                              decoration: BoxDecoration(
+                                color: p.isDark ? const Color(0xEB0E1729) : const Color(0xF5FFFDF9),
+                                borderRadius: BorderRadius.circular(99),
+                                border: Border.all(color: p.borderStrong),
+                                boxShadow: [
+                                  BoxShadow(
+                                    color: Colors.black.withValues(alpha: p.isDark ? 0.35 : 0.10),
+                                    blurRadius: 10,
+                                    offset: const Offset(0, 3),
+                                  ),
+                                ],
+                              ),
+                              child: Text(
+                                '清空全部 ${s.notices.length} 条提示',
+                                style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: p.textSecondary),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ...s.notices.map(
+                      (n) => Padding(
+                        key: ValueKey('studio_notice_${n.id}'),
+                        padding: const EdgeInsets.only(top: 8),
+                        child: _buildPersistentNoticeCard(p, s, n),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPersistentNoticeCard(StudioPalette p, StudioStore s, StudioNotice n) {
+    final (accent, softBg, borderCol, iconData) = switch (n.tone) {
+      'error' => (p.coral, p.coralSoft, p.coralLine, Icons.error_outline_rounded),
+      'warning' => (p.amber, p.amberSoft, p.amberLine, Icons.info_outline_rounded),
+      'success' => (p.emerald, p.emeraldSoft, p.emeraldLine, Icons.check_circle_outline_rounded),
+      _ => (p.brandAccent, p.cyanSoft, p.cyanLine, Icons.notifications_none_rounded),
+    };
+
+    return TweenAnimationBuilder<double>(
+      duration: const Duration(milliseconds: 190),
+      curve: Curves.easeOutCubic,
+      tween: Tween(begin: 0.0, end: 1.0),
+      builder: (context, t, child) => Opacity(
+        opacity: t,
+        child: Transform.translate(offset: Offset(0, (1 - t) * 10), child: child),
+      ),
+      child: Material(
+        color: Colors.transparent,
+        child: Container(
+          decoration: BoxDecoration(
+            color: p.isDark ? const Color(0xFA101B30) : const Color(0xFCFFFDF9),
+            borderRadius: BorderRadius.circular(13),
+            border: Border.all(color: borderCol, width: 1.2),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: p.isDark ? 0.50 : 0.14),
+                blurRadius: 22,
+                offset: const Offset(0, 8),
+              ),
+            ],
+          ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(12),
+            child: IntrinsicHeight(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  // 左侧语义色条
+                  Container(width: 4, color: accent),
+                  Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(13, 11, 12, 11),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          // 顶部标题栏：图标 + 分类标题 + 时间戳 + 右上角 × 关闭按钮
+                          Row(
+                            children: [
+                              Container(
+                                width: 22,
+                                height: 22,
+                                decoration: BoxDecoration(
+                                  color: softBg,
+                                  borderRadius: BorderRadius.circular(6),
+                                  border: Border.all(color: borderCol),
+                                ),
+                                child: Icon(iconData, size: 14, color: accent),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  n.title,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 12.6,
+                                    fontWeight: FontWeight.w800,
+                                    color: p.textPrimary,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              Text(
+                                n.timeLabel,
+                                style: TextStyle(
+                                  fontSize: 10.6,
+                                  color: p.textMuted,
+                                  fontFeatures: const [FontFeature.tabularFigures()],
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              Tooltip(
+                                message: '关闭提示',
+                                child: InkWell(
+                                  onTap: () => s.dismissNotice(n.id),
+                                  borderRadius: BorderRadius.circular(6),
+                                  child: Padding(
+                                    padding: const EdgeInsets.all(3),
+                                    child: Icon(Icons.close_rounded, size: 16, color: p.textSecondary),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                          // 正文内容（支持多行清晰排版与选中复制）
+                          SelectableText(
+                            n.message,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w500,
+                              color: p.textPrimary,
+                              height: 1.52,
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                          // 底部操作栏：留存提示 + 「好的」确认关闭按钮
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Text(
+                                '阅读后可手动关闭',
+                                style: TextStyle(fontSize: 10.5, color: p.textMuted),
+                              ),
+                              InkWell(
+                                onTap: () => s.dismissNotice(n.id),
+                                borderRadius: BorderRadius.circular(7),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
+                                  decoration: BoxDecoration(
+                                    color: softBg,
+                                    borderRadius: BorderRadius.circular(7),
+                                    border: Border.all(color: borderCol),
+                                  ),
+                                  child: Text(
+                                    '好的',
+                                    style: TextStyle(
+                                      fontSize: 11.8,
+                                      fontWeight: FontWeight.w800,
+                                      color: accent,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  bool _showPnlToggle(int nav) => nav == 0 || nav == 3 || nav == 5 || nav == 6;
+
+  String _circuitLevel(StudioStore s) {
+    final dd = ((s.risk['drawdown_pct'] as num? ?? s.overview['drawdown_pct'] as num? ?? 0.0).toDouble()).abs();
+    final gear = s.risk['active_gear'] is JsonMap ? s.risk['active_gear'] as JsonMap : const <String, dynamic>{};
+    final l1 = (gear['l1_dd_pct'] as num? ?? -5).abs().toDouble();
+    final l2 = (gear['l2_dd_pct'] as num? ?? -8).abs().toDouble();
+    final l3 = (gear['l3_dd_pct'] as num? ?? -12).abs().toDouble();
+    if (dd >= l3) return 'L3';
+    if (dd >= l2) return 'L2';
+    if (dd >= l1) return 'L1';
+    return 'L0';
+  }
+
+  List<Widget> _buildTopbarLeft(StudioPalette p, StudioStore s, int litCount, int totalMod, int sssCnt) {
+    final cbLv = _circuitLevel(s);
+    final activeProfile = s.marketProfiles.where((m) => m['active'] == true).firstOrNull;
+    final activeProfileName = '${activeProfile?['name'] ?? '中国市场 · ETF与股票'}';
+    final marketPill = PopupMenuButton<String>(
+      tooltip: '切换当前生效市场规则 Profile',
+      color: p.surface,
+      onSelected: (val) {
+        if (val == '__settings__') {
+          s.selectNav(7);
+        } else {
+          s.activateMarketProfile(val);
+        }
+      },
+      itemBuilder: (_) => [
+        ...s.marketProfiles.map((mp) {
+          final isAct = mp['active'] == true;
+          return PopupMenuItem<String>(
+            value: '${mp['id']}',
+            child: Row(
+              children: [
+                Icon(isAct ? Icons.check_circle_rounded : Icons.circle_outlined, size: 15, color: isAct ? p.emerald : p.textMuted),
+                const SizedBox(width: 8),
+                Expanded(child: Text('${mp['name']}', style: TextStyle(fontSize: 12.2, color: p.textPrimary, fontWeight: isAct ? FontWeight.w700 : FontWeight.w500))),
+              ],
+            ),
+          );
+        }),
+        const PopupMenuDivider(),
+        PopupMenuItem<String>(
+          value: '__settings__',
+          child: Text('⚙ 管理市场规则 Profile…', style: TextStyle(fontSize: 12, color: p.brandAccent, fontWeight: FontWeight.w600)),
+        ),
+      ],
+      child: _topPill(p, prefix: '市场规则：', strong: '$activeProfileName ▾', tone: 'default'),
+    );
+    switch (s.activeNav) {
+      case 0:
+        return [
+          _topPill(p, strong: '影子盘运行中', tone: 'live', dotColor: p.emerald, pulse: true),
+          const SizedBox(width: 7),
+          marketPill,
+          const SizedBox(width: 7),
+          _topPill(p, prefix: '🔒 ', strong: '实盘锁死', suffix: ' · 熔断 $cbLv', tone: cbLv == 'L0' ? 'default' : 'coral'),
+        ];
+      case 1:
+        final hubPill = s.dataHubState == 'fault'
+            ? _topPill(p, prefix: '数据枢纽：', strong: '故障', suffix: ' · 传输异常告警', tone: 'coral', dotColor: p.coral, pulse: true)
+            : (s.dataHubState == 'running'
+                ? _topPill(p, prefix: '数据枢纽：', strong: '运行', suffix: ' · 正在采集传输', tone: 'live', dotColor: p.emerald, pulse: true)
+                : _topPill(p, prefix: '数据枢纽：', strong: '静默', suffix: ' · 待命就绪', tone: 'live', dotColor: p.emerald, pulse: false));
+        return [
+          hubPill,
+          const SizedBox(width: 7),
+          marketPill,
+          const SizedBox(width: 7),
+          _topPill(p, prefix: '🔒 ', strong: '实盘锁死', suffix: ' · 熔断 $cbLv', tone: cbLv == 'L0' ? 'default' : 'coral'),
+        ];
+      case 2:
+        return [
+          _topPill(p, strong: 'AI 策略研究室', suffix: ' · 有界研发闯关', tone: 'violet', dotColor: p.violet, pulse: true),
+          const SizedBox(width: 7),
+          marketPill,
+          const SizedBox(width: 7),
+          _topPill(
+            p,
+            prefix: '数据原料：',
+            strong: s.dataHubState == 'fault' ? '故障 · 本地快照' : 'SparkData $litCount/$totalMod 卡启用',
+            tone: s.dataHubState == 'fault' ? 'coral' : 'default',
+            dotColor: s.dataHubState == 'fault' ? p.coral : p.emerald,
+          ),
+        ];
+      case 3:
+        return [
+          _topPill(p, strong: '策略资产库', suffix: ' · $sssCnt 张 SSS 过闸策略卡', tone: 'gold', dotColor: p.gold, pulse: true),
+          const SizedBox(width: 7),
+          marketPill,
+          const SizedBox(width: 7),
+          _topPill(p, prefix: '🔒 ', strong: '实盘锁死', suffix: ' · 仅影子盘编排', tone: 'default'),
+        ];
+      case 4:
+        return [
+          _topPill(p, strong: cbLv == 'L0' ? '风控防线正常' : '风控熔断告警', suffix: ' · 熔断 $cbLv', tone: cbLv == 'L0' ? 'live' : 'coral', dotColor: cbLv == 'L0' ? p.emerald : p.coral, pulse: true),
+          const SizedBox(width: 7),
+          marketPill,
+          const SizedBox(width: 7),
+          _topPill(p, prefix: '🔒 ', strong: '实盘物理锁死', suffix: ' · ${s.shadowAcceptanceDays}/30 日', tone: 'amber'),
+        ];
+      case 5:
+        return [
+          _topPill(p, strong: '影子盘仿真中', suffix: ' · ${s.shadowAcceptanceDays}/30 日', tone: 'cyan', dotColor: p.cyan, pulse: true),
+          const SizedBox(width: 7),
+          marketPill,
+          const SizedBox(width: 7),
+          _topPill(p, prefix: '🔒 ', strong: '实盘锁死', suffix: ' · 零券商托管', tone: 'amber'),
+        ];
+      case 6:
+        return [
+          _topPill(p, strong: '投研部', suffix: ' · 多智能体深度研究', tone: 'cyan', dotColor: p.cyan, pulse: true),
+          const SizedBox(width: 7),
+          marketPill,
+        ];
+      case 8:
+        final commTotal = s.communityCards.isEmpty ? 10 : s.communityCards.length;
+        final commImported = s.communityCards.where((c) => c['already_imported'] == true).length;
+        return [
+          _topPill(p, strong: '社区卡牌库', suffix: ' · 开源免费研究配方', tone: 'cyan', dotColor: p.cyan, pulse: true),
+          const SizedBox(width: 7),
+          _topPill(p, prefix: '私藏库联动：', strong: '已收 $commImported / $commTotal 张', tone: commImported > 0 ? 'live' : 'default'),
+          const SizedBox(width: 7),
+          _topPill(p, prefix: '🔒 ', strong: '零交易 · 强制本机 AST 安审', tone: 'default'),
+        ];
+      default:
+        return [
+          _topPill(p, prefix: '⚙ ', strong: '模型与数据源设置', tone: 'cyan', dotColor: p.brandAccent),
+          const SizedBox(width: 7),
+          _topPill(p, strong: '配置本地加密存储 · 0o600', tone: 'live', dotColor: p.emerald),
+        ];
+    }
+  }
+
+  List<Widget> _buildTopbarRightActions(BuildContext context, StudioPalette p, StudioStore s) {
+    switch (s.activeNav) {
+      case 0:
+        return [
+          const SizedBox(width: 8),
+          StudioBtn(p: p, label: '＋ 新建 AI 策略', variant: 'cta', onTap: () => s.selectNav(2)),
+        ];
+      case 1:
+        final hubMods = objects(s.dataHub['modules']);
+        final allLit = s.marketConfigured && hubMods.isNotEmpty && hubMods.every((m) => m['unlocked'] == true);
+        return [
+          const SizedBox(width: 8),
+          StudioBtn(p: p, label: allLit ? '⚙ 管理 API Key' : '🔑 填入 API Key', variant: 'emerald', onTap: () => s.selectNav(7)),
+          const SizedBox(width: 7),
+          StudioBtn(p: p, label: s.busy ? '同步中...' : '⚡ 立即同步', variant: 'cta', onTap: s.busy ? null : () => s.syncDataHub()),
+        ];
+      case 2:
+        return [
+          const SizedBox(width: 8),
+          StudioBtn(
+            p: p,
+            label: '🧬 保存 Prompt 模板',
+            onTap: () {
+              if (s.onSavePromptTemplate != null) {
+                s.onSavePromptTemplate!();
+              } else {
+                s.showToast('✓ 当前 Prompt DNA 模板已保存至本机资产库');
+              }
+            },
+          ),
+          const SizedBox(width: 7),
+          StudioBtn(
+            p: p,
+            label: '▶ 启动有界研发',
+            variant: 'gold',
+            onTap: () {
+              if (s.onStartBoundedResearch != null) {
+                s.onStartBoundedResearch!();
+              } else if (s.onTriggerLabForge != null) {
+                s.onTriggerLabForge!();
+              }
+            },
+          ),
+        ];
+      case 3:
+        return [
+          const SizedBox(width: 8),
+          StudioBtn(p: p, label: '＋ 前往 AI 研究室铸新卡', variant: 'cta', onTap: () => s.selectNav(2)),
+        ];
+      case 4:
+        final gear = s.risk['active_gear'] is JsonMap ? s.risk['active_gear'] as JsonMap : <String, dynamic>{};
+        final gearShort = '${gear['name'] ?? '均衡档'}'.replaceAll('标准档', '档').replaceAll('新手档', '档').replaceAll('宽容档', '档');
+        return [
+          const SizedBox(width: 8),
+          SheenHeroButton(
+            height: 34,
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            gradientColors: p.isDark
+                ? const [Color(0xFF10B981), Color(0xFF059669), Color(0xFF0D9488)]
+                : const [Color(0xFF2C63BC), Color(0xFF204E9A)],
+            borderColor: p.isDark ? const Color(0xB834D399) : const Color(0xFF1B4284),
+            shadowColor: p.isDark ? const Color(0x6610B981) : const Color(0x552456A6),
+            onTap: () => s.onOpenRiskGearModal?.call(),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  '🎛 调整风控档位',
+                  style: TextStyle(fontSize: 12.2, fontWeight: FontWeight.w800, color: p.isDark ? const Color(0xFF032016) : Colors.white),
+                ),
+                const SizedBox(width: 6),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 6.5, vertical: 1.5),
+                  decoration: BoxDecoration(
+                    color: p.isDark ? const Color(0x3D022016) : const Color(0x33FFFFFF),
+                    borderRadius: BorderRadius.circular(99),
+                  ),
+                  child: Text(
+                    gearShort,
+                    style: const TextStyle(fontSize: 10.6, fontWeight: FontWeight.w700, color: Colors.white),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 7),
+          StudioBtn(p: p, label: '＋ 新增风控防线', variant: 'violet', onTap: () => s.onOpenRiskDiyModal?.call()),
+        ];
+      case 5:
+        return [
+          const SizedBox(width: 8),
+          StudioBtn(p: p, label: '🗓 盘后结算 (15:15)', onTap: () => s.incubateAllStrategies()),
+          const SizedBox(width: 7),
+          StudioBtn(p: p, label: '⬇ 导出合规模板', variant: 'cta', onTap: () => s.onOpenExportModal?.call()),
+        ];
+      case 6:
+        return [
+          const SizedBox(width: 8),
+          StudioBtn(
+            p: p,
+            label: s.researchInPool ? '✓ 已在交易标的池' : '＋ 送入交易标的池',
+            variant: 'emerald',
+            onTap: () {
+              final sym = '${s.currentReport['symbol'] ?? s.currentResearchSymbol}';
+              final name = '${s.currentReport['name'] ?? sym}';
+              if (s.researchInPool) {
+                s.removeSymbol(sym);
+              } else {
+                s.addSymbol(sym, name, category: '投研送入', source: 'research');
+              }
+            },
+          ),
+          const SizedBox(width: 7),
+          StudioBtn(
+            p: p,
+            label: s.busy ? '研判中...' : '▶ 采数并运行 AI 投研',
+            variant: 'cta',
+            onTap: s.busy ? null : () => s.syncAndRunResearch(s.currentResearchSymbol),
+          ),
+        ];
+      case 8:
+        return [
+          const SizedBox(width: 8),
+          StudioBtn(p: p, label: s.busy ? '刷新中...' : '↻ 刷新开源索引', onTap: s.busy ? null : () => s.syncCommunityCards()),
+          const SizedBox(width: 7),
+          StudioBtn(p: p, label: '✦ 我的策略库 ↗', variant: 'gold', onTap: () => s.selectNav(3)),
+          const SizedBox(width: 7),
+          StudioBtn(p: p, label: '🚀 投稿我的卡', variant: 'cta', onTap: () => s.onOpenCommunitySubmitModal?.call()),
+        ];
+      default:
+        return [
+          const SizedBox(width: 8),
+          StudioBtn(
+            p: p,
+            label: '✓ 保存并生效',
+            variant: 'cta',
+            onTap: () {
+              if (s.onSaveSettings != null) {
+                s.onSaveSettings!();
+              } else {
+                s.showToast('✓ 配置已同步落盘至本机 0o600 文件');
+              }
+            },
+          ),
+        ];
+    }
+  }
+
+  Widget _topPill(
+    StudioPalette p, {
+    String? prefix,
+    required String strong,
+    String? suffix,
+    required String tone,
+    Color? dotColor,
+    bool pulse = false,
+  }) {
+    Color bg = p.surface;
+    Color border = p.borderSubtle;
+    Color textColor = p.textSecondary;
+    switch (tone) {
+      case 'live':
+        bg = p.emeraldSoft;
+        border = p.emeraldLine;
+        textColor = p.isDark ? const Color(0xFFD1FAE5) : p.emerald;
+        break;
+      case 'cyan':
+        bg = p.cyanSoft;
+        border = p.cyanLine;
+        textColor = p.isDark ? const Color(0xFFCFFAFE) : const Color(0xFF1B4284);
+        break;
+      case 'violet':
+        bg = p.violetSoft;
+        border = p.violetLine;
+        textColor = p.isDark ? const Color(0xFFDDD6FE) : p.violet;
+        break;
+      case 'gold':
+        bg = p.goldSoft;
+        border = p.goldLine;
+        textColor = p.isDark ? const Color(0xFFFEF08A) : p.gold;
+        break;
+      case 'amber':
+        bg = p.amberSoft;
+        border = p.amberLine;
+        textColor = p.isDark ? const Color(0xFFFDE68A) : p.gold;
+        break;
+      case 'coral':
+        bg = p.coralSoft;
+        border = p.coralLine;
+        textColor = p.isDark ? const Color(0xFFFECDD3) : p.coral;
+        break;
+    }
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4.5),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(99),
+        border: Border.all(color: border),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (dotColor != null) ...[
+            pulse ? PulsingBeacon(color: dotColor, size: 6.5) : StudioDot(color: dotColor, size: 6.5, glow: true),
+            const SizedBox(width: 5),
+          ],
+          RichText(
+            text: TextSpan(
+              style: TextStyle(fontFamily: 'NotoSansSC', fontSize: 11.6, color: textColor),
+              children: [
+                if (prefix != null) TextSpan(text: prefix),
+                TextSpan(
+                  text: strong,
+                  style: TextStyle(fontWeight: FontWeight.w700, color: tone == 'default' ? p.textPrimary : textColor),
+                ),
+                if (suffix != null) TextSpan(text: suffix),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPage(StudioStore s, StudioPalette p) {
+    switch (s.activeNav) {
+      case 0:
+        return OverviewPage(store: s, p: p);
+      case 1:
+        return DataHubPage(store: s, p: p);
+      case 2:
+        return AiLabPage(store: s, p: p);
+      case 3:
+        return StrategyLibraryPage(store: s, p: p);
+      case 4:
+        return RiskCenterPage(store: s, p: p);
+      case 5:
+        return ExecutionLedgerPage(store: s, p: p);
+      case 6:
+        return ResearchDeptPage(store: s, p: p);
+      case 8:
+        return CommunityCardsPage(store: s, p: p);
+      default:
+        return SettingsPage(store: s, p: p);
+    }
+  }
+
+  Widget _navItem(
+    StudioPalette p,
+    StudioStore s,
+    int idx,
+    String icon,
+    String label, {
+    String? badge,
+    String tone = 'muted',
+    Widget? trailing,
+  }) {
+    final active = s.activeNav == idx;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 3.5),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: () => s.selectNav(idx),
+          borderRadius: BorderRadius.circular(9),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8.5),
+            decoration: BoxDecoration(
+              gradient: active && p.isDark
+                  ? const LinearGradient(colors: [Color(0x383B82F6), Color(0x1F1E3A8A)])
+                  : null,
+              color: active ? (p.isDark ? null : const Color(0xFFE8F1FD)) : Colors.transparent,
+              borderRadius: BorderRadius.circular(9),
+              border: Border.all(
+                color: active ? (p.isDark ? const Color(0x7A60A5FA) : const Color(0xFFA4C4EB)) : Colors.transparent,
+              ),
+              boxShadow: active
+                  ? [
+                      BoxShadow(
+                        color: p.isDark ? const Color(0x452563EB) : const Color(0x222456A6),
+                        blurRadius: 10,
+                        offset: const Offset(0, 3),
+                      ),
+                    ]
+                  : null,
+            ),
+            child: Row(
+              children: [
+                if (active)
+                  Container(
+                    width: 3,
+                    height: 16,
+                    margin: const EdgeInsets.only(right: 6),
+                    decoration: BoxDecoration(
+                      color: p.brandAccent,
+                      borderRadius: BorderRadius.circular(3),
+                      boxShadow: p.isDark ? [const BoxShadow(color: Color(0xA660A5FA), blurRadius: 6)] : null,
+                    ),
+                  ),
+                SizedBox(
+                  width: 17,
+                  child: Text(
+                    icon,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 13.5, color: active ? p.brandAccent : p.textMuted),
+                  ),
+                ),
+                const SizedBox(width: 7),
+                Expanded(
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13.6,
+                      fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+                      color: active ? (p.isDark ? Colors.white : const Color(0xFF1B4284)) : p.textSecondary,
+                    ),
+                  ),
+                ),
+                if (trailing != null) trailing else if (badge != null) MiniTag.tone(p, badge, tone),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _settingsFootItem(StudioPalette p, StudioStore s) {
+    final active = s.activeNav == 7;
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: () => s.selectNav(7),
+        borderRadius: BorderRadius.circular(9),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+          decoration: BoxDecoration(
+            gradient: active && p.isDark
+                ? const LinearGradient(colors: [Color(0x383B82F6), Color(0x1F1E3A8A)])
+                : null,
+            color: active ? (p.isDark ? null : const Color(0xFFE8F1FD)) : Colors.transparent,
+            borderRadius: BorderRadius.circular(9),
+            border: Border.all(
+              color: active ? (p.isDark ? const Color(0x7A60A5FA) : const Color(0xFFA4C4EB)) : p.borderSubtle,
+            ),
+          ),
+          child: Row(
+            children: [
+              if (active)
+                Container(
+                  width: 3,
+                  height: 15,
+                  margin: const EdgeInsets.only(right: 8),
+                  decoration: BoxDecoration(color: p.brandAccent, borderRadius: BorderRadius.circular(3)),
+                ),
+              Text('⚙', style: TextStyle(fontSize: 14, color: active ? p.brandAccent : p.textSecondary)),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  '模型与数据源设置',
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 13.6,
+                    fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+                    color: active ? (p.isDark ? Colors.white : const Color(0xFF1B4284)) : p.textSecondary,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _segContainer(StudioPalette p, {required List<Widget> children}) => Container(
+        padding: const EdgeInsets.all(3),
+        decoration: BoxDecoration(
+          color: p.input,
+          borderRadius: BorderRadius.circular(9),
+          border: Border.all(color: p.borderStrong),
+        ),
+        child: Row(mainAxisSize: MainAxisSize.min, children: children),
+      );
+
+  Widget _segOpt(StudioPalette p, String label, bool active, VoidCallback onTap, {Color? dotColor}) => InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(6),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 8.5, vertical: 4),
+          decoration: BoxDecoration(
+            color: active ? (p.isDark ? p.elevated : p.brandAccent) : Colors.transparent,
+            borderRadius: BorderRadius.circular(6),
+          ),
+          child: Row(
+            children: [
+              if (dotColor != null) ...[
+                StudioDot(color: active && !p.isDark ? Colors.white : dotColor, size: 6),
+                const SizedBox(width: 4),
+              ],
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 11.4,
+                  fontWeight: FontWeight.w600,
+                  color: active ? (p.isDark ? p.textPrimary : Colors.white) : p.textMuted,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+}

@@ -1,0 +1,9 @@
+analyzer:
+  errors:
+    deprecated_member_use: ignore
+  exclude:
+    - build/**
+    - ios/**
+    - web/**
+    - windows/**
+    - macos/**
