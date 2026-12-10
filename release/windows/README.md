@@ -1,6 +1,6 @@
 [当前构建与启动说明](../README.md)
 
-# Windows（v0.18.0 单二进制与本地启动说明）
+# Windows（单二进制原生桌面窗体与本地启动说明）
 
 推荐使用 PowerShell 一键构建零外置目录单二进制 `sparkdata-studio.exe`（编译期自动内嵌 Flutter Web 产物）：
 
@@ -9,7 +9,7 @@ powershell -ExecutionPolicy Bypass -File scripts/package-single-binary.ps1
 .\dist\sparkdata-studio-windows-x64\sparkdata-studio.exe
 ```
 
-也可在发布页下载由 GitHub Actions 自动构建的 `sparkdata-studio-windows-x86_64.zip` 独立压缩包，解压后直接运行 `sparkdata-studio.exe` 即可自动打开 `http://127.0.0.1:8787/`。
+也可在发布页下载由 GitHub Actions 自动构建的 `sparkdata-studio-windows-x86_64.zip` 独立压缩包，解压后直接双击运行 `sparkdata-studio.exe` 即可开启零黑框原生桌面独立窗体（随窗启停；如需系统浏览器模式可传入 `--browser`）。
 
 如需本地批处理构建与启动：
 

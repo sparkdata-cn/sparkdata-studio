@@ -801,16 +801,16 @@ class StudioShell extends StatelessWidget {
       case 5:
         return [
           const SizedBox(width: 8),
-          StudioBtn(p: p, label: '🗓 盘后结算 (15:15)', onTap: () => s.incubateAllStrategies()),
+          StudioBtn(p: p, label: '🗓 盘后结算', onTap: () => s.incubateAllStrategies()),
           const SizedBox(width: 7),
-          StudioBtn(p: p, label: '⬇ 导出合规模板', variant: 'cta', onTap: () => s.onOpenExportModal?.call()),
+          StudioBtn(p: p, label: '⬇ 导出脚本', variant: 'cta', onTap: () => s.onOpenExportModal?.call()),
         ];
       case 6:
         return [
           const SizedBox(width: 8),
           StudioBtn(
             p: p,
-            label: s.researchInPool ? '✓ 已在交易标的池' : '＋ 送入交易标的池',
+            label: s.researchInPool ? '✓ 已在标的池' : '＋ 加入标的池',
             variant: 'emerald',
             onTap: () {
               final sym = '${s.currentReport['symbol'] ?? s.currentResearchSymbol}';
@@ -825,7 +825,7 @@ class StudioShell extends StatelessWidget {
           const SizedBox(width: 7),
           StudioBtn(
             p: p,
-            label: s.busy ? '研判中...' : '▶ 采数并运行 AI 投研',
+            label: s.busy ? '研判中...' : '▶ 采数并启动投研',
             variant: 'cta',
             onTap: s.busy
                 ? null

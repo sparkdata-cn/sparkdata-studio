@@ -769,7 +769,7 @@ async fn input_public_preview(
         .to_owned();
     let currency = identity["currency"].as_str().unwrap_or("CNY");
     let mut warnings = vec![
-        "当前为免 Key 公开预览模式（展示示例标的近期不复权日线）。在设置页配置免费版 SparkData API Key（¥0）即可解锁全市场直查、实时快照与前/后复权。".to_owned(),
+        "当前为免 Key 公开预览模式（展示示例标的近期不复权日线）。在设置页配置免费版 SparkData API Key（¥0）即可解锁 basic 模块全市场历史日线与前/后复权。".to_owned(),
     ];
     if adjustment != "raw" {
         warnings.push("免 Key 公开预览仅提供不复权日线，已自动按 raw 展示。".to_owned());

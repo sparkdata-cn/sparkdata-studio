@@ -115,7 +115,11 @@ if ($NeedWebView2Dll -and $CrossTargetDir) {
     }
 }
 if (Test-Path (Join-Path $RepoRoot "resources")) {
-    Copy-Item -Recurse -Force (Join-Path $RepoRoot "resources") (Join-Path $OutDir "resources")
+    $DestRes = Join-Path $OutDir "resources"
+    if (Test-Path $DestRes) {
+        Remove-Item -Recurse -Force $DestRes
+    }
+    Copy-Item -Recurse -Force (Join-Path $RepoRoot "resources") $DestRes
 }
 if (Test-Path (Join-Path $RepoRoot ".env.example")) {
     Copy-Item -Force (Join-Path $RepoRoot ".env.example") (Join-Path $OutDir ".env.example")

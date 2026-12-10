@@ -37,16 +37,14 @@ class StudioStore extends ChangeNotifier {
     final parsed = hashToNavIndex(initial);
     if (parsed != null) {
       activeNav = parsed;
-    } else {
-      _hashRouter.syncHash(navIndexToHash(activeNav), replace: true);
     }
-    _hashRouter.startListening((hash) {
-      final target = hashToNavIndex(hash);
-      if (target != null && target != activeNav) {
-        activeNav = target;
-        notifyListeners();
-      }
-    });
+  }
+
+  /// 由 Flutter 原生 `RouterDelegate` 在地址栏前进/后退或直达 Hash 时同步当前导航索引。
+  void setNavFromRouter(int index) {
+    if (activeNav == index) return;
+    activeNav = index;
+    notifyListeners();
   }
 
   int activeNav = 0; // 0..6 对应 6+1 功能区；7 对应底部「⚙ 模型与数据源设置」
@@ -844,8 +842,8 @@ class StudioStore extends ChangeNotifier {
   }
 
   void selectNav(int index) {
+    if (activeNav == index) return;
     activeNav = index;
-    _hashRouter.syncHash(navIndexToHash(index));
     notifyListeners();
   }
 
@@ -866,7 +864,6 @@ class StudioStore extends ChangeNotifier {
   void jumpToStrategyCard(String id) {
     focusStrategyId = id;
     activeNav = 3;
-    _hashRouter.syncHash(navIndexToHash(3));
     notifyListeners();
   }
 
@@ -891,7 +888,6 @@ class StudioStore extends ChangeNotifier {
     if (hint != null && hint.isNotEmpty) pendingLabHint = hint;
     if (mode != null && mode.isNotEmpty) pendingLabMode = mode;
     activeNav = 2;
-    _hashRouter.syncHash(navIndexToHash(2));
     notifyListeners();
     if (toastMessage != null && toastMessage.trim().isNotEmpty) {
       showToast(toastMessage.trim());

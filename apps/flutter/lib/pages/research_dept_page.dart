@@ -1489,7 +1489,8 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
     final rawPe = _cleanMetricText(rep['pe']);
     final rawPePct = rep['pe_pct'] is num ? (rep['pe_pct'] as num).toInt() : int.tryParse('${rep['pe_pct'] ?? ''}');
     final peValue = rawPe.isNotEmpty ? rawPe : '—';
-    final peSub = rawPePct != null
+    final hasValidPePct = rawPe.isNotEmpty && rawPePct != null && rawPePct > 0;
+    final peSub = hasValidPePct
         ? '历史 $rawPePct% 分位'
         : (valReady ? '待采数' : '🔒 需解锁估值模块');
 
@@ -1602,8 +1603,10 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
                         Text('五维客观体检', style: TextStyle(fontSize: 12.8, fontWeight: FontWeight.w700, color: p.textPrimary)),
                         MiniTag.tone(
                           p,
-                          rawTotalScore != null ? '综合 $rawTotalScore / 100' : '综合 — · 待采数',
-                          rawTotalScore != null ? 'green' : 'muted',
+                          (serverScores.isNotEmpty && rawTotalScore != null && rawTotalScore > 0)
+                              ? '综合 $rawTotalScore / 100'
+                              : '综合 — · 待采数',
+                          (serverScores.isNotEmpty && rawTotalScore != null && rawTotalScore > 0) ? 'green' : 'muted',
                         ),
                       ],
                     ),
