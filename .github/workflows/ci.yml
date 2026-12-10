@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   sanitization:
-    name: Zero-Leak Sanitization Gate
+    name: Zero-Leak & Wire-Vocab Sanitization Gate
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -20,11 +20,13 @@ jobs:
           python-version: "3.11"
       - name: Run sanitization audit
         run: python3 scripts/check-sanitization.py
-      - name: Verify shell script syntax
+      - name: Verify shell script syntax & artifact budget tests
         run: |
           for f in scripts/*.sh tests/*.sh; do
             sh -n "$f"
           done
+          sh tests/artifact-budget.sh
+          sh tests/worktree-artifact-budget.sh
 
   docker-build:
     name: Docker Multi-Stage Build Check
@@ -35,10 +37,13 @@ jobs:
         run: docker build --no-cache -t sparkdata-studio:ci-check .
 
   rust:
-    name: Rust Format, Clippy & Test
+    name: Rust Linux Format, Clippy, Unit & E2E Tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -47,13 +52,39 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Run clippy
         run: cargo clippy --all-targets -- -D warnings
-      - name: Run unit tests
+      - name: Run unit tests (including UTF-8 Python sandbox)
         run: cargo test --workspace
-      - name: Build binary
-        run: cargo build --bin sparkdata-studio
+      - name: Build binary & execute offline E2E shell test suites
+        run: |
+          cargo build --bin sparkdata-studio
+          sh tests/smoke.sh
+          sh tests/agent-memory.sh
+          sh tests/api.sh
+
+  rust-windows:
+    name: Rust Windows Desktop, DPAPI & Chinese UTF-8 Sandbox
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Run Windows clippy (with desktop-window & DPAPI)
+        run: cargo clippy --features desktop-window --all-targets -- -D warnings
+      - name: Run Windows unit & UTF-8 Python sandbox tests (GBK codepage resilience)
+        shell: pwsh
+        run: |
+          # 模拟中文 Windows 非 UTF-8 外部环境，确保 python -I -X utf8 与 DPAPI 全量通过
+          Remove-Item Env:PYTHONUTF8 -ErrorAction SilentlyContinue
+          Remove-Item Env:PYTHONIOENCODING -ErrorAction SilentlyContinue
+          cargo test --workspace
 
   flutter-web:
-    name: Flutter Web Analyze, Test & Build
+    name: Flutter Web Analyze, Test & Offline Build
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -67,10 +98,10 @@ jobs:
       - name: Analyze
         working-directory: apps/flutter
         run: flutter analyze
-      - name: Unit tests
+      - name: Widget & unit tests
         working-directory: apps/flutter
         run: flutter test
-      - name: Build web bundle
+      - name: Build offline web bundle
         working-directory: apps/flutter
         run: flutter build web --release --no-web-resources-cdn
       - uses: actions/upload-artifact@v4
@@ -85,6 +116,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - uses: actions/download-artifact@v4
@@ -97,3 +131,4 @@ jobs:
         run: |
           cargo test --workspace
           cargo build --bin sparkdata-studio
+          test "$(./target/debug/sparkdata-studio --version)" = "sparkdata-studio $(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"

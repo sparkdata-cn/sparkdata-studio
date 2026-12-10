@@ -2,7 +2,9 @@
 set -eu
 umask 077
 cd "$(dirname "$0")/.."
-cargo build --offline --locked --quiet
+if [ ! -x target/debug/sparkdata-studio ]; then
+  cargo build --locked --quiet -p sparkdata-studio
+fi
 binary="$(pwd)/target/debug/sparkdata-studio"
 tmp=$(mktemp -d);trap 'rm -r "$tmp"' EXIT HUP INT TERM
 export APP_DATA_DIR="$tmp/data" SPARKDATA_API_KEY_FILE="$tmp/no-market" LLM_API_KEY_FILE="$tmp/no-model"

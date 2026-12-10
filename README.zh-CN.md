@@ -1,59 +1,61 @@
 # SparkData Studio
 
-> 面向中国 A 股与 ETF 的开源、本地优先（Local-First）个人 AI 量化投研与策略沙箱工作台，由 [SparkData](https://spark-data.cn) 开放数据底座驱动。
+> 面向中国 A 股与场内 ETF 的开源、本地优先（Local-First）个人 AI 量化投研、交易宪法与策略沙箱工作台，支持 [SparkData](https://spark-data.cn) 结构化数据底座与本地 BYOD 自有行情。
 
-[English README](./README.md) · [社区卡牌库投稿指南](./docs/COMMUNITY_CARDS.md) · [贡献指南](./CONTRIBUTING.md) · [安全策略](./SECURITY.md) · [SparkData 官网](https://spark-data.cn) · [在线 API 文档](https://spark-data.cn/api-reference) · [Python SDK 与示例仓](https://github.com/sparkdata-cn/sparkdata-examples)
+[English README](./README.md) · [QMT/Ptrade 联调核对清单](./docs/qmt-ptrade-checklist.md) · [社区配方投稿指南](./docs/COMMUNITY_CARDS.md) · [贡献指南](./CONTRIBUTING.md) · [安全策略](./SECURITY.md) · [SparkData 官网](https://spark-data.cn) · [在线 API 文档](https://spark-data.cn/api-reference) · [Python SDK 与示例仓](https://github.com/sparkdata-cn/sparkdata-examples)
 
 ## 界面预览（暖纸浅 × 深空蓝双主题）
 
-| 数据枢纽 · 3D 咬合齿轮与 8 大 SparkData 原料卡 | AI 策略研究室 · 多模型协作与乐高共创工坊 |
+| 数据枢纽 · 8 大数据模块与本地 BYOD 挂载 | AI 策略工坊 · 多模型协作与乐高共创 |
 | :---: | :---: |
-| ![数据枢纽（暖纸浅）](./docs/images/data-hub-light.png) | ![AI 策略研究室（深空蓝）](./docs/images/ai-lab-dark.png) |
-| **策略资产库 · 5:7 SSS 全息典藏卡与档案台** | **AI 策略研究室 · 蛇形双向闯关闸门与沙箱实测** |
-| ![策略资产库 SSS 典藏卡（暖纸浅）](./docs/images/strategy-sss-light.png) | ![AI 策略蛇形闯关闸门（深空蓝）](./docs/images/ai-lab-arena-dark.png) |
-| **总控台 · 市场状态与全局交易标的池** | **投研部 · 多专家客观体检与趋势结构** |
-| ![总控台（暖纸浅）](./docs/images/overview-light.png) | ![投研部（深空蓝）](./docs/images/research-dark.png) |
+| ![数据枢纽（暖纸浅）](./docs/images/data-hub-light.png) | ![AI 策略工坊（深空蓝）](./docs/images/ai-lab-dark.png) |
+| **策略资产库 · 5:7 证据验印策略卡与档案台** | **AI 策略工坊 · 蛇形双向验证闸门与沙箱实测** |
+| ![策略资产库（暖纸浅）](./docs/images/strategy-sss-light.png) | ![AI 策略验证闸门（深空蓝）](./docs/images/ai-lab-arena-dark.png) |
+| **总控台 · 市场状态与全局交易标的池** | **个股深度投研 · 多智能体客观研报与历史时间轴** |
+| ![总控台（暖纸浅）](./docs/images/overview-light.png) | ![个股深度投研（深空蓝）](./docs/images/research-dark.png) |
 
 ## 核心特性
 
-SparkData Studio 将 **单二进制 Rust 本地撮合与服务引擎**、**编译期内嵌的 Flutter Web 桌面工作台** 与 **隔离 Python 策略代码沙箱** 融为一体，全链路运行于用户本机：
+SparkData Studio 将 **单二进制 Rust 本地撮合引擎**、**零黑框原生桌面独立窗体**（Windows / macOS 随窗即开即停）与 **隔离 UTF-8 Python 策略沙箱**（`python -I -X utf8`）融为一体，全链路运行于个人本机：
 
-- **零外置目录单二进制启动**：通过 `crates/app/build.rs` 在编译期将 Flutter Web 静态产物直接内嵌进 `sparkdata-studio` 单可执行文件中；无需配置 `APP_WEB_ROOT`，双击或命令行直接运行即监听 `127.0.0.1:8787` 并自动拉起本机默认浏览器。
-- **零 Key 免登体验 + 8 大数据原料卡与真实 PIT 因子注入**：首次启动即可浏览免 Key 公开行情与实时同步的 **8 大模块 / 197 接口**目录；填入自有 `SPARKDATA_API_KEY` 后，自动经本地 SQLite WAL 缓存拉取并按公告披露日严格因果对齐注入个股估值（`pe_ttm`、`pb`）与财务 PIT（`roe_pit`、`rev_yoy_pit`）因子，零重复扣费。
-- **AI 策略研究室（四大研发工坊 + 后台持久化有界研发）**：
-  - **积木共创 & 自由 Prompt DNA**：内置 5 大流派原型与多模型有界研发闯关（设置页支持 1～8 个 AI 模型网关热插拔增删与一键恢复默认，内置 DeepSeek、通义千问、Gemini 及本机零 Key **Ollama**），后台任务持久化至 SQLite `studio_bounded_jobs` 表（切页/刷新自动恢复，支持中止）；支持蛇形双向 3～10 闸门考场（含「大门敞开」跳过、SSS 级公平性封顶、自定义区间/熊市/高波压测与日内 60m/30m 日线衍生仿真）。
-  - **🛠 手搓卡牌工坊**：支持手工编写或上传本地 `.py` 策略（可选自有模型契约转译），本机离线执行 AST 白名单安审 + `bars[:-10]` 无未来函数差分检测，客观定级并铸造专属策略卡。
-  - **🌐 多标的 ETF / 股票横截面轮动**：自由勾选或全市场检索 2～30 只标的自动按公共交易日交集对齐，运行 `def generate_weights(universe_bars, params)`，基于 `rust_decimal` 统一资金池执行先卖后买整手撮合、ETF 免印花税与双边滑点精算，直观对照等权持有基准与各标的收益贡献。
-  - **⚗ 原料消融 A/B 对比**：在同一回测沙箱中真实对比“纯基础行情”与“叠加财务/估值/资金模块”的样本外差异，正负增益如实披露、绝不伪造。
-- **🌐 社区卡牌库（开源研究配方共享）**：内置 10 张通过实机 AST 与无未来函数检验的 Apache-2.0 精选策略配方，实时标注本地 SparkData 模块就绪度；一键导入本机策略资产库时强制重跑 AST 安审与外部源码安全复核并锁定 `READY / 0% 配额 / 0 日孵化` 初始态。
-- **15:15 盘后自动孵化调度器 & 🧾 券商交割单 CSV 离线偏差复盘**：内置中国北京时间工作日（`15:15–15:45 UTC+8`）幂等调度任务，按真实新收盘交易日推进运行中策略的 30 日盘后影子孵化，并可在设置页配置本机 `0o600` Webhook 自动向**飞书 / 钉钉 / 企业微信 / 自定义 Webhook** 推送纯统计日报摘要；交易执行与账本内置纯离线券商交割单 `.csv` 文件上传/粘贴对账，精确核算逐笔滑点 bps、费用偏差与漏单归因。
-- **实盘物理隔离与三级合规出口**：工作台右下侧直观呈现物理隔离拓扑与安全锁弹窗；全栈绝不托管券商密码、绝不直连实盘下单，仅提供 **L1 盘后信号摘要**、**L2 本机 30 日影子盘仿真账本** 与 **L3 焊死 RiskGuard 熔断阀的 QMT / Ptrade / 标准 JSON 导出模板**。
+- **原生桌面独立窗体 & 单二进制零外置目录**：编译期将 Flutter Web 资源内嵌进单一可执行文件；Windows 与 macOS 双击直接开启原生独立桌面窗口，关闭窗口即同步安全退出后台进程（防止后台误跑消耗 API 额度）；Linux 或传入 `--browser` 时自动在本地浏览器打开 `http://127.0.0.1:8787`。
+- **📜 我的个人交易宪法（一等公民硬约束）**：结构化沉淀个人实盘参考本金、总账户最大回撤红线、单票仓位上限、ST / 北交所 / 次新股排除开关、自定义禁买黑名单与实战踩坑铁律；全自动编译注入所有 AI 提示词（真替换 `{{交易宪法}}` / `{{风控红线}}` / `{{市场规则}}`），并在回测、影子盘调仓与终端导出脚手架中作为硬护栏生效。
+- **诚实三层数据梯度 + 本地 BYOD（`CSV / Parquet`）开放兼容**：
+  - **免 Key 公开预览**：开箱直连 11 只 A 股公开白名单近期日线（约 60 根交易日 K 线，因样本跨度较短最高封顶 `B` 级体验卡）并浏览现网 **8 大模块 / 197 个在售接口**目录；
+  - **免费注册基础版（¥0）与按需进阶模块**：填入官网免费注册的 `SPARKDATA_API_KEY` 即解锁 **`basic` 基础行情模块**（全市场 A 股显式复权长周期历史日线，`20 req/min`、单批 `20` 标的，满足 `≥ 180` 根日线三段盲测门槛）；按需订阅 `financial`、`valuation`、`index_sector`、`capital`、`fund`、`research`、`intraday` 模块后解锁严格按公告披露日（`< bar.date`）对齐的 PIT 因子注入（实时资费以官网为准）；
+  - **本地自有行情挂载（BYOD）**：支持在「数据枢纽」直接挂载或导入本机离线 `CSV / Parquet` 日线文件，零云端账号绑定亦可跑通完整策略沙箱与交易宪法闭环。
+- **按「证据强度」授勋的 6 阶认证体系 & 零静默降级**：
+  - **A 股全板块真实撮合（`ashare_rules` + `rust_decimal`）**：`i-1` 收盘出信号、`i` 开盘成交，完整覆盖主板 `10%`、主板 ST/*ST `5%`、创业板 `300/301` 与科创板 `688/689` `20%`、北交所 `30%` 涨跌停，全代码段场内 ETF（`51/56/58/15/16`）免征卖出印花税，统一采用 `244` 交易日年化基数；
+  - **60/20/20 冻结盲测 + 服务端 `strategy_trial_ledger` 试验账本**：长周期回测严格隔离训练段（60%）、验证段（20%）与冻结盲测段（20%），服务端自动累计每个标的/周期的真实尝试次数并施加 DSR 多重检验惩罚，杜绝靠反复刷分虚高评级；
+  - **零静默替身铁律**：未安装 Python、沙箱运行异常或缺少真实行情时一律**如实分类阻断报错**；离线合成数据禁止铸卡，影子盘调仓与 30 日盘后孵化 100% 强制执行策略自身 Python 沙箱信号。
+- **🧾 交割单四维偏差反哺交易宪法 & 三级合规出口**：
+  - 离线导入券商交割单 CSV（与示例演示严格物理隔离），自动诊断「计划外违纪买入 / 追高滑点 / 提前下车 / 信号漏单」四类损耗，一键生成并采纳 **宪法修订建议**；
+  - 绝不托管券商密码、绝不直连实盘下单；提供 **L1 本机 Webhook 盘后摘要**、**L2 本机真实信号影子账本** 与 **L3 编译真实标的/参数/黑名单/L1-L3 差异化熔断阀的 QMT（miniQMT）与 Ptrade 可审阅脚手架**。
 
 ## 快速开始
 
-### 方式一：直接下载预编译单二进制包（推荐 · 免编译零门槛）
+### 方式一：下载预编译单二进制包（推荐 · 免编译）
 
-无需安装 Rust 或 Flutter 开发环境，直接前往 [**GitHub Releases**](https://github.com/sparkdata-cn/sparkdata-studio/releases/latest) 下载对应平台独立压缩包（约 25 MB，已内置完整 Flutter Web 工作台）：
+前往 [**GitHub Releases**](https://github.com/sparkdata-cn/sparkdata-studio/releases/latest) 下载对应平台独立压缩包（约 25～28 MB，已内嵌完整工作台前端）：
 
-- **Windows (`x86_64`)**：`sparkdata-studio-windows-x86_64.zip` — 解压后直接双击 `sparkdata-studio.exe`
-- **macOS (`arm64`)**：`sparkdata-studio-macos-arm64.tar.gz` — 解压后执行 `./sparkdata-studio`
-- **Linux (`x86_64`)**：`sparkdata-studio-linux-x86_64.tar.gz` — 解压后执行 `./sparkdata-studio`
+- **Windows (`x86_64`)**：`sparkdata-studio-windows-x86_64.zip` — 解压后直接双击 `sparkdata-studio.exe`（启动零黑框原生桌面窗口）
+- **macOS (`arm64`)**：`sparkdata-studio-macos-arm64.tar.gz` — 解压后运行 `./sparkdata-studio`（启动原生桌面窗口）
+- **Linux (`x86_64`)**：`sparkdata-studio-linux-x86_64.tar.gz` — 解压后运行 `./sparkdata-studio`（打开本地浏览器访问 `http://127.0.0.1:8787`）
 
-> 无参数直接运行 `sparkdata-studio` 即仅监听本机回环 `http://127.0.0.1:8787` 并自动打开默认浏览器；如需静默后台启动，请使用 `sparkdata-studio serve --bind 127.0.0.1:8787 --no-browser` 或设置 `SPARKDATA_NO_BROWSER=1`。如需运行自定义 Python 策略代码，本机建议具备 `Python 3.10+`。
+> 如需无界面后台运行，请使用 `sparkdata-studio serve --bind 127.0.0.1:8787 --no-browser` 或设置 `SPARKDATA_NO_BROWSER=1`。执行自定义 Python 策略需本机安装 `Python 3.10+` 并加入 `PATH`（内置 `-I -X utf8` 二进制管道，完整兼容简体中文 Windows `GBK` 环境）。
 
 ### 方式二：Docker Compose 一键运行
 
 ```bash
 cp .env.example .env
-# 可选：在 .env 中填入 SPARKDATA_API_KEY 与模型 Key；留空亦可直接进入公开预览模式
 docker compose up -d
 ```
 
-打开浏览器访问 **http://127.0.0.1:8787/** 即可使用。
+浏览器访问 **http://127.0.0.1:8787/** 即可。
 
-### 方式三：从源码构建单二进制 / 开发者模式
+### 方式三：从源码构建单二进制
 
-环境准备：Rust（`1.88+`）、Flutter SDK（`3.24+`，开启 Web）、Python `3.10+`。
+环境要求：Rust（`1.88+`）、Flutter SDK（`3.24+`，启用 Web）、Python `3.10+`。
 
 **Windows（PowerShell）：**
 
@@ -69,30 +71,27 @@ bash scripts/package-single-binary.sh
 ./dist/sparkdata-studio-*/sparkdata-studio
 ```
 
-日常开发热调试可执行 `sh scripts/dev.sh`（Linux / macOS）或 `powershell -ExecutionPolicy Bypass -File scripts/dev.ps1`（Windows）。
-
 ## 本地安全与隔离边界
 
-- **仅限回环监听与防跨站护栏**：默认仅绑定 `127.0.0.1`，严格校验 `Host`、`Origin` 与 `Sec-Fetch-Site`。
-- **零密钥策略沙箱**：Python 策略子进程执行前先经双层静态 AST 白名单校验，运行期通过只读代理命名空间隔离标准库模块、剥离全部敏感环境变量、施加 OS 内存/并发限制与 15 秒强杀超时（应用层纵深防御边界详见 [SECURITY.md](./SECURITY.md)）。
-- **本机加密隔离存储**：API Key 与 Webhook 地址均以受限权限（`0o600`）独立保存，不写入 `.sdcard.json` 导出包、不向大模型透传。
+- **仅限回环监听 + 进程级会话令牌（`X-Studio-Session`）**：严格绑定 `127.0.0.1`，叠加 `Host`、`Origin`、`Sec-Fetch-Site` 与每次启动随机生成的 256-bit 内存会话令牌，阻断本机其他非授权后台进程调用写接口、模型计费接口或停机接口。
+- **诚实的平台分级凭据保护**：**Windows** 下 API Key 与 Webhook 地址经系统原生 **DPAPI（`CryptProtectData`）** 绑定当前 Windows 账户加密落盘；**macOS / Linux / 容器**下以用户限权文件（`0o600`）隔离存储，均排除于 SQLite 备份与 `.sdcard.json` 导出包之外。
+- **零密钥 UTF-8 策略沙箱**：`python -I -X utf8` 隔离进程执行前经双层静态 AST 白名单审查，清空全部敏感环境变量，仅暴露只读标准库代理并施加 512MB 内存上限与 15 秒硬超时强杀（详见 [SECURITY.md](./SECURITY.md)）。
 
-## 生态协同与文档索引
+## 文档索引
 
 | 资源 | 说明 |
 |---|---|
-| [SparkData 官网](https://spark-data.cn) | 开放市场数据平台、套餐定价、API 控制台与 `/llms.txt` 机器契约 |
-| [sparkdata-examples](https://github.com/sparkdata-cn/sparkdata-examples) | Python SDK（`pip install sparkdata`）、DuckDB 落盘示例与 Agent Skill |
-| [系统架构与本地安全边界](docs/architecture.md) | 本地存储、网络边界与隔离架构说明 |
-| [本地研发与门禁指南](docs/development.md) | 前后端构建、单测与脱敏门禁说明 |
-| [SparkData 数据能力与市场数据口径](docs/sparkdata-capabilities.md) | 复权口径、交易日历与 8 大数据模块规范 |
-| [模型预设与 Webhook 配置](docs/settings.md) | 主流大模型网关热插拔（1～8 个）、环境变量与本机 Webhook 说明 |
-| [社区卡牌库投稿指南](docs/COMMUNITY_CARDS.md) | `.sdcard.json` 脱敏导出与 PR 开源贡献规范 |
-| [贡献指南](CONTRIBUTING.md) / [安全策略](SECURITY.md) | 本地门禁要求、社区安全边界与漏洞私密上报通道 |
+| [系统架构与安全边界](docs/architecture.md) | 双层本地架构、三层数据权益梯度、DPAPI/`0o600` 与会话鉴权边界 |
+| [数据能力、A 股规则与 BYOD 规范](docs/sparkdata-capabilities.md) | 8 大模块说明、全板块涨跌停/ETF 税费规则、复权与 PIT 口径、本地 CSV/Parquet 规范 |
+| [QMT / Ptrade 本地联调核对清单](docs/qmt-ptrade-checklist.md) | L3 合规导出脚本的 4 道安全护栏与持牌终端模拟/实盘 5 步核对流程 |
+| [模型预设、环境变量与凭据保护](docs/settings.md) | 1～8 个大模型热插拔、三态连通测试、Webhook 通知与防网盘同步建议 |
+| [社区配方投稿指南](docs/COMMUNITY_CARDS.md) | `.sdcard.json` 零泄露脱敏导出与开源研究配方共享契约 |
+| [本地研发与门禁指南](docs/development.md) | 前后端本地构建、双平台单测与 `check-sanitization.py` 门禁 |
+| [SparkData 官网](https://spark-data.cn) / [sparkdata-examples](https://github.com/sparkdata-cn/sparkdata-examples) | 在线数据目录、`/llms.txt` 机器契约与官方零依赖 Python SDK 示例 |
 
 ## 免责声明
 
-SparkData Studio 仅作为个人量化投研、策略回测与公开市场数据分析工具提供。软件展示的所有行情、财务指标、回测表现、AI 生成内容及推送摘要均仅作技术研究与参考，不构成任何投资建议、证券推荐或自动化实盘下单指令。历史回测结果不代表未来收益；若用户自行将导出模板部署至持牌券商合规终端（如 QMT / Ptrade），须自行遵守交易所程序化交易报告与投资者适当性管理规定并独立承担全部交易风险。
+SparkData Studio 仅作为个人量化投研、策略回测与公开市场数据分析的开源工具提供。软件展示的所有行情、财务指标、回测表现、量化研究配方卡、AI 生成内容及推送摘要均仅作技术研究参考，不构成任何投资建议、证券推荐或自动化实盘下单指令。历史回测结果不代表未来收益；若用户自行将导出脚手架部署至持牌券商合规终端（如 QMT / Ptrade），须自行遵守交易所程序化交易报告与投资者适当性规定并独立承担全部风险。
 
 ## 开源协议
 

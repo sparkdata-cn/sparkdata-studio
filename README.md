@@ -1,45 +1,48 @@
 # SparkData Studio
 
-> Open-source, local-first personal AI quantitative research, strategy sandbox & backtest workbench for China A-shares and ETFs, powered by [SparkData](https://spark-data.cn).
+> Open-source, local-first personal AI quantitative research, trading constitution, strategy sandbox & A-share backtest workbench, powered by [SparkData](https://spark-data.cn) and open local BYOD data.
 
-[中文文档 (README.zh-CN.md)](./README.zh-CN.md) · [Community Cards Guide](./docs/COMMUNITY_CARDS.md) · [Contributing](./CONTRIBUTING.md) · [Security Policy](./SECURITY.md) · [SparkData Platform](https://spark-data.cn) · [API Reference](https://spark-data.cn/api-reference) · [Python SDK & Examples](https://github.com/sparkdata-cn/sparkdata-examples)
+[中文文档 (README.zh-CN.md)](./README.zh-CN.md) · [Community Recipes Guide](./docs/COMMUNITY_CARDS.md) · [QMT/Ptrade Checklist](./docs/qmt-ptrade-checklist.md) · [Contributing](./CONTRIBUTING.md) · [Security Policy](./SECURITY.md) · [SparkData Platform](https://spark-data.cn) · [API Reference](https://spark-data.cn/api-reference) · [Python SDK & Examples](https://github.com/sparkdata-cn/sparkdata-examples)
 
 ## Workbench Preview (Warm Paper Light & Deep Space Dark)
 
-| Data Hub · 3D Processing Core & 8 SparkData Modules | AI Strategy Lab · Multi-Model & Lego DNA Workshop |
+| Data Hub · 8 SparkData Modules & BYOD Mount | AI Strategy Workshop · Multi-Model & Lego DNA |
 | :---: | :---: |
 | ![Data Hub (Light)](./docs/images/data-hub-light.png) | ![AI Strategy Lab (Dark)](./docs/images/ai-lab-dark.png) |
-| **Strategy Library · 5:7 SSS Collectible Cards & Dossier** | **AI Strategy Lab · Snake-Flow Gate Arena & Sandbox** |
-| ![Strategy Library SSS (Light)](./docs/images/strategy-sss-light.png) | ![AI Strategy Arena (Dark)](./docs/images/ai-lab-arena-dark.png) |
-| **Overview · Market Regime & Unified Watchlist Pool** | **Research Dept · Multi-Agent Objective Audit** |
+| **Strategy Library · 5:7 Evidence-Sealed Cards** | **AI Strategy Workshop · Snake-Flow Verification Gates** |
+| ![Strategy Library (Light)](./docs/images/strategy-sss-light.png) | ![AI Strategy Arena (Dark)](./docs/images/ai-lab-arena-dark.png) |
+| **Overview · Market Regime & Unified Watchlist Pool** | **Deep Stock Research · Multi-Agent Objective Audit** |
 | ![Overview (Light)](./docs/images/overview-light.png) | ![Research Dept (Dark)](./docs/images/research-dark.png) |
 
 ## Why SparkData Studio?
 
-SparkData Studio combines a **single-binary Rust local engine** (`sparkdata-studio`), an **embedded Flutter Web workbench**, and an **isolated Python strategy sandbox** so individual quant builders can move from raw ideas to audited, reproducible A-share/ETF strategies completely on their own machine:
+SparkData Studio combines a **single-binary Rust local engine** (`sparkdata-studio`), a **native desktop WebView shell** (zero console black box on Windows/macOS, synchronized startup & shutdown), and an **isolated UTF-8 Python strategy sandbox** (`python -I -X utf8`) so individual quant builders can move from trading rules to audited, reproducible A-share/ETF strategies completely on their own machine:
 
-- **Zero-Dependency Single Binary**: Flutter Web assets are embedded inside the Rust binary at compile time (`crates/app/build.rs`). Double-click or run `./sparkdata-studio` with no external web directory required — it binds exclusively to `127.0.0.1:8787` and opens your local browser automatically.
-- **Zero-Key Instant Preview & Live 8-Module Data Hub**: Start immediately with public preview market data and the live **8-module / 197-operation** SparkData catalog. Add your own `SPARKDATA_API_KEY` anytime to unlock real **valuation (`pe_ttm`, `pb`)** and strictly causal **financial PIT (`roe_pit`, `rev_yoy_pit` aligned by disclosure date)** factor injection, cached in local SQLite WAL to prevent duplicate billing.
-- **AI Strategy Research Lab (4 Creation Modes & Persistent Bounded Jobs)**:
-  - **Lego Visual Builder & Free Prompt DNA**: 5 built-in strategy archetypes + hot-swappable 1–8 LLM gateway providers (`DeepSeek`, `Qwen`, `Gemini`, local **Ollama**, or any OpenAI-compatible endpoint) + SQLite-persisted bounded evolution jobs (`studio_bounded_jobs`, surviving page switches & reloads), snake-flow 3–10 customizable verification gates with open-gate bypass & SSS fairness cap, custom date-window / bear / high-vol stress tests, and intraday 60m/30m daily-derived T+1 simulation.
-  - **Handcraft Strategy Cards**: Paste or upload your own `.py` strategy (with optional AI contract translation), run offline AST whitelist + `bars[:-10]` causal lookahead verification, and mint audited strategy cards (`SSS` / `S` / `A`).
-  - **Multi-Asset ETF/Stock Cross-Sectional Rotation**: Pick or search 2–30 symbols across A-shares and ETFs, align common trading dates automatically, backtest `generate_weights(universe_bars, params)` in the `rust_decimal` engine (ETF stamp-duty exemption, 100-share lots, limit-up/down & suspension skips, equal-weight benchmark comparison, per-symbol attribution).
-  - **Data Module Ablation A/B**: Measure genuine out-of-sample impact when layering `financial` or `valuation` PIT modules on top of base OHLCV bars (honest reporting of positive, neutral, or negative deltas).
-- **Community Card Library (Open-Source Research Recipes)**: Browse built-in curated Apache-2.0 strategy cards, check local SparkData module readiness, and import safely into your private Strategy Library with mandatory local AST re-verification & source security review (`READY` status, `0%` quota, `0` incubation days).
-- **Automated 15:15 Post-Close Shadow Incubation & Offline Broker CSV Reconciliation**: Built-in Beijing-time weekday (`15:15–15:45 UTC+8`) idempotent scheduler advances real post-close shadow incubation days (`0/30` to `30/30`) for active strategies, optionally pushes local-only summary cards to **Feishu / DingTalk / WeCom / Custom Webhooks** configured in Settings, and provides a 100% offline broker CSV delivery-slip reconciliation workbench computing exact fill slippage bps, fee diffs, and missed-order attribution.
-- **Strict Live-Trading Physical Isolation**: Never stores broker passwords and never executes live broker orders. All execution flows are segregated into **L1** (local Webhook alert summaries), **L2** (local 30-day shadow ledger), and **L3** (auditable QMT / Ptrade / JSON templates with hardcoded `RiskGuard` circuit breakers for user-reviewed deployment in licensed broker terminals).
+- **Native Desktop Window & Single Binary**: Flutter Web assets are embedded inside the Rust binary at compile time (`crates/app/build.rs`). On Windows and macOS, double-clicking `sparkdata-studio` opens a standalone native desktop window directly (closing the window shuts down the local `127.0.0.1:8787` backend immediately to prevent orphan processes or unexpected API usage); Linux and `--browser` mode run seamlessly in your local browser.
+- **Personal Trading Constitution (First-Class Guardrail)**: Define your reference capital, maximum account drawdown redline, single-position cap, ST / BSE / recent-IPO exclusions, custom stock blacklist, and personal battle-tested trading lessons once — automatically compiled into every AI strategy prompt (`{{交易宪法}}` / `{{风控红线}}` / `{{市场规则}}`), enforced during backtesting, and compiled into exported terminal risk guards.
+- **Honest 3-Tier Data Ladder + Local BYOD (`CSV / Parquet`)**:
+  - **Zero-Key Public Preview**: Try immediately with 11 public whitelist A-share symbols (~60 recent daily bars each, capped at `B` experience tier due to short sample length) and browse the live **8-module / 197-operation** catalog;
+  - **Free Registered Key (`¥0`) & On-Demand Pro Modules**: Register a free `SPARKDATA_API_KEY` to unlock the **`basic`** module (full-market explicit-adjustment historical daily bars, `20 req/min`, up to `20` symbols/batch for `≥ 180`-bar holdout verification); subscribe on-demand to `financial`, `valuation`, `index_sector`, `capital`, `fund`, `research`, or `intraday` modules for strict disclosure-date (`< bar.date`) PIT factor injection;
+  - **Open Local BYOD**: Mount or import your own offline `CSV / Parquet` daily bar files directly in Data Hub with zero cloud account lock-in.
+- **Evidence-Based 6-Tier Verification & Zero Silent Fallback**:
+  - **Deterministic A-Share Matching (`ashare_rules` + `rust_decimal`)**: `Bar i-1` close signal -> `Bar i` open fill, T+1 settlement, 100-share board lots, full price-limit tiers (Main Board `10%`, ST/*ST `5%`, ChiNext `300/301` & STAR `688/689` `20%`, BSE `30%`), full ETF (`51/56/58/15/16`) stamp-duty exemption, and unified `244`-day annualization;
+  - **60/20/20 Frozen Holdout & Server-Side Trial Ledger**: Long-sample backtests isolate Train (60%), Validation (20%), and Frozen Holdout OOS (20%), while SQLite tracks cumulative `strategy_trial_ledger` attempts per symbol/timeframe so repeated retries face honest Deflated Sharpe Ratio (DSR) penalties;
+  - **Zero Silent Degradation**: Missing Python runtimes, sandbox errors, or missing market data fail transparently with exact classification — synthetic demo bars cannot mint cards, and 30-day post-close shadow incubation advances strictly on real daily closes + real Python sandbox signals.
+- **Broker CSV Behavioral Diagnosis -> Constitution Feedback Loop & Compliant L3 Scaffolds**:
+  - Import offline broker delivery CSVs to diagnose 4 behavioral slippage sources (unplanned buys, chase slippage, premature exits, missed signals) and adopt 1-click **Constitution Revision Suggestions**;
+  - Never stores broker passwords or places live orders. Exports auditable **QMT / miniQMT** and **Ptrade** scaffolds compiled with the card's real symbols, parameters, `BLACKLIST_SYMBOLS`, `is_last_bar` guard, distinct `L1 / L2 (block new buys) / L3 (clear all)` circuit breakers, and `REQUIRE_MANUAL_CONFIRM = True` default lock.
 
 ## Quick Start
 
-### Option 1: Download Prebuilt Single-Binary Release (Recommended — Zero Compilation)
+### Option 1: Download Prebuilt Single-Binary Release (Recommended)
 
-No Rust or Flutter toolchain required. Download the standalone archive (~25 MB, with Flutter Web assets pre-embedded) for your OS from [**GitHub Releases**](https://github.com/sparkdata-cn/sparkdata-studio/releases/latest):
+Download the standalone archive (~25–28 MB compressed, Web assets pre-embedded) for your OS from [**GitHub Releases**](https://github.com/sparkdata-cn/sparkdata-studio/releases/latest):
 
-- **Windows (`x86_64`)**: `sparkdata-studio-windows-x86_64.zip` — unzip and double-click `sparkdata-studio.exe`
-- **macOS (`arm64`)**: `sparkdata-studio-macos-arm64.tar.gz` — extract and run `./sparkdata-studio`
-- **Linux (`x86_64`)**: `sparkdata-studio-linux-x86_64.tar.gz` — extract and run `./sparkdata-studio`
+- **Windows (`x86_64`)**: `sparkdata-studio-windows-x86_64.zip` — unzip and double-click `sparkdata-studio.exe` (opens native desktop window)
+- **macOS (`arm64`)**: `sparkdata-studio-macos-arm64.tar.gz` — extract and run `./sparkdata-studio` (opens native desktop window)
+- **Linux (`x86_64`)**: `sparkdata-studio-linux-x86_64.tar.gz` — extract and run `./sparkdata-studio` (opens local browser at `http://127.0.0.1:8787`)
 
-> Running `sparkdata-studio` without arguments listens exclusively on `http://127.0.0.1:8787` and opens your default browser automatically. Pass `serve --bind 127.0.0.1:8787 --no-browser` or set `SPARKDATA_NO_BROWSER=1` for headless mode. Python 3.10+ on `PATH` is recommended to execute custom Python strategies inside the local AST sandbox.
+> Pass `serve --bind 127.0.0.1:8787 --no-browser` or set `SPARKDATA_NO_BROWSER=1` for headless server mode. Install **Python 3.10+** on `PATH` to execute custom Python strategy code inside the isolated `-I -X utf8` AST sandbox (fully compatible with Simplified Chinese Windows `GBK` locales).
 
 ### Option 2: Docker Compose
 
@@ -68,26 +71,25 @@ bash scripts/package-single-binary.sh
 ./dist/sparkdata-studio-*/sparkdata-studio
 ```
 
-For live developer reload, run `sh scripts/dev.sh` (Linux/macOS) or `powershell -ExecutionPolicy Bypass -File scripts/dev.ps1` (Windows).
-
 ## Security & Privacy Architecture
 
-- **Loopback-Only & CSRF Guarded**: Strictly bound to `127.0.0.1` with `Host`, `Origin`, and `Sec-Fetch-Site` enforcement.
-- **Zero-Credential Sandbox**: Python strategy execution runs in a short-lived subprocess with dual-layer AST + read-only proxy module whitelisting, scrubbed environment variables (zero API keys passed), OS memory/CPU limits, concurrency throttling, and a 15-second hard kill timeout (application-layer defense-in-depth; see [SECURITY.md](./SECURITY.md) for isolation boundaries).
-- **Local Secret Isolation**: API keys and Webhook URLs are stored locally with `0o600` permissions outside SQLite exports and never sent back in plaintext.
+- **Loopback-Only + Per-Process Session Token (`X-Studio-Session`)**: Strictly bound to `127.0.0.1` with `Host`, `Origin`, `Sec-Fetch-Site`, and an in-memory 256-bit `X-Studio-Session` token preventing unauthorized local background processes from invoking mutating or billable endpoints.
+- **Platform-Honest Credential Protection**: On **Windows**, API keys and Webhook URLs are encrypted at rest via native Win32 **DPAPI (`CryptProtectData`)** bound to your OS user account; on **macOS / Linux / Docker**, credentials are isolated in restricted `0o600` files outside SQLite backups and `.sdcard.json` exports.
+- **Zero-Credential UTF-8 Python Sandbox**: Runs `python -I -X utf8` over binary UTF-8 pipes with dual-layer AST + read-only proxy module whitelisting, cleared environment variables, 512 MB memory cap, and 15-second hard kill timeout (see [SECURITY.md](./SECURITY.md) for application-layer isolation boundaries).
 
 ## Documentation
 
 - [Architecture & Security Boundaries](docs/architecture.md)
 - [Local Development & Quality Gates](docs/development.md)
-- [SparkData Capabilities & Market Data Rules](docs/sparkdata-capabilities.md)
-- [Model Presets, Environment Variables & Webhook Setup](docs/settings.md)
-- [Community Cards Contribution Guide](docs/COMMUNITY_CARDS.md)
+- [SparkData Capabilities, A-Share Rules & BYOD](docs/sparkdata-capabilities.md)
+- [Model Presets, Environment Variables & Credential Protection](docs/settings.md)
+- [QMT / miniQMT & Ptrade Local Integration Checklist](docs/qmt-ptrade-checklist.md)
+- [Community Recipes Contribution Guide](docs/COMMUNITY_CARDS.md)
 - [Contributing Guide](CONTRIBUTING.md) · [Security Policy](SECURITY.md)
 
 ## Disclaimer
 
-SparkData Studio is an open-source local quantitative research, backtesting, and data analysis workbench. All market data, financial indicators, backtest results, AI outputs, and alert summaries are provided solely for technical research and educational purposes and do **not** constitute investment advice, securities recommendations, or live trading instructions. Historical backtest performance does not guarantee future results. Users connecting exported templates to licensed broker terminals (such as QMT or Ptrade) are solely responsible for compliance with applicable exchange program-trading reporting and suitability rules.
+SparkData Studio is an open-source local quantitative research, backtesting, and data analysis workbench. All market data, financial indicators, backtest results, research recipe cards, AI outputs, and alert summaries are provided solely for technical research and educational purposes and do **not** constitute investment advice, securities recommendations, or live trading instructions. Historical backtest performance does not guarantee future results. Users deploying exported scaffolds in licensed broker terminals (such as QMT or Ptrade) are solely responsible for compliance with applicable exchange program-trading reporting and suitability rules.
 
 ## License
 

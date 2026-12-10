@@ -39,5 +39,13 @@ elif command -v shasum >/dev/null 2>&1; then
   (cd "$OUT_DIR" && shasum -a 256 sparkdata-studio > SHA256SUMS.txt)
 fi
 
+EXPECTED_VER="sparkdata-studio $(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT_DIR/Cargo.toml" | head -1)"
+ACTUAL_VER="$("$OUT_DIR/sparkdata-studio" --version | tr -d '\r')"
+if [ "$ACTUAL_VER" != "$EXPECTED_VER" ]; then
+  echo "ERROR: Packaged binary version mismatch! Expected '$EXPECTED_VER', got '$ACTUAL_VER'" >&2
+  exit 1
+fi
+echo "Verified binary version: $ACTUAL_VER"
+
 echo "Done! Standalone single binary ready at: $OUT_DIR/sparkdata-studio"
 echo "Run ./sparkdata-studio (no APP_WEB_ROOT needed) to open http://127.0.0.1:8787"

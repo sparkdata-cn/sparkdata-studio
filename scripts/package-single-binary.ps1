@@ -68,7 +68,7 @@ if ($NativeCargo) {
     $ExtraBin = if ($env:SPARKDATA_WSL_MINGW_BIN) { "$($env:SPARKDATA_WSL_MINGW_BIN):" } else { "" }
     $BashCmd = @"
 set -e
-export PATH=${ExtraBin}`$HOME/.cargo/bin:`$PATH
+export PATH="${ExtraBin}`$HOME/.cargo/bin:`$PATH"
 export SPARKDATA_EMBED_WEB=1
 export RUSTFLAGS='--remap-path-prefix=$WslRepo=/sparkdata-studio'
 export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc
@@ -78,16 +78,12 @@ export AR_x86_64_pc_windows_gnu=x86_64-w64-mingw32-ar
 cd '$WslRepo'
 cargo build $ProfileFlag --target x86_64-pc-windows-gnu $FeatureStr --bin sparkdata-studio
 "@
-    & wsl -e bash -lc ($BashCmd -replace "`r`n", "`n")
+    $CleanScript = ($BashCmd -replace "`r`n", "`n")
+    $B64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($CleanScript))
+    & wsl -e bash -lc "echo $B64 | base64 -d | bash"
     if ($LASTEXITCODE -ne 0) { throw "WSL Windows cross-compilation failed with exit code $LASTEXITCODE" }
-    $GnuLlvmExe = Join-Path $RepoRoot "target\x86_64-pc-windows-gnullvm\$ProfileDir\sparkdata-studio.exe"
-    if (Test-Path $GnuLlvmExe) {
-        $BinPath = $GnuLlvmExe
-        $CrossTargetDir = Join-Path $RepoRoot "target\x86_64-pc-windows-gnullvm\$ProfileDir"
-    } else {
-        $BinPath = Join-Path $RepoRoot "target\x86_64-pc-windows-gnu\$ProfileDir\sparkdata-studio.exe"
-        $CrossTargetDir = Join-Path $RepoRoot "target\x86_64-pc-windows-gnu\$ProfileDir"
-    }
+    $BinPath = Join-Path $RepoRoot "target\x86_64-pc-windows-gnu\$ProfileDir\sparkdata-studio.exe"
+    $CrossTargetDir = Join-Path $RepoRoot "target\x86_64-pc-windows-gnu\$ProfileDir"
     $NeedWebView2Dll = (-not $NoDesktopWindow)
 }
 
@@ -136,6 +132,17 @@ if (Test-Path (Join-Path $OutDir "WebView2Loader.dll")) {
     $Sums += "$DllHash  WebView2Loader.dll"
 }
 $Sums | Set-Content -Encoding UTF8 (Join-Path $OutDir "SHA256SUMS.txt")
+
+# 强制校验打包后的二进制 --version 与 Cargo.toml 版本严格一致，防止旧产物残留误用
+$CargoTomlText = Get-Content -Raw -Encoding UTF8 (Join-Path $RepoRoot "Cargo.toml")
+if ($CargoTomlText -match '(?m)^version\s*=\s*"([^"]+)"') {
+    $ExpectedVer = "sparkdata-studio $($Matches[1])"
+    $ActualVer = (& $TargetExe --version 2>&1 | Out-String).Trim()
+    if ($ActualVer -ne $ExpectedVer) {
+        throw "Packaged binary version mismatch! Expected '$ExpectedVer', got '$ActualVer'"
+    }
+    Write-Host "Verified binary version: $ActualVer" -ForegroundColor Cyan
+}
 
 Write-Host "Done! Standalone desktop package ready at: $OutDir\sparkdata-studio.exe" -ForegroundColor Green
 Write-Host "Double-click sparkdata-studio.exe to launch native desktop window (or pass --browser for system browser mode)." -ForegroundColor Green
