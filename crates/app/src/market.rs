@@ -695,6 +695,7 @@ pub fn quote_from_bars(symbol: &str, bars: &[Bar], currency: &str) -> Value {
     })
 }
 
+#[allow(dead_code)]
 pub async fn input(
     config: &Config,
     symbol: &str,
@@ -704,6 +705,7 @@ pub async fn input(
 }
 
 /// 收盘前取得的当日日线不能因为新的报价显示收盘就被当成完整日线。
+#[allow(dead_code)]
 pub fn bar_policy(quote: &Value, bars: &Value, now: chrono::DateTime<Utc>) -> Value {
     let today = (now + Duration::hours(8)).date_naive();
     let time = quote["event_time"]

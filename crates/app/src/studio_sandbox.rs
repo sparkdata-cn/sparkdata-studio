@@ -424,7 +424,7 @@ pub struct AstAuditResult {
 /// 隔离 Python 沙箱真实执行结果。
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PythonExecOutcome {
-    /// "python_sandbox" | "rust_native_fallback" | "python_sandbox_error"
+    /// "python_sandbox" | "python_missing" | "python_sandbox_error"
     pub signal_engine: String,
     pub signals: Option<Vec<f64>>,
     pub lookahead_clean: bool,
@@ -806,14 +806,20 @@ pub fn count_strategy_params(code: &str) -> usize {
     keys.len().max(2)
 }
 
-/// 探测本机可用的 Python 解释器（缓存结果避免反复 fork）。
+/// 探测本机可用的 Python 3.10+ 解释器（过滤 Windows 应用商店占位别名，缓存结果避免反复 fork）。
 pub fn detect_python_binary() -> Option<String> {
     static PY_BIN: OnceLock<Option<String>> = OnceLock::new();
     PY_BIN
         .get_or_init(|| {
             for candidate in ["python3", "python"] {
                 let ok = std::process::Command::new(candidate)
-                    .arg("--version")
+                    .args([
+                        "-I",
+                        "-X",
+                        "utf8",
+                        "-c",
+                        "import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)",
+                    ])
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
                     .status()
@@ -827,7 +833,7 @@ pub fn detect_python_binary() -> Option<String> {
         .clone()
 }
 
-/// 构造隔离的沙箱子进程命令（强制 `env_clear()`，确保绝不透传任何 API Key 或敏感环境变量）。
+/// 构造隔离的沙箱子进程命令（强制 `env_clear()` + `-I -X utf8`，彻底免疫宿主机 GBK 代码页且绝不透传任何敏感环境变量）。
 pub fn build_isolated_python_command(
     python_bin: &str,
     script_path: &Path,
@@ -840,6 +846,8 @@ pub fn build_isolated_python_command(
         }
     }
     cmd.arg("-I") // Python isolated mode：不加载用户 site-packages 或 PYTHONPATH
+        .arg("-X")
+        .arg("utf8")
         .arg(script_path)
         .kill_on_drop(true)
         .stdin(Stdio::piped())
@@ -1094,8 +1102,12 @@ def normalize_signals(raw, n):
         out = out[:n]
     return out
 
+def _emit_utf8(obj):
+    sys.stdout.buffer.write(json.dumps(obj, ensure_ascii=False).encode("utf-8"))
+    sys.stdout.buffer.flush()
+
 def main():
-    payload = json.loads(sys.stdin.read())
+    payload = json.loads(sys.stdin.buffer.read().decode("utf-8"))
     code = payload["code"]
     bars = payload["bars"]
     params = payload["params"]
@@ -1166,17 +1178,17 @@ def main():
                 lookahead_clean = False
                 break
 
-    sys.stdout.write(json.dumps({"ok": True, "signals": full, "lookahead_clean": lookahead_clean}))
+    _emit_utf8({"ok": True, "signals": full, "lookahead_clean": lookahead_clean})
 
 if __name__ == "__main__":
     try:
         main()
     except MemoryError as exc:
-        sys.stdout.write(json.dumps({"ok": False, "error": f"MemoryError: {exc or '沙箱内存超限（单进程硬限制 512MB），已强制终止以保护本机资源'}"}))
+        _emit_utf8({"ok": False, "error": f"MemoryError: {exc or '沙箱内存超限（单进程硬限制 512MB），已强制终止以保护本机资源'}"})
     except RecursionError:
-        sys.stdout.write(json.dumps({"ok": False, "error": "RecursionError: 策略递归深度超出沙箱安全上限（256层）"}))
+        _emit_utf8({"ok": False, "error": "RecursionError: 策略递归深度超出沙箱安全上限（256层）"})
     except Exception as exc:
-        sys.stdout.write(json.dumps({"ok": False, "error": f"{type(exc).__name__}: {exc}"}))
+        _emit_utf8({"ok": False, "error": f"{type(exc).__name__}: {exc}"})
 "#;
 
 struct TempSandboxDir(PathBuf);
@@ -1441,8 +1453,12 @@ def normalize_weights(raw, n, symbols):
         out = out[:n]
     return out
 
+def _emit_utf8(obj):
+    sys.stdout.buffer.write(json.dumps(obj, ensure_ascii=False).encode("utf-8"))
+    sys.stdout.buffer.flush()
+
 def main():
-    payload = json.loads(sys.stdin.read())
+    payload = json.loads(sys.stdin.buffer.read().decode("utf-8"))
     code = payload["code"]
     universe = payload["universe_bars"]
     params = payload["params"]
@@ -1517,21 +1533,33 @@ def main():
             if not lookahead_clean:
                 break
 
-    sys.stdout.write(json.dumps({"ok": True, "weights": full, "lookahead_clean": lookahead_clean}))
+    _emit_utf8({"ok": True, "weights": full, "lookahead_clean": lookahead_clean})
 
 if __name__ == "__main__":
     try:
         main()
     except MemoryError as exc:
-        sys.stdout.write(json.dumps({"ok": False, "error": f"MemoryError: {exc or '沙箱内存超限（单进程硬限制 512MB），已强制终止以保护本机资源'}"}))
+        _emit_utf8({"ok": False, "error": f"MemoryError: {exc or '沙箱内存超限（单进程硬限制 512MB），已强制终止以保护本机资源'}"})
     except RecursionError:
-        sys.stdout.write(json.dumps({"ok": False, "error": "RecursionError: 策略递归深度超出沙箱安全上限（256层）"}))
+        _emit_utf8({"ok": False, "error": "RecursionError: 策略递归深度超出沙箱安全上限（256层）"})
     except Exception as exc:
-        sys.stdout.write(json.dumps({"ok": False, "error": f"{type(exc).__name__}: {exc}"}))
+        _emit_utf8({"ok": False, "error": f"{type(exc).__name__}: {exc}"})
 "#;
 
 /// 在隔离 Python 子进程中执行多标的横截面轮动策略源码，返回逐日权重字典序列与无未来函数检测结果。
 pub async fn execute_python_portfolio_weights(
+    code: &str,
+    universe_bars_json: &Value,
+    params_json: &Value,
+) -> PythonPortfolioExecOutcome {
+    let bin = detect_python_binary();
+    execute_python_portfolio_weights_with_bin(bin.as_deref(), code, universe_bars_json, params_json)
+        .await
+}
+
+/// 支持显式注入解释器路径的多标的轮动沙箱执行入口（零静默降级：缺 Python 或启动失败一律返回 `python_missing`）。
+pub async fn execute_python_portfolio_weights_with_bin(
+    python_bin_opt: Option<&str>,
     code: &str,
     universe_bars_json: &Value,
     params_json: &Value,
@@ -1548,13 +1576,15 @@ pub async fn execute_python_portfolio_weights(
         };
     }
 
-    let Some(python_bin) = detect_python_binary() else {
+    let Some(python_bin) = python_bin_opt.filter(|s| !s.trim().is_empty()) else {
         return PythonPortfolioExecOutcome {
-            signal_engine: "rust_native_fallback".into(),
+            signal_engine: "python_missing".into(),
             weights: None,
-            lookahead_clean: true,
+            lookahead_clean: false,
             runtime_ms: started.elapsed().as_millis() as u64,
-            error: "本机未检测到 Python 运行时，已自动切换 Rust 原生多标的轮动轨".into(),
+            error:
+                "本机未检测到可用的 Python 3.10+ 解释器（请安装 Python 3.10+ 并加入 PATH 环境变量）"
+                    .into(),
         };
     };
 
@@ -1563,21 +1593,21 @@ pub async fn execute_python_portfolio_weights(
     );
     if crate::config::private_dir(&scratch.0).is_err() {
         return PythonPortfolioExecOutcome {
-            signal_engine: "rust_native_fallback".into(),
+            signal_engine: "python_missing".into(),
             weights: None,
-            lookahead_clean: true,
+            lookahead_clean: false,
             runtime_ms: started.elapsed().as_millis() as u64,
-            error: "无法创建临时沙箱目录，已自动切换 Rust 原生多标的轮动轨".into(),
+            error: "无法创建本机隔离沙箱临时目录，已拒绝静默降级执行".into(),
         };
     }
     let script_path = scratch.0.join("portfolio_runner.py");
     if std::fs::write(&script_path, PYTHON_PORTFOLIO_RUNNER).is_err() {
         return PythonPortfolioExecOutcome {
-            signal_engine: "rust_native_fallback".into(),
+            signal_engine: "python_missing".into(),
             weights: None,
-            lookahead_clean: true,
+            lookahead_clean: false,
             runtime_ms: started.elapsed().as_millis() as u64,
-            error: "无法写入沙箱脚本，已切换 Rust 原生多标的轮动轨".into(),
+            error: "无法写入本机隔离沙箱执行脚本，已拒绝静默降级执行".into(),
         };
     }
 
@@ -1590,15 +1620,15 @@ pub async fn execute_python_portfolio_weights(
     .to_string();
 
     let _permit = sandbox_semaphore().acquire().await.ok();
-    let mut cmd = build_isolated_python_command(&python_bin, &script_path);
+    let mut cmd = build_isolated_python_command(python_bin, &script_path);
     cmd.current_dir(&scratch.0);
     let Ok(mut child) = cmd.spawn() else {
         return PythonPortfolioExecOutcome {
-            signal_engine: "rust_native_fallback".into(),
+            signal_engine: "python_missing".into(),
             weights: None,
-            lookahead_clean: true,
+            lookahead_clean: false,
             runtime_ms: started.elapsed().as_millis() as u64,
-            error: "本机 Python 子进程启动失败，已切换 Rust 原生多标的轮动轨".into(),
+            error: "本机 Python 3.10+ 子进程启动失败，请检查系统 Python 安装与 PATH 配置".into(),
         };
     };
     #[cfg(windows)]
@@ -1707,6 +1737,17 @@ pub async fn execute_python_signals(
     bars_json: &Value,
     params_json: &Value,
 ) -> PythonExecOutcome {
+    let bin = detect_python_binary();
+    execute_python_signals_with_bin(bin.as_deref(), code, bars_json, params_json).await
+}
+
+/// 支持显式注入解释器路径的单标的沙箱执行入口（零静默降级：缺 Python 或启动失败一律返回 `python_missing`）。
+pub async fn execute_python_signals_with_bin(
+    python_bin_opt: Option<&str>,
+    code: &str,
+    bars_json: &Value,
+    params_json: &Value,
+) -> PythonExecOutcome {
     let started = Instant::now();
     let audit = inspect_python_strategy(code);
     if !audit.passed {
@@ -1719,13 +1760,15 @@ pub async fn execute_python_signals(
         };
     }
 
-    let Some(python_bin) = detect_python_binary() else {
+    let Some(python_bin) = python_bin_opt.filter(|s| !s.trim().is_empty()) else {
         return PythonExecOutcome {
-            signal_engine: "rust_native_fallback".into(),
+            signal_engine: "python_missing".into(),
             signals: None,
-            lookahead_clean: true,
+            lookahead_clean: false,
             runtime_ms: started.elapsed().as_millis() as u64,
-            error: "本机未检测到 Python 运行时，已自动切换 Rust 原生确定性信号轨".into(),
+            error:
+                "本机未检测到可用的 Python 3.10+ 解释器（请安装 Python 3.10+ 并加入 PATH 环境变量）"
+                    .into(),
         };
     };
 
@@ -1734,22 +1777,22 @@ pub async fn execute_python_signals(
     );
     if crate::config::private_dir(&scratch.0).is_err() {
         return PythonExecOutcome {
-            signal_engine: "rust_native_fallback".into(),
+            signal_engine: "python_missing".into(),
             signals: None,
-            lookahead_clean: true,
+            lookahead_clean: false,
             runtime_ms: started.elapsed().as_millis() as u64,
-            error: "无法创建临时沙箱目录，已切换 Rust 原生确定性信号轨".into(),
+            error: "无法创建本机隔离沙箱临时目录，已拒绝静默降级执行".into(),
         };
     }
 
     let script_path = scratch.0.join("runner.py");
     if std::fs::write(&script_path, PYTHON_SANDBOX_RUNNER).is_err() {
         return PythonExecOutcome {
-            signal_engine: "rust_native_fallback".into(),
+            signal_engine: "python_missing".into(),
             signals: None,
-            lookahead_clean: true,
+            lookahead_clean: false,
             runtime_ms: started.elapsed().as_millis() as u64,
-            error: "无法初始化沙箱执行脚本，已切换 Rust 原生信号轨".into(),
+            error: "无法初始化本机隔离沙箱执行脚本，已拒绝静默降级执行".into(),
         };
     }
 
@@ -1762,16 +1805,16 @@ pub async fn execute_python_signals(
     .to_string();
 
     let _permit = sandbox_semaphore().acquire().await.ok();
-    let mut cmd = build_isolated_python_command(&python_bin, &script_path);
+    let mut cmd = build_isolated_python_command(python_bin, &script_path);
     cmd.current_dir(&scratch.0);
 
     let Ok(mut child) = cmd.spawn() else {
         return PythonExecOutcome {
-            signal_engine: "rust_native_fallback".into(),
+            signal_engine: "python_missing".into(),
             signals: None,
-            lookahead_clean: true,
+            lookahead_clean: false,
             runtime_ms: started.elapsed().as_millis() as u64,
-            error: "本机 Python 子进程启动失败，已自动切换 Rust 原生信号轨".into(),
+            error: "本机 Python 3.10+ 子进程启动失败，请检查系统 Python 安装与 PATH 配置".into(),
         };
     };
     #[cfg(windows)]
@@ -1955,7 +1998,9 @@ pub fn generate_native_signals(
                 } else {
                     0.0001
                 };
-                let ann_vol = (var.sqrt() * (252.0_f64).sqrt()).max(0.08);
+                let ann_vol = (var.sqrt()
+                    * crate::ashare_rules::ASHARE_TRADING_DAYS_PER_YEAR.sqrt())
+                .max(0.08);
                 if mom > 0.012 {
                     signals[i] = (0.18 / ann_vol).clamp(0.35, 0.95);
                 } else if mom < -stop_loss.clamp(0.02, 0.25) {
@@ -2011,7 +2056,7 @@ def generate_signals(bars, params):
     }
 
     #[test]
-    fn isolated_command_strips_secret_env_vars() {
+    fn isolated_command_strips_secret_env_vars_and_enables_utf8_mode() {
         let cmd = build_isolated_python_command("python3", Path::new("strategy.py"));
         let std_cmd = cmd.as_std();
         let envs: Vec<_> = std_cmd
@@ -2023,6 +2068,131 @@ def generate_signals(bars, params):
                 .iter()
                 .any(|k| k.contains("SPARKDATA") || k.contains("LLM") || k.contains("WEBHOOK"))
         );
+        let args: Vec<_> = std_cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(args, vec!["-I", "-X", "utf8", "strategy.py"]);
+    }
+
+    #[tokio::test]
+    async fn missing_python_never_silently_falls_back_to_rust_native() {
+        let clean_single = "def generate_signals(bars, params):\n    return [0.5 for _ in bars]\n";
+        let res = execute_python_signals_with_bin(None, clean_single, &json!([]), &json!({})).await;
+        assert_eq!(res.signal_engine, "python_missing");
+        assert!(!res.lookahead_clean);
+        assert!(res.signals.is_none());
+
+        let bad_spawn = execute_python_signals_with_bin(
+            Some("__nonexistent_python_binary_xyz__"),
+            clean_single,
+            &json!([]),
+            &json!({}),
+        )
+        .await;
+        assert_eq!(bad_spawn.signal_engine, "python_missing");
+        assert!(!bad_spawn.lookahead_clean);
+        assert!(bad_spawn.signals.is_none());
+
+        let clean_port =
+            "def generate_weights(universe_bars, params):\n    return [{} for _ in range(5)]\n";
+        let res_p =
+            execute_python_portfolio_weights_with_bin(None, clean_port, &json!({}), &json!({}))
+                .await;
+        assert_eq!(res_p.signal_engine, "python_missing");
+        assert!(!res_p.lookahead_clean);
+        assert!(res_p.weights.is_none());
+    }
+
+    #[tokio::test]
+    async fn utf8_chinese_comments_docstrings_dict_keys_and_errors_roundtrip_cleanly() {
+        if detect_python_binary().is_none() {
+            return;
+        }
+        let bars: Vec<Value> = (0..45)
+            .map(|i| {
+                let px = 100.0 + (i as f64) * 0.5;
+                json!({
+                    "date": format!("2026-03-{:02}", (i % 28) + 1),
+                    "open": px,
+                    "high": px * 1.01,
+                    "low": px * 0.99,
+                    "close": px,
+                    "volume": 200_000.0,
+                    "suspended": false,
+                    "备注": "贵州茅台真实日线切片"
+                })
+            })
+            .collect();
+        let bars_val = Value::Array(bars);
+        let params = json!({"均线周期": 8, "目标仓位": 0.75, "策略标签": "低波趋势防守"});
+
+        // 1. 含中文注释、中文 docstring 与中文参数键名的策略必须 100% 正常跑通
+        let zh_code = r#"# 中文注释：简体中文 Windows GBK 默认代码页兼容性回归测试
+from statistics import mean
+
+def generate_signals(bars, params):
+    """中文文档字符串：读取中文参数字典键【均线周期】与【目标仓位】计算因果仓位"""
+    win = int(params.get("均线周期", 10))
+    target_w = float(params.get("目标仓位", 0.6))
+    tag = str(params.get("策略标签", "默认"))
+    if tag == "禁用":
+        return [0.0 for _ in bars]
+    out = []
+    for i in range(len(bars)):
+        if i < win:
+            out.append(0.0)
+        else:
+            ma = mean(bars[j]["close"] for j in range(i - win + 1, i + 1))
+            out.append(target_w if bars[i]["close"] >= ma else 0.2)
+    return out
+"#;
+        let ok = execute_python_signals(zh_code, &bars_val, &params).await;
+        assert_eq!(
+            ok.signal_engine, "python_sandbox",
+            "Chinese UTF-8 strategy failed: {}",
+            ok.error
+        );
+        assert!(ok.lookahead_clean);
+        assert_eq!(ok.signals.as_ref().unwrap().len(), 45);
+        assert!((ok.signals.as_ref().unwrap()[44] - 0.75).abs() < 1e-6);
+
+        // 2. 含中文异常信息的运行期报错必须准确返回 python_sandbox_error 且中文零乱码
+        let zh_err_code = r#"# 故意抛出中文异常测试编码回传
+def generate_signals(bars, params):
+    raise ValueError("参数校验异常：回看窗口不能为零")
+"#;
+        let err_out = execute_python_signals(zh_err_code, &bars_val, &params).await;
+        assert_eq!(err_out.signal_engine, "python_sandbox_error");
+        assert!(
+            err_out.error.contains("参数校验异常：回看窗口不能为零"),
+            "UTF-8 Chinese exception text corrupted: {}",
+            err_out.error
+        );
+
+        // 3. 多标的轮动沙箱中文注释与中文参数字典键同样 100% 跑通
+        let port_zh_code = r#"# 中文多标的轮动测试
+def generate_weights(universe_bars, params):
+    """多标的中文参数【最大持仓数】测试"""
+    k = int(params.get("最大持仓数", 1))
+    syms = sorted(list(universe_bars.keys()))[:k]
+    n = len(universe_bars[syms[0]])
+    w = round(0.8 / max(1, len(syms)), 4)
+    return [{s: w for s in syms} for _ in range(n)]
+"#;
+        let port_u = json!({
+            "XSHG:600519": bars_val,
+            "XSHE:300750": bars_val
+        });
+        let port_ok =
+            execute_python_portfolio_weights(port_zh_code, &port_u, &json!({"最大持仓数": 2}))
+                .await;
+        assert_eq!(
+            port_ok.signal_engine, "python_sandbox",
+            "Chinese portfolio strategy failed: {}",
+            port_ok.error
+        );
+        assert!(port_ok.lookahead_clean);
     }
 
     #[tokio::test]

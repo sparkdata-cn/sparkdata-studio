@@ -137,6 +137,7 @@ pub(crate) fn extract_rows(raw: &Value) -> Option<&Vec<Value>> {
 }
 
 /// 通用提取专题接口返回载荷中的总条数（`attributes.queryfound` 或 `total`）。
+#[allow(dead_code)]
 pub(crate) fn extract_total(raw: &Value) -> Option<u64> {
     fn parse_u64(v: &Value) -> Option<u64> {
         v.as_u64()
@@ -171,6 +172,7 @@ pub(crate) fn extract_total(raw: &Value) -> Option<u64> {
 }
 
 /// 递归检测专题接口载荷内是否存在显式 `"success": false` 失败标志。
+#[allow(dead_code)]
 pub(crate) fn has_failure_flag(raw: &Value) -> bool {
     fn walk(node: &Value, depth: usize) -> bool {
         if depth > 7 {
@@ -620,6 +622,7 @@ pub fn routes() -> Router<ServerState> {
 }
 
 // Shell验收驱动：只调用合成传输替身，不访问网络，不向服务端开放写缓存接口。
+#[allow(dead_code)]
 pub async fn probe(config: Config, input: Value) -> Result<Value, AppError> {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let config = Arc::new(config);

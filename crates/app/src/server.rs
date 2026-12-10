@@ -47,7 +47,7 @@ impl LifecycleController {
             allow_process_exit: !cfg!(test),
             grace_generation: Arc::new(AtomicU64::new(0)),
             ever_connected: Arc::new(AtomicBool::new(false)),
-            window_focus_hook: Arc::new(std::sync::Mutex<Option<WindowFocusHook>>>,
+            window_focus_hook: Arc::new(std::sync::Mutex::new(None)),
         }
     }
 
@@ -172,7 +172,9 @@ pub fn verify_api_session_token(
     if matches!(path, "/api/v1/status" | "/api/v2/system/focus") {
         return true;
     }
-    if let Some(hdr) = headers.get("x-studio-session").and_then(|v| v.to_str().ok())
+    if let Some(hdr) = headers
+        .get("x-studio-session")
+        .and_then(|v| v.to_str().ok())
         && constant_time_eq(hdr.trim(), expected)
     {
         return true;
@@ -194,8 +196,10 @@ pub(crate) struct AppState {
     pub(crate) runtime: Arc<RwLock<Runtime>>,
     cache: Arc<Mutex<HashMap<String, (Instant, Value)>>>,
     pub(crate) hub_cache: Arc<Mutex<HashMap<String, (Instant, Value)>>>,
+    #[allow(dead_code)]
     pub(crate) market_limit: Arc<Semaphore>,
     pub(crate) model_limit: Arc<Semaphore>,
+    #[allow(dead_code)]
     pub(crate) batch_limit: Arc<Semaphore>,
     pub(crate) port: u16,
     pub(crate) webhook: Arc<crate::webhook::Runtime>,
@@ -230,6 +234,63 @@ impl AppState {
         state.cache = runtime.cache.clone();
         state.hub_cache = runtime.hub_cache.clone();
         state
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new_for_test(root: &std::path::Path) -> Self {
+        let data_dir = root.join("data");
+        let config_dir = root.join("config");
+        let _ = crate::config::private_dir(&data_dir);
+        let _ = crate::config::private_dir(&config_dir);
+        let data_runtime =
+            crate::data_gateway::Runtime::open(&data_dir).expect("open test data_runtime");
+        let client = reqwest::Client::builder()
+            .connect_timeout(Duration::from_millis(40))
+            .timeout(Duration::from_millis(80))
+            .build()
+            .expect("build test client");
+        let cfg = Config {
+            refresh_after: 300,
+            data_runtime,
+            market_base: "http://127.0.0.1:1".into(),
+            market_key: None,
+            market_client: client.clone(),
+            model_base: "http://127.0.0.1:1/v1".into(),
+            model_name: "deepseek-reasoner".into(),
+            model_key: None,
+            model_client: client,
+            data_dir,
+            config_dir: config_dir.clone(),
+            model_provider: "api".into(),
+            codex_model: String::new(),
+            workbuddy_model: String::new(),
+            theme: "light".into(),
+            refresh_seconds: 60,
+        };
+        let webhook = crate::webhook::Runtime::new(&config_dir).expect("open test webhook");
+        let config = Arc::new(cfg);
+        let cache = Arc::new(Mutex::new(HashMap::new()));
+        let hub_cache = Arc::new(Mutex::new(HashMap::new()));
+        let runtime = Arc::new(RwLock::new(Runtime {
+            config: config.clone(),
+            cache: cache.clone(),
+            hub_cache: hub_cache.clone(),
+        }));
+        Self {
+            config,
+            runtime,
+            cache,
+            hub_cache,
+            market_limit: Arc::new(Semaphore::new(4)),
+            model_limit: Arc::new(Semaphore::new(1)),
+            batch_limit: Arc::new(Semaphore::new(1)),
+            port: 18787,
+            webhook,
+            memory: crate::agent_memory::Embedder::new(),
+            lifecycle: LifecycleController::new(false),
+            research_progress: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            session_token: Arc::new(generate_session_token()),
+        }
     }
 }
 
@@ -682,15 +743,45 @@ mod server_security_tests {
         assert_eq!(tok.len(), 64);
         let empty = HeaderMap::new();
         assert!(verify_api_session_token("/index.html", None, &empty, &tok));
-        assert!(verify_api_session_token("/api/v1/status", None, &empty, &tok));
-        assert!(verify_api_session_token("/api/v2/system/focus", None, &empty, &tok));
-        assert!(!verify_api_session_token("/api/v2/bootstrap", None, &empty, &tok));
-        assert!(!verify_api_session_token("/api/v2/system/shutdown", None, &empty, &tok));
-        assert!(!verify_api_session_token("/api/v1/settings", None, &empty, &tok));
+        assert!(verify_api_session_token(
+            "/api/v1/status",
+            None,
+            &empty,
+            &tok
+        ));
+        assert!(verify_api_session_token(
+            "/api/v2/system/focus",
+            None,
+            &empty,
+            &tok
+        ));
+        assert!(!verify_api_session_token(
+            "/api/v2/bootstrap",
+            None,
+            &empty,
+            &tok
+        ));
+        assert!(!verify_api_session_token(
+            "/api/v2/system/shutdown",
+            None,
+            &empty,
+            &tok
+        ));
+        assert!(!verify_api_session_token(
+            "/api/v1/settings",
+            None,
+            &empty,
+            &tok
+        ));
 
         let mut valid_hdr = HeaderMap::new();
         valid_hdr.insert("x-studio-session", HeaderValue::from_str(&tok).unwrap());
-        assert!(verify_api_session_token("/api/v2/bootstrap", None, &valid_hdr, &tok));
+        assert!(verify_api_session_token(
+            "/api/v2/bootstrap",
+            None,
+            &valid_hdr,
+            &tok
+        ));
         assert!(verify_api_session_token(
             "/api/v2/system/shutdown",
             None,

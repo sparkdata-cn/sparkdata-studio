@@ -10,7 +10,9 @@ pub fn validate_operation_rows(raw: &Value) -> Result<&Vec<Value>, AppError> {
         .as_array()
         .or_else(|| raw["data"]["items"].as_array())
         .or_else(|| raw["rows"].as_array())
-        .ok_or_else(|| AppError::unavailable("operation_rows_invalid", "结构化数据行列表格式不匹配"))
+        .ok_or_else(|| {
+            AppError::unavailable("operation_rows_invalid", "结构化数据行列表格式不匹配")
+        })
 }
 
 /// 构造按证券代码集合查询的 `/v1/data/operations/*` 请求体（可附带额外筛选键值）。
@@ -27,8 +29,20 @@ pub fn equity_operation_body(symbols: &[String], extra: &[(&str, Value)]) -> Val
     })
 }
 
+/// 从财报窄表行中提取标准科目名称（隔离底层协议字段名）。
+pub fn extract_statement_subject(row: &Value) -> Option<&str> {
+    row.get("finstatementsubject")
+        .or_else(|| row.get("finStatementSubject"))
+        .or_else(|| row.get("subject"))
+        .and_then(Value::as_str)
+}
+
 /// 构造日内分时行情（`intraday` 模块）的接口名与标准请求体（按指数 / 场内基金 / 普通股票自动路由）。
-pub fn intraday_tick_route_and_body(asset_kind: &str, dot_symbol: &str, trade_date: &str) -> (&'static str, Value) {
+pub fn intraday_tick_route_and_body(
+    asset_kind: &str,
+    dot_symbol: &str,
+    trade_date: &str,
+) -> (&'static str, Value) {
     let (op_name, target_key) = match asset_kind {
         "index" => ("AStockIndexTickQuote", "indexObject"),
         "etf" => ("FundShareTickQuote", "fundObject"),

@@ -41,10 +41,12 @@ pub fn read_json(path: &Path) -> Result<Value, AppError> {
         .map_err(|_| AppError::unavailable("invalid_stored_data", "本地文件损坏，请检查存储"))
 }
 
+#[allow(dead_code)]
 pub fn valid_id(id: &str) -> bool {
     id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+#[allow(dead_code)]
 pub fn list(dir: &Path, snapshots: bool) -> Result<Vec<Value>, AppError> {
     let entries = fs::read_dir(dir)
         .map_err(|_| AppError::unavailable("storage_failed", "无法列出本地数据"))?;

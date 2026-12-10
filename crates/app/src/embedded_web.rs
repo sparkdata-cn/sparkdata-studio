@@ -72,9 +72,7 @@ pub async fn serve_embedded_with_token(headers: HeaderMap, uri: Uri, token: &str
     let path = uri.path();
     let trimmed = path.trim_start_matches('/');
     let is_index_req = trimmed.is_empty() || trimmed == "index.html";
-    if !is_index_req
-        && let Some((mime, bytes, is_gz)) = lookup(path)
-    {
+    if !is_index_req && let Some((mime, bytes, is_gz)) = lookup(path) {
         return build_asset_response(mime, bytes, is_gz, accepts_gzip);
     }
     let last_seg = path.rsplit('/').next().unwrap_or("");

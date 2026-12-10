@@ -275,6 +275,7 @@ pub fn parse_cli(provider: &str, output: &str) -> Result<Value, AppError> {
     }
     envelope(content.as_deref().unwrap_or(""), usage, id)
 }
+#[allow(dead_code)]
 pub fn ensure_configured(config: &Config) -> Result<(), AppError> {
     if config.model_provider == "api" && config.model_key.is_none() && !config.is_local_model_base()
     {
