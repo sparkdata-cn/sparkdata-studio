@@ -8,7 +8,7 @@ import '../widgets/share_card_exporter.dart';
 import '../widgets/studio_charts.dart';
 import '../widgets/studio_fx.dart';
 
-/// 投研部与顶栏共用的前置连通性确认入口（支持就地逐卡并发测通 + 今日连通全绿免重复弹窗）。
+/// 个股深度投研与顶栏共用的前置连通性确认入口（支持就地逐卡并发测通 + 今日连通全绿免重复弹窗）。
 void requestStartResearchWithConfirm(
   BuildContext context,
   StudioStore s,
@@ -341,7 +341,7 @@ void requestStartResearchWithConfirm(
   );
 }
 
-/// 7. 投研部（多专家客观体检、多空辩论、财务估值与 6 章节深度研报 + 10 版本历史时间轴）：
+/// 个股深度投研（多专家客观体检、多空辩论、财务估值与 6 章节深度研报 + 10 版本历史时间轴）：
 /// - 顶部标的头（优先最新采回价 + 分时段口径徽标 + 降级诚实提醒）+ 内置 4 大投研子功能 Tabs
 /// - 左栏 29%：投研标的池（与总控台 1:1 搜股加池拉齐 + 全池一键刷价 + 选中强高亮 + 池外锚点卡）+ DIY 投研专家团真实三态灯
 /// - 右栏 71%：⇶ 数据枢纽联动条（4 阶段真进度）+ 4 大子视图（6 章节深度研报、10 版本历史时间轴、完整 Markdown 导出与满血送入研究室）
@@ -426,9 +426,9 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
   }
 
   static const _defaultTargets = [
-    {'symbol': 'XSHG:600519', 'name': '贵州茅台', 'sector': '白酒消费 · 沪深300成分', 'price': '1542.00', 'chg': '+1.42%', 'is_neg': false},
-    {'symbol': 'XSHE:300750', 'name': '宁德时代', 'sector': '新能源电池 · 创业板核心', 'price': '264.80', 'chg': '+2.85%', 'is_neg': false},
-    {'symbol': 'XSHG:510300', 'name': '沪深300ETF', 'sector': '核心宽基 ETF · 免印花税', 'price': '3.982', 'chg': '-0.35%', 'is_neg': true},
+    {'symbol': 'XSHG:600519', 'name': '贵州茅台', 'sector': '白酒消费 · 公开预览白名单', 'price': '—', 'chg': '—', 'is_neg': false},
+    {'symbol': 'XSHG:600036', 'name': '招商银行', 'sector': '金融蓝筹 · 公开预览白名单', 'price': '—', 'chg': '—', 'is_neg': false},
+    {'symbol': 'XSHE:300750', 'name': '宁德时代', 'sector': '新能源电池 · 创业板核心', 'price': '—', 'chg': '—', 'is_neg': false},
   ];
 
   ({String badgeText, String tone}) _resolvePriceBasisBadge(JsonMap rep, JsonMap? matchedPool) {
@@ -483,7 +483,7 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
         : ((poolPrice.isNotEmpty && poolPrice != '—') ? poolPrice : '—');
     final chg = (hasFreshRepPrice && repChg.isNotEmpty)
         ? repChg
-        : ((poolChg.isNotEmpty) ? poolChg : (repChg.isNotEmpty ? repChg : '0.00%'));
+        : ((poolChg.isNotEmpty && poolChg != '—') ? poolChg : (repChg.isNotEmpty ? repChg : '—'));
     final isNeg = (hasFreshRepPrice
             ? (rep['is_neg'] == true)
             : (matchedPool != null ? matchedPool['is_neg'] == true : rep['is_neg'] == true)) ||
@@ -503,7 +503,7 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
             .map((e) {
               final eSym = '${e['symbol'] ?? ''}';
               final useRep = eSym == sym && hasFreshRepPrice;
-              final eChg = useRep ? chg : '${e['chg'] ?? '0.00%'}';
+              final eChg = useRep ? chg : '${e['chg'] ?? '—'}';
               return <String, dynamic>{
                 'symbol': eSym,
                 'name': '${e['name'] ?? eSym}',
@@ -1313,13 +1313,13 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
 
                           // 4 大子功能区
                           if (_subTab == 0)
-                            _buildDiagPane(p, rep)
+                            _buildDiagPane(p, s, repMatchesCurrent ? rep : const {})
                           else if (_subTab == 1)
-                            _buildDebatePane(p, s, rep, upCol, upSoft, dnCol, dnSoft)
+                            _buildDebatePane(p, s, repMatchesCurrent ? rep : const {}, upCol, upSoft, dnCol, dnSoft)
                           else if (_subTab == 2)
-                            _buildFinancePane(p, rep)
+                            _buildFinancePane(p, s, repMatchesCurrent ? rep : const {})
                           else
-                            _buildMemoPane(p, s, rep, sym, name, researchModChips),
+                            _buildMemoPane(p, s, repMatchesCurrent ? rep : const {}, sym, name, researchModChips),
                         ],
                       ),
                     ),
@@ -1462,34 +1462,89 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
     );
   }
 
-  /// 子功能 1：决策体检（4 KPI + 压力支撑带结构图 + 青→绿梯度五维评分 + 双列客观摘要）
-  Widget _buildDiagPane(StudioPalette p, JsonMap rep) {
+  bool _isModuleReady(StudioStore s, String code) {
+    final hubMods = objects(s.dataHub['modules']);
+    final found = hubMods.where((m) => '${m['code']}' == code).firstOrNull;
+    if (found == null) return code == 'basic';
+    return found['unlocked'] == true && found['enabled'] == true;
+  }
+
+  static String _cleanMetricText(dynamic raw) {
+    if (raw == null) return '';
+    final t = '$raw'.trim();
+    if (t.isEmpty || t == '—' || t == '--' || t == 'null' || t == '待同步') return '';
+    return t;
+  }
+
+  /// 子功能 1：决策体检（4 KPI + 压力支撑带结构图 + 青→绿梯度五维评分 + 双列客观摘要，空态零假数）
+  Widget _buildDiagPane(StudioPalette p, StudioStore s, JsonMap rep) {
+    final valReady = _isModuleReady(s, 'valuation');
+    final finReady = _isModuleReady(s, 'financial');
+
     final rawPrices = (rep['prices'] as List?) ?? (rep['curve'] as List?);
-    final prices = rawPrices != null && rawPrices.isNotEmpty
-        ? rawPrices.map((e) => (e as num).toDouble()).toList()
-        : const [1480.0, 1495.0, 1512.0, 1504.0, 1522.0, 1518.0, 1534.0, 1546.0, 1542.0];
-    final scores = objects(rep['scores']).isNotEmpty
-        ? objects(rep['scores'])
-        : const [
-            {'name': '盈利质量', 'score': 94},
-            {'name': '估值水位', 'score': 81},
-            {'name': '现金流厚', 'score': 91},
-            {'name': '趋势动量', 'score': 69},
-            {'name': '财报安全', 'score': 88},
+    final prices = rawPrices != null
+        ? rawPrices.whereType<num>().map((e) => e.toDouble()).where((v) => v.isFinite).toList()
+        : const <double>[];
+
+    final rawPe = _cleanMetricText(rep['pe']);
+    final rawPePct = rep['pe_pct'] is num ? (rep['pe_pct'] as num).toInt() : int.tryParse('${rep['pe_pct'] ?? ''}');
+    final peValue = rawPe.isNotEmpty ? rawPe : '—';
+    final peSub = rawPePct != null
+        ? '历史 $rawPePct% 分位'
+        : (valReady ? '待采数' : '🔒 需解锁估值模块');
+
+    final rawPb = _cleanMetricText(rep['pb']);
+    final rawRoe = _cleanMetricText(rep['roe']);
+    final pbRoeValue = (rawPb.isEmpty && rawRoe.isEmpty)
+        ? '—'
+        : '${rawPb.isEmpty ? '—' : rawPb} · ${rawRoe.isEmpty ? '—' : rawRoe}';
+    final pbRoeSub = (rawPb.isNotEmpty || rawRoe.isNotEmpty)
+        ? '估值与盈利参考'
+        : ((!valReady || !finReady) ? '🔒 需解锁估值/财务模块' : '待采数');
+
+    final rawHv20 = _cleanMetricText(rep['hv20']);
+    final hvValue = rawHv20.isNotEmpty ? rawHv20 : '—';
+    final hvSub = rawHv20.isNotEmpty ? '仓位波动率倒数参考' : '待采数';
+
+    final rawRv = _cleanMetricText(rep['rv_days']);
+    final rvValue = rawRv.isNotEmpty ? rawRv : '—';
+    final rvSub = rawRv.isNotEmpty
+        ? '财报披露窗口监测'
+        : (finReady ? '待采数' : '🔒 需解锁财务模块');
+
+    final rawZone = _cleanMetricText(rep['zone_tag']);
+    final zoneText = rawZone.isNotEmpty ? rawZone : '— · 待采数';
+
+    final rawTotalScore = rep['total_score'] is num
+        ? (rep['total_score'] as num).toInt()
+        : int.tryParse('${rep['total_score'] ?? ''}');
+
+    final serverScores = objects(rep['scores']);
+    final scoreItems = serverScores.isNotEmpty
+        ? serverScores
+        : <JsonMap>[
+            {'name': '盈利质量', 'score': null, 'reason': finReady ? '待采数' : '🔒 需财务'},
+            {'name': '估值水位', 'score': null, 'reason': valReady ? '待采数' : '🔒 需估值'},
+            {'name': '现金流质量', 'score': null, 'reason': finReady ? '待采数' : '🔒 需财务'},
+            {'name': '趋势动量', 'score': null, 'reason': '待采数'},
+            {'name': '财报安全', 'score': null, 'reason': finReady ? '待采数' : '🔒 需财务'},
           ];
+
+    final rawPros = _cleanMetricText(rep['pros']);
+    final rawRisks = _cleanMetricText(rep['risks']);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Row(
           children: [
-            Expanded(child: _kpiBox(p, 'PE-TTM / 分位', '${rep['pe'] ?? '21.8x'}', '历史 ${rep['pe_pct'] ?? 24}% 分位')),
+            Expanded(child: _kpiBox(p, 'PE-TTM / 分位', peValue, peSub)),
             const SizedBox(width: 9),
-            Expanded(child: _kpiBox(p, 'PB / ROE', '${rep['pb'] ?? '6.4x'} · ${rep['roe'] ?? '31.4%'}', '盈利能力参考')),
+            Expanded(child: _kpiBox(p, 'PB / ROE', pbRoeValue, pbRoeSub)),
             const SizedBox(width: 9),
-            Expanded(child: _kpiBox(p, '20日年化波动率', '${rep['hv20'] ?? '17.2%'}', '仓位波动率倒数参考')),
+            Expanded(child: _kpiBox(p, '20日年化波动率', hvValue, hvSub)),
             const SizedBox(width: 9),
-            Expanded(child: _kpiBox(p, '财报安全窗', '${rep['rv_days'] ?? '距财报 48 日'}', '未触发静默锁')),
+            Expanded(child: _kpiBox(p, '财报安全窗', rvValue, rvSub)),
           ],
         ),
         const SizedBox(height: 11),
@@ -1519,7 +1574,7 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
                           ),
                         ),
                         const SizedBox(width: 6),
-                        MiniTag.tone(p, '${rep['zone_tag'] ?? '支撑 1,460 · 压力 1,620'}', 'cyan'),
+                        MiniTag.tone(p, zoneText, rawZone.isNotEmpty ? 'cyan' : 'muted'),
                       ],
                     ),
                     const SizedBox(height: 9),
@@ -1545,12 +1600,20 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
                         Text('五维客观体检', style: TextStyle(fontSize: 12.8, fontWeight: FontWeight.w700, color: p.textPrimary)),
-                        MiniTag.tone(p, '综合 ${rep['total_score'] ?? 82} / 100', 'green'),
+                        MiniTag.tone(
+                          p,
+                          rawTotalScore != null ? '综合 $rawTotalScore / 100' : '综合 — · 待采数',
+                          rawTotalScore != null ? 'green' : 'muted',
+                        ),
                       ],
                     ),
                     const SizedBox(height: 14),
-                    ...scores.map((sc) {
-                      final v = (sc['score'] as num? ?? 80).toDouble().clamp(0, 100);
+                    ...scoreItems.map((sc) {
+                      final rawSc = sc['score'];
+                      final numSc = rawSc is num ? rawSc.toDouble() : double.tryParse('${rawSc ?? ''}');
+                      final hasVal = numSc != null && numSc.isFinite;
+                      final v = hasVal ? numSc.clamp(0.0, 100.0) : 0.0;
+                      final emptyReason = '${sc['reason'] ?? '待采数'}';
                       return Padding(
                         padding: const EdgeInsets.only(bottom: 12),
                         child: Row(
@@ -1567,27 +1630,31 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
                                   borderRadius: BorderRadius.circular(99),
                                 ),
                                 clipBehavior: Clip.antiAlias,
-                                child: FractionallySizedBox(
-                                  alignment: Alignment.centerLeft,
-                                  widthFactor: v / 100.0,
-                                  child: Container(
-                                    decoration: const BoxDecoration(
-                                      gradient: LinearGradient(colors: [Color(0xFF06B6D4), Color(0xFF10B981)]),
-                                    ),
-                                  ),
-                                ),
+                                child: hasVal
+                                    ? FractionallySizedBox(
+                                        alignment: Alignment.centerLeft,
+                                        widthFactor: v / 100.0,
+                                        child: Container(
+                                          decoration: const BoxDecoration(
+                                            gradient: LinearGradient(colors: [Color(0xFF06B6D4), Color(0xFF10B981)]),
+                                          ),
+                                        ),
+                                      )
+                                    : const SizedBox.shrink(),
                               ),
                             ),
                             const SizedBox(width: 8),
                             SizedBox(
-                              width: 28,
+                              width: hasVal ? 32 : 66,
                               child: Text(
-                                '${v.toInt()}',
+                                hasVal ? '${v.toInt()}' : '— $emptyReason',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
                                 textAlign: TextAlign.right,
                                 style: TextStyle(
-                                  fontSize: 11.8,
+                                  fontSize: hasVal ? 11.8 : 10.0,
                                   fontWeight: FontWeight.w700,
-                                  color: p.textPrimary,
+                                  color: hasVal ? p.textPrimary : p.textMuted,
                                   fontFeatures: const [FontFeature.tabularFigures()],
                                 ),
                               ),
@@ -1617,10 +1684,10 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('✦ 核心客观亮点', style: TextStyle(fontSize: 11.8, fontWeight: FontWeight.w700, color: p.emerald)),
+                    Text('✦ 核心客观线索', style: TextStyle(fontSize: 11.8, fontWeight: FontWeight.w700, color: p.emerald)),
                     const SizedBox(height: 3),
                     Text(
-                      '${rep['pros'] ?? '毛利率与自由现金流连续多年保持稳健；PE-TTM 处于历史相对低分位区间，具备一定安全边际。'}',
+                      rawPros.isNotEmpty ? rawPros : '— · 待采数（点击上方「采数并运行 AI 投研」拉取真实数据后生成客观分析，绝不展示未验证数字）',
                       style: TextStyle(fontSize: 11.8, color: p.textSecondary, height: 1.5),
                     ),
                   ],
@@ -1631,10 +1698,10 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('⚠ 关键风险提示', style: TextStyle(fontSize: 11.8, fontWeight: FontWeight.w700, color: p.amber)),
+                    Text('⚠ 关键风险约束', style: TextStyle(fontSize: 11.8, fontWeight: FontWeight.w700, color: p.amber)),
                     const SizedBox(height: 3),
                     Text(
-                      '${rep['risks'] ?? '短期量能未明显放大，需持续跟踪基本面边际变化、波动率抬升与关键压力区间阻力。'}',
+                      rawRisks.isNotEmpty ? rawRisks : '— · 待采数（执行真实采数后结合波动率、流动性与财务 PIT 窗口输出客观风险提示）',
                       style: TextStyle(fontSize: 11.8, color: p.textSecondary, height: 1.5),
                     ),
                   ],
@@ -1823,11 +1890,19 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
     );
   }
 
-  /// 子功能 3：财务与估值（双三色渐变估值温度计 + PIT 多期财务趋势表）
-  Widget _buildFinancePane(StudioPalette p, JsonMap rep) {
-    final pePct = (rep['pe_pct'] as num? ?? 50).toDouble();
-    final pbPct = (rep['pb_pct'] as num? ?? 50).toDouble();
+  /// 子功能 3：财务与估值（双三色渐变估值温度计 + PIT 多期财务趋势表，未采数/未解锁零假数）
+  Widget _buildFinancePane(StudioPalette p, StudioStore s, JsonMap rep) {
+    final valReady = _isModuleReady(s, 'valuation');
+    final rawPe = _cleanMetricText(rep['pe']);
+    final rawPb = _cleanMetricText(rep['pb']);
+    final pePct = (rep['pe_pct'] is num)
+        ? (rep['pe_pct'] as num).toDouble()
+        : double.tryParse('${rep['pe_pct'] ?? ''}');
+    final pbPct = (rep['pb_pct'] is num)
+        ? (rep['pb_pct'] as num).toDouble()
+        : double.tryParse('${rep['pb_pct'] ?? ''}');
     final finRows = objects(rep['fin_rows']);
+    final valReason = valReady ? '待采数' : '🔒 需解锁估值与因子模块';
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1845,8 +1920,10 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
                 child: ValuationThermometer(
                   p: p,
                   title: 'PE-TTM 历史估值温度计',
-                  valueText: '${rep['pe'] ?? '待同步'}',
+                  valueText: rawPe.isNotEmpty ? rawPe : '—',
                   percentile: pePct,
+                  hasData: rawPe.isNotEmpty && pePct != null,
+                  emptyReason: valReason,
                 ),
               ),
               const SizedBox(width: 22),
@@ -1854,8 +1931,10 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
                 child: ValuationThermometer(
                   p: p,
                   title: 'PB-LF 市净率历史温度计',
-                  valueText: '${rep['pb'] ?? '待同步'}',
+                  valueText: rawPb.isNotEmpty ? rawPb : '—',
                   percentile: pbPct,
+                  hasData: rawPb.isNotEmpty && pbPct != null,
+                  emptyReason: valReason,
                 ),
               ),
             ],
@@ -1877,10 +1956,17 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
                 alignment: WrapAlignment.spaceBetween,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  Text('核心财务趋势（SparkData PIT 按公告日对齐）', style: TextStyle(fontSize: 12.8, fontWeight: FontWeight.w700, color: p.textPrimary)),
+                  Wrap(
+                    spacing: 7,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text('核心财务趋势（SparkData PIT 按公告日对齐）', style: TextStyle(fontSize: 12.8, fontWeight: FontWeight.w700, color: p.textPrimary)),
+                      ConceptTooltip(p: p, term: 'PIT', tone: 'cyan'),
+                    ],
+                  ),
                   MiniTag.tone(
                     p,
-                    finRows.isNotEmpty ? '✓ 已同步 ${finRows.length} 期真实财报' : '🔑 点亮「财务与基本面」解锁多期季报',
+                    finRows.isNotEmpty ? '✓ 已同步 ${finRows.length} 期真实财报' : '🔒 需解锁「财务与基本面」模块',
                     finRows.isNotEmpty ? 'green' : 'amber',
                   ),
                 ],
@@ -1944,8 +2030,8 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
     final sections = objects(rep['report_sections']);
     final modCoverage = objects(rep['module_coverage']);
     final memoObj = rep['memo'] is JsonMap ? rep['memo'] as JsonMap : const <String, dynamic>{};
-    final thesis = '${rep['memo_thesis'] ?? memoObj['thesis'] ?? '标的具备清晰量价与现金流结构特征，可结合多周期波动与风控约束开展量化回测验证。'}';
-    final quantHint = '${rep['memo_quant_hint'] ?? memoObj['quant_hint'] ?? '可提取「60日均线趋势过滤 + 波动率倒数定仓」送入 AI 策略研究室做回测验证。'}';
+    final thesis = '${rep['memo_thesis'] ?? memoObj['thesis'] ?? '尚未生成该标的研报结论；点击上方「采数并运行 AI 投研」获取真实客观研究结论。'}';
+    final quantHint = '${rep['memo_quant_hint'] ?? memoObj['quant_hint'] ?? '可提取「60日均线趋势过滤 + 波动率倒数定仓」送入 AI 策略工坊做回测验证。'}';
 
     final engineRaw = '${rep['engine_mode'] ?? rep['debate_mode'] ?? ''}'.toLowerCase();
     final (engineLabel, engineTone) = switch (engineRaw) {
@@ -2053,7 +2139,7 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
                 ),
                 StudioBtn(
                   p: p,
-                  label: '◎ 提取逻辑送入 AI 策略研究室 →',
+                  label: '◎ 提取逻辑送入 AI 策略工坊 →',
                   variant: 'violet',
                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                   onTap: () => _sendReportToAiLab(s, rep, sym, name, sections, quantHint, fallbackModChips),
@@ -2481,7 +2567,7 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
       symbol: sym,
       dataModules: usedMods,
       strategyName: '$name 投研转化策略 v1',
-      hint: '基于投研部「$name($sym)」深度研报第 6 章量化假设构建因果策略：$hypothesis',
+      hint: '基于个股深度投研「$name($sym)」深度研报第 6 章量化假设构建因果策略：$hypothesis',
       mode: 'prompt',
       toastMessage: '✓ 已载入 $name（$sym）投研逻辑与 ${usedMods.length} 个数据模块，可直接生成或送入闯关实测',
     );

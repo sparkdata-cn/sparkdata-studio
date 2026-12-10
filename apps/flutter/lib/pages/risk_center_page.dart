@@ -1,15 +1,16 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../api.dart';
 import '../state/studio_store.dart';
 import '../theme/studio_theme.dart';
 import '../widgets/studio_charts.dart';
 import '../widgets/studio_fx.dart';
 
-/// 5. 风控中心（多策略确定性仲裁、回撤熔断水位与自定义硬防线）：
-/// - 顶栏「🎛 调整风控档位 [均衡档]」与「＋ 新增风控防线」已挂载至 StudioShell 顶栏并联动本页弹窗
-/// - 第 1 段：左 58% 多策略冲突仲裁链路（带 CurvedArbitrationWires 金/绿流光贝塞尔连线）｜ 右 42% 双半圆仪表盘 + L0~L3 熔断标尺
-/// - 第 2 段：4 列风控防线模块编排（含 3 道核心防线 kv-stack + 真实 0..30 日验收进度条 + DIY 自建防线 + 虚线紫色新增插槽卡）
-/// - 第 3 段：6 枚可勾选增减的底层硬守卫灯条（guards-bar）
+/// 交易宪法与风控（支柱 ① 个人交易宪法、多策略确定性仲裁、回撤熔断水位与自定义硬防线）：
+/// - 第 0 段：📜 我的个人交易宪法（强制注入 AI 与回测硬约束：本金/回撤/止损/仓位/持仓数、能力圈开关、禁买黑名单、个人踩坑铁律库与编译预览）
+/// - 第 1 段：左 58% 多策略冲突仲裁链路 ｜ 右 42% 双半圆仪表盘 + L0~L3 熔断标尺
+/// - 第 2 段：4 列风控防线模块编排
+/// - 第 3 段：6 枚底层硬守卫灯条
 class RiskCenterPage extends StatefulWidget {
   final StudioStore store;
   final StudioPalette p;
@@ -21,9 +22,41 @@ class RiskCenterPage extends StatefulWidget {
 }
 
 class _RiskCenterPageState extends State<RiskCenterPage> {
+  late final TextEditingController _capCtrl;
+  late final TextEditingController _maxDdCtrl;
+  late final TextEditingController _stopCtrl;
+  late final TextEditingController _posCapCtrl;
+  late final TextEditingController _maxHoldCtrl;
+  final _blSymCtrl = TextEditingController();
+  final _blNameCtrl = TextEditingController();
+  final _blReasonCtrl = TextEditingController();
+  final _ruleCtrl = TextEditingController();
+  List<JsonMap> _blSearchHits = [];
+  bool _savingConstitution = false;
+
+  static const _horizonOptions = <String>[
+    '短线快反（1–5 交易日）',
+    '波段持仓（5–20 交易日）',
+    '中长线稳持（20+ 交易日）',
+  ];
+
+  static const _stylePresets = <String>[
+    'ETF 趋势轮动',
+    '低波红利防守',
+    '财报 PIT 排雷',
+    '动量顺势突破',
+    '低估均值回归',
+  ];
+
   @override
   void initState() {
     super.initState();
+    final c = widget.store.constitution;
+    _capCtrl = TextEditingController(text: '${((c['capital_yuan'] as num?)?.toDouble() ?? 100000).round()}');
+    _maxDdCtrl = TextEditingController(text: '${(c['max_drawdown_limit_pct'] as num?)?.toDouble() ?? 12.0}');
+    _stopCtrl = TextEditingController(text: '${(c['single_trade_stop_pct'] as num?)?.toDouble() ?? 8.0}');
+    _posCapCtrl = TextEditingController(text: '${(c['single_position_cap_pct'] as num?)?.toDouble() ?? 30.0}');
+    _maxHoldCtrl = TextEditingController(text: '${(c['max_holdings'] as num?)?.toInt() ?? 5}');
     _bindCallbacks();
   }
 
@@ -46,7 +79,768 @@ class _RiskCenterPageState extends State<RiskCenterPage> {
   void dispose() {
     widget.store.onOpenRiskGearModal = null;
     widget.store.onOpenRiskDiyModal = null;
+    _capCtrl.dispose();
+    _maxDdCtrl.dispose();
+    _stopCtrl.dispose();
+    _posCapCtrl.dispose();
+    _maxHoldCtrl.dispose();
+    _blSymCtrl.dispose();
+    _blNameCtrl.dispose();
+    _blReasonCtrl.dispose();
+    _ruleCtrl.dispose();
     super.dispose();
+  }
+
+  String _fmtYuan(num v) =>
+      '¥${v.round().toString().replaceAllMapped(RegExp(r'(\d)(?=(\d{3})+$)'), (m) => '${m[1]},')}';
+
+  Future<void> _saveNumericConstitution(StudioStore s) async {
+    final cap = double.tryParse(_capCtrl.text.replaceAll(',', '').trim());
+    final dd = double.tryParse(_maxDdCtrl.text.trim());
+    final sl = double.tryParse(_stopCtrl.text.trim());
+    final posCap = double.tryParse(_posCapCtrl.text.trim());
+    final maxH = int.tryParse(_maxHoldCtrl.text.trim());
+    if (cap == null || cap < 1000) {
+      s.showToast('请输入有效的实盘参考本金（至少 ¥1,000）');
+      return;
+    }
+    if (dd == null || dd <= 0 || dd > 60) {
+      s.showToast('账户最大回撤红线须在 0.5% ~ 60% 之间');
+      return;
+    }
+    if (sl == null || sl <= 0 || sl > 40) {
+      s.showToast('单笔止损红线须在 0.5% ~ 40% 之间');
+      return;
+    }
+    if (posCap == null || posCap < 5 || posCap > 100) {
+      s.showToast('单票仓位上限须在 5% ~ 100% 之间');
+      return;
+    }
+    if (maxH == null || maxH < 1 || maxH > 50) {
+      s.showToast('最大持仓只数须在 1 ~ 50 只之间');
+      return;
+    }
+    setState(() => _savingConstitution = true);
+    await s.saveConstitution({
+      'capital_yuan': cap,
+      'max_drawdown_limit_pct': dd,
+      'single_trade_stop_pct': sl,
+      'single_position_cap_pct': posCap,
+      'max_holdings': maxH,
+    });
+    if (mounted) setState(() => _savingConstitution = false);
+  }
+
+  Future<void> _openCompilePreviewDialog(BuildContext context, StudioStore s, StudioPalette p) async {
+    final compiled = await s.previewCompiledConstitutionPrompt();
+    if (!context.mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: p.surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(15),
+          side: BorderSide(color: p.brandAccentLine, width: 1.2),
+        ),
+        title: Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Expanded(
+              child: Text(
+                '👁 预览注入 AI 的完整宪法上下文（System Prompt）',
+                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: p.textPrimary),
+              ),
+            ),
+            IconButton(
+              onPressed: () => Navigator.pop(ctx),
+              icon: Icon(Icons.close_rounded, size: 18, color: p.textMuted),
+            ),
+          ],
+        ),
+        content: SizedBox(
+          width: 640,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                '以下为每次 AI 撰写策略、手搓转译、有界演化与个股深度投研时自动替换注入的真实宪法硬约束（零未替换占位符）：',
+                style: TextStyle(fontSize: 11.8, color: p.textSecondary, height: 1.45),
+              ),
+              const SizedBox(height: 10),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 320),
+                child: Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: p.codeBg,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: p.borderStrong),
+                  ),
+                  child: SingleChildScrollView(
+                    child: SelectableText(
+                      compiled,
+                      style: const TextStyle(
+                        fontFamily: 'Consolas',
+                        fontSize: 11.8,
+                        color: Color(0xFFE4E4E7),
+                        height: 1.55,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('关闭')),
+          FilledButton.icon(
+            onPressed: () {
+              Clipboard.setData(ClipboardData(text: compiled));
+              s.showToast('✓ 已复制完整宪法上下文预览文本');
+              Navigator.pop(ctx);
+            },
+            icon: const Icon(Icons.copy_rounded, size: 15),
+            label: const Text('复制上下文'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildConstitutionSection(BuildContext context, StudioPalette p, StudioStore s) {
+    final c = s.constitution;
+    final capNum = (c['capital_yuan'] as num?)?.toDouble() ?? 100000.0;
+    final maxDd = (c['max_drawdown_limit_pct'] as num?)?.toDouble() ?? 12.0;
+    final singleStop = (c['single_trade_stop_pct'] as num?)?.toDouble() ?? 8.0;
+    final posCap = (c['single_position_cap_pct'] as num?)?.toDouble() ?? 30.0;
+    final maxHold = (c['max_holdings'] as num?)?.toInt() ?? 5;
+    final rawHorizon = '${c['holding_horizon'] ?? _horizonOptions[1]}';
+    final horizon = _horizonOptions.contains(rawHorizon) ? rawHorizon : _horizonOptions[1];
+    final styleTags = (c['style_tags'] is List)
+        ? (c['style_tags'] as List).map((e) => '$e').toList()
+        : <String>['ETF 趋势轮动', '低波红利防守'];
+    final forbidSt = c['forbid_st'] != false;
+    final forbidBse = c['forbid_bse'] == true || c['forbid_beijing'] == true;
+    final forbidSubNew = c['forbid_sub_new_60d'] != false;
+    final blacklist = objects(c['blacklist']);
+    final rules = objects(c['rules']);
+    final activeRulesCnt = rules.where((r) => r['enabled'] != false).length;
+
+    return StudioPanel(
+      p: p,
+      borderColor: p.brandAccentLine,
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 15),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          // 标题栏 + 编译预览与保存按钮
+          Wrap(
+            spacing: 10,
+            runSpacing: 8,
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Wrap(
+                spacing: 8,
+                runSpacing: 5,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(
+                    '📜 我的个人交易宪法（强制注入 AI 与回测硬约束）',
+                    style: TextStyle(fontSize: 14.4, fontWeight: FontWeight.w800, color: p.textPrimary),
+                  ),
+                  MiniTag.tone(p, 'SQLite 单一事实源', 'cyan'),
+                  MiniTag.tone(p, '$activeRulesCnt 条铁律生效 · ${blacklist.length} 只禁买', 'green'),
+                ],
+              ),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  StudioBtn(
+                    p: p,
+                    label: '👁 预览注入 AI 的完整宪法上下文',
+                    onTap: () => _openCompilePreviewDialog(context, s, p),
+                  ),
+                  StudioBtn(
+                    p: p,
+                    label: _savingConstitution ? '保存中…' : '✓ 保存交易宪法参数',
+                    variant: 'cta',
+                    onTap: _savingConstitution ? null : () => _saveNumericConstitution(s),
+                  ),
+                ],
+              ),
+            ],
+          ),
+          const SizedBox(height: 11),
+
+          // 顶部 5 项当前生效宪法 KPI 速览（所有金额与百分比包裹 FittedBox + maxLines: 1 杜绝折行）
+          Row(
+            children: [
+              Expanded(child: _constKpiTile(p, '实盘参考本金', _fmtYuan(capNum), '回测整手购买力基准', p.brandAccent)),
+              const SizedBox(width: 8),
+              Expanded(child: _constKpiTile(p, '账户最大回撤红线', '≤ ${maxDd.toStringAsFixed(1)}%', '触线强制降仓/熔断', p.coral)),
+              const SizedBox(width: 8),
+              Expanded(child: _constKpiTile(p, '单笔止损红线', '≤ ${singleStop.toStringAsFixed(1)}%', '截断单笔失控亏损', p.amber)),
+              const SizedBox(width: 8),
+              Expanded(child: _constKpiTile(p, '单票仓位上限', '≤ ${posCap.toStringAsFixed(0)}%', '防止单吊重仓暴露', p.emerald)),
+              const SizedBox(width: 8),
+              Expanded(child: _constKpiTile(p, '最大同时持仓', '$maxHold 只', horizon, p.violet)),
+            ],
+          ),
+          const SizedBox(height: 12),
+
+          // 参数编辑行：5 个数值框 + 持仓周期下拉
+          LayoutBuilder(
+            builder: (ctx, box) {
+              final fieldItems = <Widget>[
+                _numField(p, _capCtrl, '参考本金 (¥)', '100000'),
+                _numField(p, _maxDdCtrl, '最大回撤红线 (%)', '12.0'),
+                _numField(p, _stopCtrl, '单笔止损红线 (%)', '8.0'),
+                _numField(p, _posCapCtrl, '单票仓位上限 (%)', '30.0'),
+                _numField(p, _maxHoldCtrl, '最大持仓只数', '5'),
+                DropdownButtonFormField<String>(
+                  initialValue: horizon,
+                  isExpanded: true,
+                  isDense: true,
+                  dropdownColor: p.surface,
+                  style: TextStyle(fontSize: 12, color: p.textPrimary, fontWeight: FontWeight.w600),
+                  decoration: InputDecoration(
+                    labelText: '持仓周期偏好',
+                    isDense: true,
+                    filled: true,
+                    fillColor: p.input,
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                  ),
+                  items: _horizonOptions
+                      .map((h) => DropdownMenuItem(value: h, child: Text(h, overflow: TextOverflow.ellipsis)))
+                      .toList(),
+                  onChanged: (v) {
+                    if (v != null) s.saveConstitution({'holding_horizon': v});
+                  },
+                ),
+              ];
+              if (box.maxWidth >= 1020) {
+                return Row(
+                  children: [
+                    for (var i = 0; i < fieldItems.length; i++) ...[
+                      if (i > 0) const SizedBox(width: 8),
+                      Expanded(flex: i == 5 ? 14 : 10, child: fieldItems[i]),
+                    ],
+                  ],
+                );
+              }
+              return Column(
+                children: [
+                  Row(
+                    children: [
+                      Expanded(child: fieldItems[0]),
+                      const SizedBox(width: 8),
+                      Expanded(child: fieldItems[1]),
+                      const SizedBox(width: 8),
+                      Expanded(child: fieldItems[2]),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(child: fieldItems[3]),
+                      const SizedBox(width: 8),
+                      Expanded(child: fieldItems[4]),
+                      const SizedBox(width: 8),
+                      Expanded(flex: 2, child: fieldItems[5]),
+                    ],
+                  ),
+                ],
+              );
+            },
+          ),
+          const SizedBox(height: 11),
+
+          // 能力圈硬开关 + 主场风格标签
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+            decoration: BoxDecoration(
+              color: p.elevated,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: p.borderSubtle),
+            ),
+            child: Wrap(
+              spacing: 14,
+              runSpacing: 8,
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text('能力圈硬开关：', style: TextStyle(fontSize: 11.6, fontWeight: FontWeight.w700, color: p.textSecondary)),
+                    _hardToggleChip(
+                      p,
+                      label: '禁买 ST/*ST',
+                      value: forbidSt,
+                      onTap: () => s.saveConstitution({'forbid_st': !forbidSt}),
+                    ),
+                    _hardToggleChip(
+                      p,
+                      label: '禁买北交所',
+                      value: forbidBse,
+                      onTap: () => s.saveConstitution({'forbid_bse': !forbidBse}),
+                    ),
+                    _hardToggleChip(
+                      p,
+                      label: '禁买上市不满 60 日次新',
+                      value: forbidSubNew,
+                      onTap: () => s.saveConstitution({'forbid_sub_new_60d': !forbidSubNew}),
+                    ),
+                  ],
+                ),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text('主场风格：', style: TextStyle(fontSize: 11.4, fontWeight: FontWeight.w700, color: p.textMuted)),
+                    ..._stylePresets.map((tag) {
+                      final on = styleTags.contains(tag);
+                      return InkWell(
+                        onTap: () {
+                          final next = List<String>.from(styleTags);
+                          if (on) {
+                            if (next.length > 1) next.remove(tag);
+                          } else {
+                            next.add(tag);
+                          }
+                          s.saveConstitution({'style_tags': next});
+                        },
+                        borderRadius: BorderRadius.circular(99),
+                        child: MiniTag.tone(p, on ? '✓ $tag' : '＋ $tag', on ? 'violet' : 'muted'),
+                      );
+                    }),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+
+          // 双列：左「禁买标的黑名单管理」 ｜ 右「个人实战踩坑铁律库」
+          LayoutBuilder(
+            builder: (ctx, box) {
+              final blPane = _buildBlacklistPane(p, s, blacklist);
+              final rulesPane = _buildRulesLibraryPane(p, s, rules);
+              if (box.maxWidth >= 900) {
+                return Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(flex: 46, child: blPane),
+                    const SizedBox(width: 12),
+                    Expanded(flex: 54, child: rulesPane),
+                  ],
+                );
+              }
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  blPane,
+                  const SizedBox(height: 10),
+                  rulesPane,
+                ],
+              );
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _constKpiTile(StudioPalette p, String label, String val, String sub, Color accent) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8.5),
+      decoration: BoxDecoration(
+        color: p.elevated,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: p.borderSubtle),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 10.6, color: p.textMuted)),
+          const SizedBox(height: 3),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text(
+              val,
+              maxLines: 1,
+              style: TextStyle(
+                fontSize: 16.5,
+                fontWeight: FontWeight.w800,
+                color: accent,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(sub, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 10.2, color: p.textSecondary)),
+        ],
+      ),
+    );
+  }
+
+  Widget _numField(StudioPalette p, TextEditingController ctrl, String label, String hint) {
+    return TextField(
+      controller: ctrl,
+      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+      style: TextStyle(fontSize: 12.2, fontWeight: FontWeight.w700, color: p.textPrimary),
+      decoration: InputDecoration(
+        labelText: label,
+        hintText: hint,
+        isDense: true,
+        filled: true,
+        fillColor: p.input,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+        border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+      ),
+    );
+  }
+
+  Widget _hardToggleChip(
+    StudioPalette p, {
+    required String label,
+    required bool value,
+    required VoidCallback onTap,
+  }) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(8),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+        decoration: BoxDecoration(
+          color: value ? p.coralSoft.withValues(alpha: p.isDark ? 0.45 : 0.72) : p.input,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: value ? p.coralLine : p.borderStrong),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              value ? Icons.block_rounded : Icons.circle_outlined,
+              size: 13.5,
+              color: value ? p.coral : p.textMuted,
+            ),
+            const SizedBox(width: 5),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 11.4,
+                fontWeight: FontWeight.w700,
+                color: value ? (p.isDark ? const Color(0xFFFECDD3) : p.coral) : p.textSecondary,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildBlacklistPane(StudioPalette p, StudioStore s, List<JsonMap> blacklist) {
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: p.elevated,
+        borderRadius: BorderRadius.circular(11),
+        border: Border.all(color: p.borderSubtle),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text('🚫 禁买标的黑名单管理', style: TextStyle(fontSize: 12.6, fontWeight: FontWeight.w800, color: p.textPrimary)),
+              MiniTag.tone(p, '${blacklist.length} 只封禁', blacklist.isNotEmpty ? 'red' : 'muted'),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Text(
+            '命中黑名单的标的将在 AI 写策略、单标/轮动回测与影子盘调仓中自动前置拦截。',
+            style: TextStyle(fontSize: 10.6, color: p.textMuted),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                flex: 4,
+                child: TextField(
+                  controller: _blSymCtrl,
+                  style: TextStyle(fontSize: 11.6, color: p.textPrimary),
+                  onChanged: (q) async {
+                    final clean = q.trim();
+                    if (clean.length < 2) {
+                      if (_blSearchHits.isNotEmpty) setState(() => _blSearchHits = []);
+                      return;
+                    }
+                    final hits = await s.searchSymbols(clean);
+                    if (mounted) setState(() => _blSearchHits = hits.take(3).toList());
+                  },
+                  decoration: InputDecoration(
+                    hintText: '代码/搜股 (如 600000)',
+                    isDense: true,
+                    filled: true,
+                    fillColor: p.input,
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 9, vertical: 7.5),
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                flex: 3,
+                child: TextField(
+                  controller: _blNameCtrl,
+                  style: TextStyle(fontSize: 11.6, color: p.textPrimary),
+                  decoration: InputDecoration(
+                    hintText: '名称 (可选)',
+                    isDense: true,
+                    filled: true,
+                    fillColor: p.input,
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 9, vertical: 7.5),
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                flex: 4,
+                child: TextField(
+                  controller: _blReasonCtrl,
+                  style: TextStyle(fontSize: 11.6, color: p.textPrimary),
+                  decoration: InputDecoration(
+                    hintText: '禁买原因 (如 财务存疑)',
+                    isDense: true,
+                    filled: true,
+                    fillColor: p.input,
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 9, vertical: 7.5),
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              StudioBtn(
+                p: p,
+                label: '＋ 禁买',
+                variant: 'coral',
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                onTap: () async {
+                  final ok = await s.addConstitutionBlacklist(
+                    symbol: _blSymCtrl.text,
+                    name: _blNameCtrl.text,
+                    reason: _blReasonCtrl.text,
+                  );
+                  if (ok && mounted) {
+                    setState(() {
+                      _blSymCtrl.clear();
+                      _blNameCtrl.clear();
+                      _blReasonCtrl.clear();
+                      _blSearchHits = [];
+                    });
+                  }
+                },
+              ),
+            ],
+          ),
+          if (_blSearchHits.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 6,
+              runSpacing: 5,
+              children: _blSearchHits.map((hit) {
+                final hSym = '${hit['symbol'] ?? ''}';
+                final hName = '${hit['name'] ?? hSym}';
+                return InkWell(
+                  onTap: () {
+                    setState(() {
+                      _blSymCtrl.text = hSym;
+                      _blNameCtrl.text = hName;
+                      _blSearchHits = [];
+                    });
+                  },
+                  borderRadius: BorderRadius.circular(99),
+                  child: MiniTag.tone(p, '填入 $hName ($hSym)', 'cyan'),
+                );
+              }).toList(),
+            ),
+          ],
+          const SizedBox(height: 8),
+          if (blacklist.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Text('当前暂无自定义禁买黑名单标的。', style: TextStyle(fontSize: 11.2, color: p.textMuted)),
+            )
+          else
+            Wrap(
+              spacing: 7,
+              runSpacing: 6,
+              children: blacklist.map((b) {
+                final sym = '${b['symbol'] ?? ''}';
+                final nm = '${b['name'] ?? sym}';
+                final rsn = '${b['reason'] ?? ''}'.trim();
+                return Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4.5),
+                  decoration: BoxDecoration(
+                    color: p.coralSoft.withValues(alpha: p.isDark ? 0.35 : 0.65),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: p.coralLine),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Flexible(
+                        child: Text(
+                          '$nm ($sym)${rsn.isNotEmpty ? ' · $rsn' : ''}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: p.textPrimary),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      InkWell(
+                        onTap: () => s.removeConstitutionBlacklist(sym),
+                        child: Icon(Icons.close_rounded, size: 14, color: p.coral),
+                      ),
+                    ],
+                  ),
+                );
+              }).toList(),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildRulesLibraryPane(StudioPalette p, StudioStore s, List<JsonMap> rules) {
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: p.elevated,
+        borderRadius: BorderRadius.circular(11),
+        border: Border.all(color: p.borderSubtle),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text('⚖ 个人实战踩坑铁律库', style: TextStyle(fontSize: 12.6, fontWeight: FontWeight.w800, color: p.textPrimary)),
+              MiniTag.tone(p, '支持手动立规 & 交割单反哺', 'violet'),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Text(
+            '立下的每条启用铁律都会自动注入 AI 策略 System Prompt 并在收盘复盘中持续对照。',
+            style: TextStyle(fontSize: 10.6, color: p.textMuted),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _ruleCtrl,
+                  style: TextStyle(fontSize: 11.6, color: p.textPrimary),
+                  onSubmitted: (_) async {
+                    final ok = await s.addConstitutionRule(_ruleCtrl.text, source: '手动立规');
+                    if (ok && mounted) _ruleCtrl.clear();
+                  },
+                  decoration: InputDecoration(
+                    hintText: '输入一条你的个人交易铁律（如：单周连亏 2 笔后次周仓位上限强制减半）…',
+                    isDense: true,
+                    filled: true,
+                    fillColor: p.input,
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7.5),
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 7),
+              StudioBtn(
+                p: p,
+                label: '＋ 新增铁律',
+                variant: 'violet',
+                padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+                onTap: () async {
+                  final ok = await s.addConstitutionRule(_ruleCtrl.text, source: '手动立规');
+                  if (ok && mounted) _ruleCtrl.clear();
+                },
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          if (rules.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Text('尚未添加实战铁律；也可在「影子账本与复盘 → 交割单复盘」一键采纳偏差修订建议。', style: TextStyle(fontSize: 11.2, color: p.textMuted)),
+            )
+          else
+            ...rules.take(6).map((r) {
+              final rid = '${r['id'] ?? ''}';
+              final txt = '${r['text'] ?? r['rule_text'] ?? r['content'] ?? ''}';
+              final src = '${r['source'] ?? '手动立规'}';
+              final enabled = r['enabled'] != false;
+              final isFromLedger = src.contains('交割单');
+              return Container(
+                margin: const EdgeInsets.only(bottom: 6),
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6.5),
+                decoration: BoxDecoration(
+                  color: p.surface,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: enabled ? (isFromLedger ? p.amberLine : p.violetLine) : p.borderSubtle),
+                ),
+                child: Row(
+                  children: [
+                    MiniTag.tone(
+                      p,
+                      isFromLedger ? '交割单复盘沉淀' : src,
+                      isFromLedger ? 'amber' : 'violet',
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        txt,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11.4,
+                          color: enabled ? p.textPrimary : p.textMuted,
+                          decoration: enabled ? null : TextDecoration.lineThrough,
+                        ),
+                      ),
+                    ),
+                    Transform.scale(
+                      scale: 0.72,
+                      child: Switch(
+                        value: enabled,
+                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        onChanged: (v) => s.toggleConstitutionRule(rid, v),
+                      ),
+                    ),
+                    InkWell(
+                      onTap: () => s.deleteConstitutionRule(rid),
+                      child: Icon(Icons.delete_outline_rounded, size: 15.5, color: p.coral),
+                    ),
+                  ],
+                ),
+              );
+            }),
+        ],
+      ),
+    );
   }
 
   @override
@@ -81,6 +875,10 @@ class _RiskCenterPageState extends State<RiskCenterPage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              // ==================== 第 0 段：支柱 ① 我的个人交易宪法（强制注入 AI 与回测硬约束） ====================
+              _buildConstitutionSection(context, p, s),
+              const SizedBox(height: 12),
+
               // ==================== 第 1 段：多策略冲突仲裁链路 (58%) + 双表盘熔断水位 (42%) ====================
               IntrinsicHeight(
                 child: Row(
@@ -286,7 +1084,7 @@ class _RiskCenterPageState extends State<RiskCenterPage> {
                                       const SizedBox(height: 6),
                                       InkWell(
                                         onTap: () => s.selectNav(5),
-                                        child: Text('→ 送入交易执行与账本', style: TextStyle(fontSize: 10.8, fontWeight: FontWeight.w700, color: p.emerald)),
+                                        child: Text('→ 送入影子账本与复盘', style: TextStyle(fontSize: 10.8, fontWeight: FontWeight.w700, color: p.emerald)),
                                       ),
                                     ],
                                   ),

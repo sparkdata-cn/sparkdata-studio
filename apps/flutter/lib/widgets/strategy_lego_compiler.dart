@@ -186,6 +186,97 @@ const builtInArchetypes = <StrategyArchetypeSpec>[
 LegoSlotOption _findOpt(List<LegoSlotOption> list, String id) =>
     list.firstWhere((e) => e.id == id, orElse: () => list.first);
 
+String _fmtNum(dynamic v, {num fallback = 0, int fractionDigits = 0}) {
+  final n = v is num ? v : num.tryParse('$v');
+  final val = n ?? fallback;
+  if (fractionDigits <= 0 || val == val.roundToDouble()) {
+    return val.round().toString();
+  }
+  return val.toStringAsFixed(fractionDigits);
+}
+
+/// 将包含 `{{交易宪法}}`、`{{风控红线}}`、`{{市场规则}}` 及 `{{SparkData:...}}` 的 Prompt DNA 模板
+/// 动态编译替换为当前用户真实个人交易宪法与生效市场规则数值（零残留未替换花括号占位符）。
+String compilePromptWithConstitution(
+  String rawTemplate, {
+  Map<String, dynamic>? constitution,
+  Map<String, dynamic>? marketProfile,
+}) {
+  final c = constitution ?? const <String, dynamic>{};
+  final mp = marketProfile ?? const <String, dynamic>{};
+
+  final mpName = '${mp['name'] ?? '中国 A 股标准规则'}'.trim();
+  final tPlusOne = mp['t_plus_one'] != false;
+  final lotSize = (mp['lot_size'] as num?)?.toInt() ?? 100;
+  final limitPct = _fmtNum(mp['main_limit_pct'], fallback: 10, fractionDigits: 1);
+  final marketRulesText =
+      '$mpName（${tPlusOne ? 'T+1 交割' : 'T+0 交割'} · $lotSize股整手 · 主板±$limitPct%/双创±20%/北交所±30%/ST±5%涨跌停 · 场内ETF免印花税）';
+
+  final capStr = _fmtNum(c['capital_yuan'], fallback: 100000);
+  final maxDdStr = _fmtNum(c['max_drawdown_limit_pct'], fallback: 12, fractionDigits: 1);
+  final singleStopStr = _fmtNum(c['single_trade_stop_pct'], fallback: 8, fractionDigits: 1);
+  final singleCapStr = _fmtNum(c['single_position_cap_pct'], fallback: 30, fractionDigits: 1);
+  final maxHoldings = (c['max_holdings'] as num?)?.toInt() ?? 5;
+
+  final riskRedlineText =
+      '参考本金 ¥$capStr · 账户最大回撤 ≤ $maxDdStr% · 单笔止损 ≤ $singleStopStr% · 单票仓位 ≤ $singleCapStr% · 最多持仓 $maxHoldings 只';
+
+  final forbids = <String>[];
+  if (c['forbid_st'] != false) forbids.add('禁买ST/*ST');
+  if (c['forbid_bse'] == true || c['forbid_beijing'] == true) forbids.add('禁买北交所');
+  if (c['forbid_sub_new_60d'] != false) forbids.add('禁买上市不满60日次新');
+
+  final rawBlacklist = c['blacklist'];
+  if (rawBlacklist is List && rawBlacklist.isNotEmpty) {
+    final blSyms = rawBlacklist
+        .whereType<Map>()
+        .map((e) => '${e['symbol'] ?? ''}'.trim())
+        .where((s) => s.isNotEmpty)
+        .take(6)
+        .toList();
+    if (blSyms.isNotEmpty) {
+      forbids.add('禁买黑名单[${blSyms.join(',')}]');
+    }
+  }
+
+  final rawRules = c['rules'] ?? c['constitution_rules'];
+  final activeRules = <String>[];
+  if (rawRules is List) {
+    for (final item in rawRules) {
+      if (item is Map && item['enabled'] != false) {
+        final txt = '${item['text'] ?? item['rule_text'] ?? item['content'] ?? ''}'.trim();
+        if (txt.isNotEmpty) activeRules.add(txt);
+      }
+    }
+  }
+
+  final horizon = '${c['holding_horizon'] ?? c['horizon'] ?? ''}'.trim();
+  final rawStyles = c['style_tags'];
+  final styles = rawStyles is List
+      ? rawStyles.map((e) => '$e'.trim()).where((s) => s.isNotEmpty).toList()
+      : const <String>[];
+
+  final parts = <String>[riskRedlineText];
+  if (horizon.isNotEmpty) parts.add('周期:$horizon');
+  if (styles.isNotEmpty) parts.add('主场:${styles.join('/')}');
+  if (forbids.isNotEmpty) parts.add('能力圈:${forbids.join('、')}');
+  if (activeRules.isNotEmpty) {
+    parts.add('实战铁律:${activeRules.take(3).join('；')}');
+  }
+  final constitutionText = parts.join(' ｜ ');
+
+  var out = rawTemplate
+      .replaceAll('{{市场规则}}', marketRulesText)
+      .replaceAll('{{风控红线}}', riskRedlineText)
+      .replaceAll('{{交易宪法}}', constitutionText);
+
+  out = out.replaceAllMapped(
+    RegExp(r'\{\{SparkData:([^}]+)\}\}'),
+    (m) => 'SparkData(${m.group(1)?.trim() ?? '基础行情'})',
+  );
+  return out;
+}
+
 /// 将 4 槽乐高积木实时编译为结构化 Prompt DNA 与 100% 通过 AST/无未来函数检测的可运行 Python 源码。
 CompiledLegoResult compileLegoStrategy({
   required String archetypeName,
@@ -195,6 +286,9 @@ CompiledLegoResult compileLegoStrategy({
   required String exitRule,
   required List<String> enabledModuleNames,
   required Set<String> enabledModuleCodes,
+  Map<String, dynamic>? constitution,
+  Map<String, dynamic>? marketProfile,
+  bool resolveVariables = false,
 }) {
   final rOpt = _findOpt(legoRegimeOptions, regimeFilter);
   final rawEntry = _findOpt(legoEntryOptions, entrySignal);
@@ -209,11 +303,18 @@ CompiledLegoResult compileLegoStrategy({
   final modsText = enabledModuleNames.isEmpty ? '基础行情' : enabledModuleNames.join(', ');
   final fallbackNote = entryUnlocked ? '' : '（未开通付费模块时已自动回退免费基础行情骨架）';
 
-  final promptDna =
+  final rawPromptDna =
       '角色：遵循{{市场规则}}的确定性量化策略工程师（流派：$archetypeName）。'
       '目标：基于数据枢纽已启用模块 {{SparkData:$modsText}}，组合四段式策略积木：'
       '【天气滤网】${rOpt.label} ＋ 【入场信号】${eOpt.label}$fallbackNote ＋ 【仓位定权】${sOpt.label} ＋ 【退出铁律】${xOpt.label}；'
-      '严格保证因果无未来函数、自由参数 ≤ 3，并服从 {{风控红线}}。';
+      '严格保证因果无未来函数、自由参数 ≤ 3，并服从 {{交易宪法}} 与 {{风控红线}}。';
+  final promptDna = (resolveVariables || constitution != null || marketProfile != null)
+      ? compilePromptWithConstitution(
+          rawPromptDna,
+          constitution: constitution,
+          marketProfile: marketProfile,
+        )
+      : rawPromptDna;
 
   final strategyKind = switch (eOpt.id) {
     'oversold_dip' || 'val_pe_quantile' => 'mean_reversion',

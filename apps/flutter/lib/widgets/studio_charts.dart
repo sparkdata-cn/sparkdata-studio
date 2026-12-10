@@ -31,7 +31,24 @@ class _LineCurveChartState extends State<LineCurveChart> {
   @override
   Widget build(BuildContext context) {
     final p = widget.p;
-    final vals = widget.values.isEmpty ? [1.0, 1.04, 1.09, 1.15] : widget.values;
+    final vals = widget.values;
+    if (vals.length < 2) {
+      return Container(
+        height: widget.height,
+        alignment: Alignment.center,
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        decoration: BoxDecoration(
+          color: p.isDark ? const Color(0xA8070D19) : p.elevated,
+          borderRadius: BorderRadius.circular(11),
+          border: Border.all(color: p.borderSubtle),
+        ),
+        child: Text(
+          '— · 暂无真实历史回测净值曲线（运行回测后自动呈现）',
+          textAlign: TextAlign.center,
+          style: TextStyle(fontSize: 11.8, color: p.textMuted),
+        ),
+      );
+    }
     return Container(
       height: widget.height,
       decoration: BoxDecoration(
@@ -720,9 +737,34 @@ class ResearchZoneChart extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final vals = prices.isEmpty
-        ? const [1480.0, 1502.0, 1490.0, 1518.0, 1524.0, 1510.0, 1536.0, 1548.0, 1542.0]
-        : prices;
+    if (prices.length < 2) {
+      return Container(
+        height: height,
+        alignment: Alignment.center,
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        decoration: BoxDecoration(
+          color: p.isDark ? const Color(0x99070D19) : p.surface,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: p.borderSubtle),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              '—',
+              style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800, color: p.textMuted),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              '待采数 · 点击上方「采数并运行 AI 投研」拉取真实历史日线与支撑压力区间',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 11.4, color: p.textMuted),
+            ),
+          ],
+        ),
+      );
+    }
+    final vals = prices;
     return Container(
       height: height,
       decoration: BoxDecoration(
@@ -844,7 +886,9 @@ class ValuationThermometer extends StatelessWidget {
   final StudioPalette p;
   final String title;
   final String valueText;
-  final double percentile; // 0..100
+  final double? percentile; // 0..100, null 表示暂无真实分位数据
+  final bool hasData;
+  final String emptyReason;
 
   const ValuationThermometer({
     super.key,
@@ -852,11 +896,20 @@ class ValuationThermometer extends StatelessWidget {
     required this.title,
     required this.valueText,
     required this.percentile,
+    this.hasData = true,
+    this.emptyReason = '待采数 · 需解锁估值与因子模块',
   });
 
   @override
   Widget build(BuildContext context) {
-    final pct = percentile.clamp(0.0, 100.0);
+    final cleanVal = valueText.trim();
+    final valid = hasData &&
+        percentile != null &&
+        cleanVal.isNotEmpty &&
+        cleanVal != '—' &&
+        !cleanVal.contains('待') &&
+        !cleanVal.contains('需');
+    final pct = (percentile ?? 0.0).clamp(0.0, 100.0);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -865,11 +918,11 @@ class ValuationThermometer extends StatelessWidget {
           children: [
             Text(title, style: TextStyle(fontSize: 12.2, fontWeight: FontWeight.w600, color: p.textSecondary)),
             Text(
-              valueText,
+              valid ? cleanVal : '—',
               style: TextStyle(
                 fontSize: 13.5,
                 fontWeight: FontWeight.w800,
-                color: p.textPrimary,
+                color: valid ? p.textPrimary : p.textMuted,
                 fontFeatures: const [FontFeature.tabularFigures()],
               ),
             ),
@@ -888,33 +941,37 @@ class ValuationThermometer extends StatelessWidget {
                     height: 8,
                     decoration: BoxDecoration(
                       borderRadius: BorderRadius.circular(99),
-                      gradient: const LinearGradient(
-                        colors: [Color(0xFF10B981), Color(0xFFF59E0B), Color(0xFFF43F5E)],
-                        stops: [0.0, 0.52, 1.0],
-                      ),
+                      color: valid ? null : p.borderSubtle,
+                      gradient: valid
+                          ? const LinearGradient(
+                              colors: [Color(0xFF10B981), Color(0xFFF59E0B), Color(0xFFF43F5E)],
+                              stops: [0.0, 0.52, 1.0],
+                            )
+                          : null,
                     ),
                   ),
-                  Positioned(
-                    left: pinX - 8,
-                    child: Container(
-                      width: 16,
-                      height: 16,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: p.isDark ? const Color(0xFFFAFAFA) : const Color(0xFF16181D),
-                        border: Border.all(
-                          color: p.isDark ? const Color(0xFF09090B) : Colors.white,
-                          width: 3,
-                        ),
-                        boxShadow: [
-                          BoxShadow(
-                            color: p.isDark ? const Color(0x99FFFFFF) : const Color(0x4416181D),
-                            blurRadius: 8,
+                  if (valid)
+                    Positioned(
+                      left: pinX - 8,
+                      child: Container(
+                        width: 16,
+                        height: 16,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: p.isDark ? const Color(0xFFFAFAFA) : const Color(0xFF16181D),
+                          border: Border.all(
+                            color: p.isDark ? const Color(0xFF09090B) : Colors.white,
+                            width: 3,
                           ),
-                        ],
+                          boxShadow: [
+                            BoxShadow(
+                              color: p.isDark ? const Color(0x99FFFFFF) : const Color(0x4416181D),
+                              blurRadius: 8,
+                            ),
+                          ],
+                        ),
                       ),
                     ),
-                  ),
                 ],
               ),
             );
@@ -924,9 +981,16 @@ class ValuationThermometer extends StatelessWidget {
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            Text('低估区 0%', style: TextStyle(fontSize: 10.2, color: p.emerald)),
-            Text('近 5 年 ${pct.toStringAsFixed(0)}% 分位', style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, color: p.textSecondary)),
-            Text('高估区 100%', style: TextStyle(fontSize: 10.2, color: p.coral)),
+            Text('低估区 0%', style: TextStyle(fontSize: 10.2, color: valid ? p.emerald : p.textMuted)),
+            Flexible(
+              child: Text(
+                valid ? '近 5 年 ${pct.toStringAsFixed(0)}% 分位' : emptyReason,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, color: valid ? p.textSecondary : p.amber),
+              ),
+            ),
+            Text('高估区 100%', style: TextStyle(fontSize: 10.2, color: valid ? p.coral : p.textMuted)),
           ],
         ),
       ],
@@ -981,7 +1045,7 @@ class MiniSparkline extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return CustomPaint(
-      painter: _SparkPainter(points: points.isEmpty ? [1.0, 1.05, 1.1] : points, color: color),
+      painter: _SparkPainter(points: points, color: color),
     );
   }
 }
@@ -993,7 +1057,16 @@ class _SparkPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    if (points.length < 2) return;
+    if (points.length < 2) {
+      _drawDashedLine(
+        canvas,
+        Offset(0, size.height * 0.5),
+        Offset(size.width, size.height * 0.5),
+        color.withValues(alpha: 0.35),
+        1.3,
+      );
+      return;
+    }
     double minV = points.reduce(math.min);
     double maxV = points.reduce(math.max);
     if ((maxV - minV).abs() < 1e-6) {
@@ -1087,13 +1160,20 @@ class SemiGauge extends StatelessWidget {
                 ),
                 Padding(
                   padding: const EdgeInsets.only(bottom: 8),
-                  child: Text(
-                    valueText,
-                    style: TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.w800,
-                      color: valueColor ?? p.textPrimary,
-                      fontFeatures: const [FontFeature.tabularFigures()],
+                  child: SizedBox(
+                    width: 112,
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        valueText,
+                        maxLines: 1,
+                        style: TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w800,
+                          color: valueColor ?? p.textPrimary,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
                     ),
                   ),
                 ),
@@ -1189,11 +1269,19 @@ class DataHubTurbineCanvas extends StatefulWidget {
 
 class _DataHubTurbineCanvasState extends State<DataHubTurbineCanvas> with SingleTickerProviderStateMixin {
   late final AnimationController _ctrl;
+  bool _reduceMotion = false;
 
   @override
   void initState() {
     super.initState();
     _ctrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 2800));
+    _syncController();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _reduceMotion = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
     _syncController();
   }
 
@@ -1206,6 +1294,10 @@ class _DataHubTurbineCanvasState extends State<DataHubTurbineCanvas> with Single
   }
 
   void _syncController() {
+    if (_reduceMotion) {
+      if (_ctrl.isAnimating) _ctrl.stop();
+      return;
+    }
     if (widget.hubState == 'running') {
       _ctrl.duration = const Duration(milliseconds: 2400);
       _ctrl.repeat();

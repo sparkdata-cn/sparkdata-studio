@@ -7,7 +7,7 @@ import '../widgets/share_card_exporter.dart';
 import '../widgets/studio_charts.dart';
 import '../widgets/studio_fx.dart';
 
-/// 独立侧栏「🌐 社区卡牌库」（开源免费研究配方共享 · 零金钱交易 · 零收益排行 · 与私藏策略资产库/数据枢纽双向联动）。
+/// 独立侧栏「🌐 社区配方库」（开源免费研究配方共享 · 零金钱交易 · 零收益排行 · 与私藏策略资产库/数据枢纽双向联动）。
 class CommunityCardsPage extends StatefulWidget {
   final StudioStore store;
   final StudioPalette p;
@@ -61,7 +61,9 @@ class _CommunityCardsPageState extends State<CommunityCardsPage> {
     final p = widget.p;
     final all = s.communityCards;
     final importedCnt = all.where((c) => c['already_imported'] == true).length;
-    final sourceLabel = s.communityMeta['source'] == 'github_synced' ? 'GitHub 开源索引同步' : '内置 10 张官方精选开源卡';
+    final sourceLabel = s.communityMeta['source'] == 'github_synced'
+        ? 'GitHub 开源索引同步'
+        : (all.isEmpty ? '开源社区配方索引（0 张）' : '内置 ${all.length} 张官方精选开源配方');
 
     final filtered = all.where((item) {
       if (_category != '全部' && '${item['category']}' != _category) return false;
@@ -200,19 +202,23 @@ class _CommunityCardsPageState extends State<CommunityCardsPage> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          Wrap(
+                            spacing: 10,
+                            runSpacing: 8,
+                            alignment: WrapAlignment.spaceBetween,
+                            crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
                               Wrap(
                                 spacing: 7,
                                 crossAxisAlignment: WrapCrossAlignment.center,
                                 children: [
-                                  Text('开源策略卡牌图鉴', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: p.textPrimary)),
+                                  Text('开源策略配方图鉴', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: p.textPrimary)),
                                   MiniTag.tone(p, '${list.length} 张配方卡', 'cyan'),
                                 ],
                               ),
                               Wrap(
                                 spacing: 7,
+                                runSpacing: 6,
                                 children: [
                                   StudioBtn(
                                     p: p,
@@ -222,7 +228,7 @@ class _CommunityCardsPageState extends State<CommunityCardsPage> {
                                   ),
                                   StudioBtn(
                                     p: p,
-                                    label: '🚀 投稿我的卡',
+                                    label: '🚀 投稿我的配方',
                                     variant: 'cta',
                                     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                                     onTap: () => _openSubmitGuideDialog(context, p, s),
@@ -290,7 +296,7 @@ class _CommunityCardsPageState extends State<CommunityCardsPage> {
     final missing = objects(item['missing_modules']);
     final reqNames = (item['required_module_names'] as List?)?.map((e) => '$e').toList() ?? const ['基础行情'];
     final sparkRaw = (item['spark_points'] as List?)?.map((e) => (e as num).toDouble()).toList() ??
-        const [1.0, 1.03, 1.06, 1.10, 1.15];
+        const <double>[];
     final sparkCol = StrategyTierSpec.cardSparkColor(refTier);
 
     return HoloStrategyCardFrame(
@@ -758,13 +764,16 @@ class _CommunityCardsPageState extends State<CommunityCardsPage> {
           title: Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Wrap(
-                spacing: 8,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  Text('🚀 投稿我的策略卡到社区卡牌库', style: TextStyle(fontSize: 15.2, fontWeight: FontWeight.w800, color: p.textPrimary)),
-                  MiniTag.tone(p, '零密钥脱敏 · GitHub PR 审核制', 'green'),
-                ],
+              Expanded(
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text('🚀 投稿我的配方到社区配方库', style: TextStyle(fontSize: 15.2, fontWeight: FontWeight.w800, color: p.textPrimary)),
+                    MiniTag.tone(p, '零密钥脱敏 · GitHub PR 审核制', 'green'),
+                  ],
+                ),
               ),
               IconButton(onPressed: () => Navigator.pop(ctx), icon: Icon(Icons.close, size: 18, color: p.textMuted)),
             ],
@@ -844,7 +853,7 @@ class _CommunityCardsPageState extends State<CommunityCardsPage> {
                       const SizedBox(height: 5),
                       SelectableText(repoUrl, style: TextStyle(fontFamily: 'Consolas', fontSize: 11.4, color: p.brandAccent)),
                       const SizedBox(height: 8),
-                      Text('步骤 ③ CI 自动通过 AST 安全检查、因果无未来函数验真与开源中性合规审核后，即上线社区卡牌库供所有开源用户免费复验！', style: TextStyle(fontSize: 11.4, color: p.textSecondary, height: 1.45)),
+                      Text('步骤 ③ CI 自动通过 AST 安全检查、因果无未来函数验真与开源中性合规审核后，即上线社区配方库供所有开源用户免费复验！', style: TextStyle(fontSize: 11.4, color: p.textSecondary, height: 1.45)),
                     ],
                   ),
                 ),

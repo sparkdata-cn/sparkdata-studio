@@ -97,6 +97,8 @@ class _OverviewPageState extends State<OverviewPage> {
     final crownCnt = s.crownCount;
     final passedCnt = s.passedCount;
     final activeStrats = s.strategies.where((e) => e['status'] == 'ACTIVE').length;
+    final builtinExCnt = s.strategies.where((e) => e['status'] != 'ARCHIVED' && e['is_builtin_example'] == true).length;
+    final userCreatedCnt = s.strategies.where((e) => e['status'] != 'ARCHIVED' && e['is_builtin_example'] != true).length;
     final activeRiskCnt = (s.risk['modules'] as List?)?.where((e) => e is Map && e['enabled'] == true).length ?? 0;
     final netExpPct = (s.risk['net_exposure_pct'] as num? ?? ov['net_exposure_pct'] as num? ?? 0).toInt();
     final cashBufPct = (s.risk['cash_buffer_pct'] as num? ?? (100 - netExpPct)).toInt().clamp(0, 100);
@@ -155,6 +157,12 @@ class _OverviewPageState extends State<OverviewPage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              // ==================== 首启 3 步极简导览（可一键关闭并记住本机偏好） ====================
+              if (!s.onboardingDismissed) ...[
+                _buildOnboardingBanner(p, s),
+                const SizedBox(height: 12),
+              ],
+
               // ==================== 第 1 段：4 枚极简核心 KPI ====================
               Row(
                 children: [
@@ -179,27 +187,27 @@ class _OverviewPageState extends State<OverviewPage> {
                       badge: MiniTag.tone(p, hubBadgeText, hubTone),
                       mainText: '${s.symbolPool.length}',
                       mainSuffix: ' 只生效 · $litCount/$totalMod 亮',
-                      sub: '自动排雷 ST/次新 · 支持投研部送入',
+                      sub: '自动排雷 ST/次新 · 支持个股深度投研送入',
                     ),
                   ),
                   const SizedBox(width: 11),
                   Expanded(
                     child: _kpiCard(
                       p,
-                      title: '策略资产库 · 6 阶图鉴',
+                      title: '策略资产库 · 证据图鉴',
                       badge: MiniTag.tone(
                         p,
                         crownCnt > 0
                             ? '👑 $crownCnt 王冠'
-                            : (sssCnt > 0 ? '✦ $sssCnt SSS' : (ssCnt > 0 ? '◆ $ssCnt SS' : '6 阶图鉴')),
+                            : (sssCnt > 0 ? '✦ $sssCnt SSS' : (ssCnt > 0 ? '◆ $ssCnt SS' : '证据等级')),
                         sssCnt > 0 || crownCnt > 0 ? 'gold' : (ssCnt > 0 ? 'violet' : 'green'),
                       ),
                       mainText: '$passedCnt',
                       mainSuffix: ' 张过闸卡 (S+)',
                       mainColor: p.isDark ? const Color(0xFFFDE047) : p.gold,
-                      sub: sssCnt > 0
-                          ? '✦ $sssCnt SSS · ◆ $ssCnt SS · ◈ $sCnt S · 运行 $activeStrats 套'
-                          : '◆ $ssCnt SS · ◈ $sCnt S · 冲刺首张 SSS 传说卡',
+                      sub: builtinExCnt > 0
+                          ? '自研 $userCreatedCnt 张 · 官方示例配方 $builtinExCnt 张 · 启用 $activeStrats 套'
+                          : '自研 $userCreatedCnt 张 · 启用 $activeStrats 套 · 按证据强度晋升',
                       goldTint: true,
                     ),
                   ),
@@ -225,10 +233,24 @@ class _OverviewPageState extends State<OverviewPage> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    Wrap(
+                      spacing: 10,
+                      runSpacing: 6,
+                      alignment: WrapAlignment.spaceBetween,
+                      crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
-                        Text('全链路实时态势', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: p.textPrimary)),
+                        Wrap(
+                          spacing: 7,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            Text('全链路实时态势', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: p.textPrimary)),
+                            ConceptTooltip(p: p, term: '证据等级', tone: 'gold'),
+                            ConceptTooltip(p: p, term: 'PIT', tone: 'cyan'),
+                            ConceptTooltip(p: p, term: 'DSR', tone: 'violet'),
+                            ConceptTooltip(p: p, term: 'Holdout 盲测', tone: 'green'),
+                          ],
+                        ),
                         Text('多市场插件架构 · 交易标的池为全站统一白名单数据源', style: TextStyle(fontSize: 11.2, color: p.textMuted)),
                       ],
                     ),
@@ -267,9 +289,9 @@ class _OverviewPageState extends State<OverviewPage> {
                         Expanded(
                           child: _topoNode(
                             p,
-                            title: '3. AI 研究室',
-                            main: '有界研发闯关',
-                            meta: 'Prompt DNA 基因\n自创 ${s.customGates.isEmpty ? 5 : s.customGates.length} 重闸门',
+                            title: '3. AI 策略工坊',
+                            main: '证据强度闯关',
+                            meta: 'Prompt DNA 基因\n自创 ${s.customGates.isEmpty ? 6 : s.customGates.length} 重闸门',
                             dotColor: p.violet,
                             borderColor: p.violetLine,
                             onTap: () => s.selectNav(2),
@@ -282,9 +304,11 @@ class _OverviewPageState extends State<OverviewPage> {
                             title: '4. 策略资产库',
                             main: sssCnt > 0
                                 ? '✦ $sssCnt SSS · ◆ $ssCnt SS'
-                                : (ssCnt > 0 ? '◆ $ssCnt SS · ◈ $sCnt S' : '◈ $passedCnt 过闸 · 冲刺SSS'),
+                                : (ssCnt > 0 ? '◆ $ssCnt SS · ◈ $sCnt S' : '◈ $passedCnt 过闸 · 证据定级'),
                             mainColor: p.isDark ? const Color(0xFFFDE047) : p.gold,
-                            meta: '$activeStrats 套组合运行中\n累计馆藏 ${s.strategies.length} 张',
+                            meta: builtinExCnt > 0
+                                ? '自研 $userCreatedCnt · 示例 $builtinExCnt 张\n启用 $activeStrats 套'
+                                : '$activeStrats 套组合启用中\n累计馆藏 ${s.strategies.length} 张',
                             dotColor: p.gold,
                             borderColor: p.goldLine,
                             goldTint: true,
@@ -295,7 +319,7 @@ class _OverviewPageState extends State<OverviewPage> {
                         Expanded(
                           child: _topoNode(
                             p,
-                            title: '5. 风控中心',
+                            title: '5. 交易宪法与风控',
                             main: '$activeRiskCnt 道防线正常',
                             meta: '$gearName\n回撤清仓 -$gearL3%',
                             dotColor: p.emerald,
@@ -307,7 +331,7 @@ class _OverviewPageState extends State<OverviewPage> {
                         Expanded(
                           child: _topoNode(
                             p,
-                            title: '6. 执行与账本',
+                            title: '6. 影子账本与复盘',
                             main: '影子盘 ${dayPnlNum >= 0 ? '+' : ''}${dayPnlNum.toStringAsFixed(2)}%',
                             meta: '累计 $orderCount 笔 · 0 废单\n实盘通道物理锁死',
                             dotColor: p.emerald,
@@ -666,7 +690,7 @@ class _OverviewPageState extends State<OverviewPage> {
                                     final shortCode = sym.contains(':') ? sym.split(':').last : sym;
                                     final isRes = item['source'] == 'research';
                                     final isManual = item['source'] == 'manual';
-                                    final isWarn = sym.contains('600900');
+                                    final isWarn = item['silent_window'] == true || item['warn'] == true;
                                     final tier = _tierOf(item);
                                     final rawPx = '${item['price'] ?? ''}'.trim();
                                     final hasQuote = rawPx.isNotEmpty && rawPx != '—' && rawPx != '0' && rawPx != '0.00';
@@ -910,6 +934,153 @@ class _OverviewPageState extends State<OverviewPage> {
     );
   }
 
+  Widget _buildOnboardingBanner(StudioPalette p, StudioStore s) {
+    Widget stepCard({
+      required String stepNo,
+      required String title,
+      required String desc,
+      required String actionLabel,
+      required Color accent,
+      required VoidCallback onTap,
+    }) {
+      return InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(10),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          decoration: BoxDecoration(
+            color: p.surface,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: accent.withValues(alpha: 0.42)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  MiniTag(
+                    text: stepNo,
+                    bg: accent.withValues(alpha: 0.14),
+                    fg: accent,
+                  ),
+                  Text(
+                    actionLabel,
+                    style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: accent),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Text(
+                title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 12.4, fontWeight: FontWeight.w800, color: p.textPrimary),
+              ),
+              const SizedBox(height: 3),
+              Text(
+                desc,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 10.8, color: p.textSecondary, height: 1.4),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.fromLTRB(15, 11, 13, 12),
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          colors: [
+            p.cyanSoft.withValues(alpha: p.isDark ? 0.42 : 0.65),
+            p.elevated,
+          ],
+        ),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: p.brandAccentLine, width: 1.2),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Expanded(
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      '🚀 3 步开启个人量化闭环',
+                      style: TextStyle(fontSize: 13.4, fontWeight: FontWeight.w800, color: p.textPrimary),
+                    ),
+                    MiniTag.tone(p, '零账号立即可跑 · 本地优先', 'cyan'),
+                  ],
+                ),
+              ),
+              InkWell(
+                onTap: () => s.dismissOnboarding(),
+                borderRadius: BorderRadius.circular(6),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text('关闭引导', style: TextStyle(fontSize: 11.2, fontWeight: FontWeight.w600, color: p.textMuted)),
+                      const SizedBox(width: 4),
+                      Icon(Icons.close_rounded, size: 15, color: p.textMuted),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 9),
+          Row(
+            children: [
+              Expanded(
+                child: stepCard(
+                  stepNo: 'STEP 01',
+                  title: '① 免 Key 用白名单真实日线试跑首张体验卡',
+                  desc: '零配置直连公开预览白名单 A 股日线，在 Python 隔离沙箱跑通首张 B 级体验卡。',
+                  actionLabel: '前往 AI 策略工坊 →',
+                  accent: p.violet,
+                  onTap: () => s.selectNav(2),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: stepCard(
+                  stepNo: 'STEP 02',
+                  title: '② 在「交易宪法与风控」立下本金与禁买红线',
+                  desc: '设定参考本金、最大回撤、禁买黑名单与个人踩坑铁律，强制注入 AI 与回测约束。',
+                  actionLabel: '立下交易宪法 →',
+                  accent: p.emerald,
+                  onTap: () => s.selectNav(4),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: stepCard(
+                  stepNo: 'STEP 03',
+                  title: '③ 按需接入模型与数据源深研进化',
+                  desc: '接入自有 LLM Key、免费/订阅 SparkData Key 或挂载本地 BYOD CSV 解锁长周期盲测。',
+                  actionLabel: '配置模型与数据源 →',
+                  accent: p.brandAccent,
+                  onTap: () => s.selectNav(7),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _kpiCard(
     StudioPalette p, {
     required String title,
@@ -950,25 +1121,28 @@ class _OverviewPageState extends State<OverviewPage> {
             ],
           ),
           const SizedBox(height: 6),
-          RichText(
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            text: TextSpan(
-              style: TextStyle(
-                fontFamily: 'NotoSansSC',
-                fontSize: 20,
-                fontWeight: FontWeight.w800,
-                color: mainColor ?? p.textPrimary,
-                fontFeatures: const [FontFeature.tabularFigures()],
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: RichText(
+              maxLines: 1,
+              text: TextSpan(
+                style: TextStyle(
+                  fontFamily: 'NotoSansSC',
+                  fontSize: 20,
+                  fontWeight: FontWeight.w800,
+                  color: mainColor ?? p.textPrimary,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+                children: [
+                  TextSpan(text: mainText),
+                  if (mainSuffix != null)
+                    TextSpan(
+                      text: mainSuffix,
+                      style: TextStyle(fontSize: 12.6, fontWeight: FontWeight.w500, color: p.textMuted),
+                    ),
+                ],
               ),
-              children: [
-                TextSpan(text: mainText),
-                if (mainSuffix != null)
-                  TextSpan(
-                    text: mainSuffix,
-                    style: TextStyle(fontSize: 12.6, fontWeight: FontWeight.w500, color: p.textMuted),
-                  ),
-              ],
             ),
           ),
           const SizedBox(height: 4),

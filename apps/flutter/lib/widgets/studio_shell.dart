@@ -100,62 +100,93 @@ class StudioShell extends StatelessWidget {
                       ),
                     ),
 
-                    // 主交易闭环（1 ~ 6）
-                    _navItem(
-                      p,
-                      s,
-                      0,
-                      '◈',
-                      '总控台',
-                      trailing: PulsingBeacon(color: p.emerald, size: 7, active: s.activeNav == 0),
-                    ),
-                    _navItem(
-                      p,
-                      s,
-                      1,
-                      '⇶',
-                      '数据枢纽',
-                      badge: s.dataHubState == 'running'
-                          ? '运行'
-                          : (dsStatus == 'red'
-                              ? '故障'
-                              : (dsStatus == 'green' ? '$unlockedMod/$totalMod 全通' : '$unlockedMod/$totalMod 开通')),
-                      tone: s.dataHubState == 'running'
-                          ? 'green'
-                          : (dsStatus == 'red' ? 'red' : (dsStatus == 'green' ? 'green' : 'amber')),
-                    ),
-                    _navItem(p, s, 2, '◎', 'AI 策略研究室', badge: 'DIY', tone: 'violet'),
-                    _navItem(p, s, 3, '✦', '策略资产库', badge: stratSum.text, tone: stratSum.tone),
-                    _navItem(p, s, 4, '❖', '风控中心', badge: _circuitLevel(s), tone: _circuitLevel(s) == 'L0' ? 'green' : 'red'),
-                    _navItem(p, s, 5, '⚡', '交易执行与账本', badge: '影子盘', tone: s.activeNav == 5 ? 'cyan' : 'muted'),
+                    // 主导航区：四阶段工作流分组（支持窄高度平滑滚动，杜绝 800px 视口垂直溢出）
+                    Expanded(
+                      child: SingleChildScrollView(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            _navStageHeader(p, '① 投研与数据', first: true),
+                            _navItem(
+                              p,
+                              s,
+                              0,
+                              '◈',
+                              '总控台',
+                              trailing: PulsingBeacon(
+                                color: s.activeStrategiesCount > 0 ? p.emerald : p.textMuted,
+                                size: 7,
+                                active: s.activeNav == 0 && s.activeStrategiesCount > 0,
+                              ),
+                            ),
+                            _navItem(p, s, 6, '🔬', '个股深度投研', badge: '选标研判', tone: 'cyan'),
+                            _navItem(
+                              p,
+                              s,
+                              1,
+                              '⇶',
+                              '数据枢纽',
+                              badge: s.dataHubState == 'running'
+                                  ? '运行'
+                                  : (dsStatus == 'red'
+                                      ? '故障'
+                                      : (dsStatus == 'green' ? '$unlockedMod/$totalMod 全通' : '$unlockedMod/$totalMod 开通')),
+                              tone: s.dataHubState == 'running'
+                                  ? 'green'
+                                  : (dsStatus == 'red' ? 'red' : (dsStatus == 'green' ? 'green' : 'amber')),
+                            ),
 
-                    // 开源生态与研究区细分隔线
+                            _navStageHeader(p, '② 策略与验证'),
+                            _navItem(p, s, 2, '◎', 'AI 策略工坊', badge: '证据闯关', tone: 'violet'),
+                            _navItem(p, s, 3, '✦', '策略资产库', badge: stratSum.text, tone: stratSum.tone),
+                            _navItem(
+                              p,
+                              s,
+                              8,
+                              '🌐',
+                              '社区配方库',
+                              badge: s.communityCards.isEmpty ? '0卡' : '开源·${s.communityCards.length}卡',
+                              tone: 'cyan',
+                            ),
+
+                            _navStageHeader(p, '③ 宪法与复盘'),
+                            _navItem(
+                              p,
+                              s,
+                              4,
+                              '❖',
+                              '交易宪法与风控',
+                              badge: _circuitLevel(s),
+                              tone: _circuitLevel(s) == 'L0' ? 'green' : 'red',
+                            ),
+                            _navItem(
+                              p,
+                              s,
+                              5,
+                              '⚡',
+                              '影子账本与复盘',
+                              badge: '影子盘',
+                              tone: s.activeNav == 5 ? 'cyan' : 'muted',
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+
+                    // 底部固定「④ 系统配置」与单一电源图标「完全关闭系统」
                     Container(
-                      margin: const EdgeInsets.fromLTRB(6, 10, 6, 5),
                       padding: const EdgeInsets.only(top: 9),
-                      decoration: BoxDecoration(border: Border(top: BorderSide(color: p.borderSubtle))),
-                      child: Text('开源生态与研究', style: TextStyle(fontSize: 10.8, fontWeight: FontWeight.w500, color: p.textMuted)),
-                    ),
-                    _navItem(
-                      p,
-                      s,
-                      8,
-                      '🌐',
-                      '社区卡牌库',
-                      badge: '开源·${s.communityCards.isEmpty ? 10 : s.communityCards.length}卡',
-                      tone: 'cyan',
-                    ),
-                    _navItem(p, s, 6, '🔬', '投研部', badge: '选标研判', tone: 'cyan'),
-
-                    const Spacer(),
-
-                    // 底部「⚙ 模型与数据源设置」
-                    Container(
-                      padding: const EdgeInsets.only(top: 11),
                       decoration: BoxDecoration(border: Border(top: BorderSide(color: p.borderSubtle))),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(6, 0, 6, 5),
+                            child: Text(
+                              '④ 系统配置',
+                              style: TextStyle(fontSize: 10.6, fontWeight: FontWeight.w700, color: p.textMuted),
+                            ),
+                          ),
                           _settingsFootItem(p, s),
                           const SizedBox(height: 6),
                           Padding(
@@ -202,19 +233,22 @@ class StudioShell extends StatelessWidget {
                       child: Row(
                         children: [
                           Expanded(
+                            flex: 56,
                             child: SingleChildScrollView(
                               scrollDirection: Axis.horizontal,
                               child: Row(children: _buildTopbarLeft(p, s, litCount, totalMod, unlockedMod, dsStatus, dsHealth)),
                             ),
                           ),
-                          const SizedBox(width: 10),
+                          const SizedBox(width: 12),
                           Flexible(
-                            flex: 0,
-                            child: SingleChildScrollView(
-                              scrollDirection: Axis.horizontal,
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
+                            flex: 44,
+                            child: Align(
+                              alignment: Alignment.centerRight,
+                              child: SingleChildScrollView(
+                                scrollDirection: Axis.horizontal,
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
                                 // 全局深/浅主题切换胶囊
                                 _segContainer(
                                   p,
@@ -247,12 +281,13 @@ class StudioShell extends StatelessWidget {
                                 ],
                                 ..._buildTopbarRightActions(context, p, s),
                               ],
+                                ),
+                              ),
                             ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
-                  ),
 
                     // 当前功能区主内容
                     Expanded(
@@ -535,8 +570,16 @@ class StudioShell extends StatelessWidget {
     );
     switch (s.activeNav) {
       case 0:
+        final actCnt = s.activeStrategiesCount;
+        final shadowLabel = actCnt > 0 ? '影子盘就绪 · $actCnt 卡启用' : '影子盘待命 · 0 活跃卡';
         return [
-          _topPill(p, strong: '影子盘运行中', tone: 'live', dotColor: p.emerald, pulse: true),
+          _topPill(
+            p,
+            strong: shadowLabel,
+            tone: actCnt > 0 ? 'live' : 'default',
+            dotColor: actCnt > 0 ? p.emerald : p.textMuted,
+            pulse: actCnt > 0,
+          ),
           const SizedBox(width: 7),
           marketPill,
           const SizedBox(width: 7),
@@ -565,7 +608,7 @@ class StudioShell extends StatelessWidget {
         ];
       case 2:
         return [
-          _topPill(p, strong: 'AI 策略研究室', suffix: ' · 有界研发闯关', tone: 'violet', dotColor: p.violet, pulse: true),
+          _topPill(p, strong: 'AI 策略工坊', suffix: ' · 证据强度闯关', tone: 'violet', dotColor: p.violet, pulse: true),
           const SizedBox(width: 7),
           marketPill,
           const SizedBox(width: 7),
@@ -599,15 +642,30 @@ class StudioShell extends StatelessWidget {
         ];
       case 4:
         return [
-          _topPill(p, strong: cbLv == 'L0' ? '风控防线正常' : '风控熔断告警', suffix: ' · 熔断 $cbLv', tone: cbLv == 'L0' ? 'live' : 'coral', dotColor: cbLv == 'L0' ? p.emerald : p.coral, pulse: true),
+          _topPill(
+            p,
+            strong: cbLv == 'L0' ? '交易宪法与风控正常' : '风控熔断告警',
+            suffix: ' · 熔断 $cbLv',
+            tone: cbLv == 'L0' ? 'live' : 'coral',
+            dotColor: cbLv == 'L0' ? p.emerald : p.coral,
+            pulse: true,
+          ),
           const SizedBox(width: 7),
           marketPill,
           const SizedBox(width: 7),
           _topPill(p, prefix: '🔒 ', strong: '实盘物理锁死', suffix: ' · ${s.shadowAcceptanceDays}/30 日', tone: 'amber'),
         ];
       case 5:
+        final actCnt = s.activeStrategiesCount;
         return [
-          _topPill(p, strong: '影子盘仿真中', suffix: ' · ${s.shadowAcceptanceDays}/30 日', tone: 'cyan', dotColor: p.cyan, pulse: true),
+          _topPill(
+            p,
+            strong: actCnt > 0 ? '影子账本 · $actCnt 卡启用' : '影子账本待命',
+            suffix: ' · ${s.shadowAcceptanceDays}/30 日',
+            tone: actCnt > 0 ? 'cyan' : 'default',
+            dotColor: actCnt > 0 ? p.cyan : p.textMuted,
+            pulse: actCnt > 0,
+          ),
           const SizedBox(width: 7),
           marketPill,
           const SizedBox(width: 7),
@@ -617,7 +675,7 @@ class StudioShell extends StatelessWidget {
         final readyExp = s.readyLiveExpertsCount;
         final totalExp = s.researchExperts.length;
         return [
-          _topPill(p, strong: '投研部', suffix: ' · 多智能体深度研究', tone: 'cyan', dotColor: p.cyan, pulse: true),
+          _topPill(p, strong: '个股深度投研', suffix: ' · 多智能体深度研究', tone: 'cyan', dotColor: p.cyan, pulse: true),
           const SizedBox(width: 7),
           _topPill(
             p,
@@ -630,12 +688,17 @@ class StudioShell extends StatelessWidget {
           marketPill,
         ];
       case 8:
-        final commTotal = s.communityCards.isEmpty ? 10 : s.communityCards.length;
+        final hasComm = s.communityCards.isNotEmpty;
         final commImported = s.communityCards.where((c) => c['already_imported'] == true).length;
         return [
-          _topPill(p, strong: '社区卡牌库', suffix: ' · 开源免费研究配方', tone: 'cyan', dotColor: p.cyan, pulse: true),
+          _topPill(p, strong: '社区配方库', suffix: ' · 开源免费研究配方', tone: 'cyan', dotColor: p.cyan, pulse: true),
           const SizedBox(width: 7),
-          _topPill(p, prefix: '私藏库联动：', strong: '已收 $commImported / $commTotal 张', tone: commImported > 0 ? 'live' : 'default'),
+          _topPill(
+            p,
+            prefix: '私藏库联动：',
+            strong: hasComm ? '已收 $commImported / ${s.communityCards.length} 张' : '0 张（待加载）',
+            tone: commImported > 0 ? 'live' : 'default',
+          ),
           const SizedBox(width: 7),
           _topPill(p, prefix: '🔒 ', strong: '零交易 · 强制本机 AST 安审', tone: 'default'),
         ];
@@ -643,7 +706,7 @@ class StudioShell extends StatelessWidget {
         return [
           _topPill(p, prefix: '⚙ ', strong: '模型与数据源设置', tone: 'cyan', dotColor: p.brandAccent),
           const SizedBox(width: 7),
-          _topPill(p, strong: '配置本地加密存储 · 0o600', tone: 'live', dotColor: p.emerald),
+          _topPill(p, strong: s.secretStorageLabel, tone: 'live', dotColor: p.emerald),
         ];
     }
   }
@@ -694,7 +757,7 @@ class StudioShell extends StatelessWidget {
       case 3:
         return [
           const SizedBox(width: 8),
-          StudioBtn(p: p, label: '＋ 前往 AI 研究室铸新卡', variant: 'cta', onTap: () => s.selectNav(2)),
+          StudioBtn(p: p, label: '＋ 前往 AI 策略工坊铸卡', variant: 'cta', onTap: () => s.selectNav(2)),
         ];
       case 4:
         final gear = s.risk['active_gear'] is JsonMap ? s.risk['active_gear'] as JsonMap : <String, dynamic>{};
@@ -772,24 +835,20 @@ class StudioShell extends StatelessWidget {
       case 8:
         return [
           const SizedBox(width: 8),
-          StudioBtn(p: p, label: s.busy ? '刷新中...' : '↻ 刷新开源索引', onTap: s.busy ? null : () => s.syncCommunityCards()),
-          const SizedBox(width: 7),
-          StudioBtn(p: p, label: '✦ 我的策略库 ↗', variant: 'gold', onTap: () => s.selectNav(3)),
-          const SizedBox(width: 7),
-          StudioBtn(p: p, label: '🚀 投稿我的卡', variant: 'cta', onTap: () => s.onOpenCommunitySubmitModal?.call()),
+          StudioBtn(p: p, label: '🚀 投稿配方', variant: 'cta', onTap: () => s.onOpenCommunitySubmitModal?.call()),
         ];
       default:
         return [
           const SizedBox(width: 8),
           StudioBtn(
             p: p,
-            label: '✓ 保存并生效',
+            label: '✓ 保存当前更改',
             variant: 'cta',
             onTap: () {
               if (s.onSaveSettings != null) {
                 s.onSaveSettings!();
               } else {
-                s.showToast('✓ 配置已同步落盘至本机 0o600 文件');
+                s.showToast('请在下方对应卡片填入需要更新的配置后再点击保存');
               }
             },
           ),
@@ -894,6 +953,18 @@ class StudioShell extends StatelessWidget {
       default:
         return SettingsPage(store: s, p: p);
     }
+  }
+
+  Widget _navStageHeader(StudioPalette p, String title, {bool first = false}) {
+    return Container(
+      margin: EdgeInsets.fromLTRB(6, first ? 2 : 9, 6, 4),
+      padding: EdgeInsets.only(top: first ? 0 : 7),
+      decoration: first ? null : BoxDecoration(border: Border(top: BorderSide(color: p.borderSubtle))),
+      child: Text(
+        title,
+        style: TextStyle(fontSize: 10.6, fontWeight: FontWeight.w700, color: p.textMuted),
+      ),
+    );
   }
 
   Widget _navItem(

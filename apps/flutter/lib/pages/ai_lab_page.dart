@@ -13,7 +13,7 @@ import '../widgets/studio_fx.dart';
 part 'ai_lab/ai_lab_workshops.dart';
 part 'ai_lab/ai_lab_arena.dart';
 part 'ai_lab/ai_lab_dialogs.dart';
-/// 3. AI 策略研究室（四大策略研发工坊与蛇形闯关考场）：
+/// 3. AI 策略工坊（四大策略研发工坊与蛇形闯关考场）：
 /// - 第 1 段：AI 模型协作编排栏（通栏，动态同步设置页全部模型网关）
 /// - 第 2 段左：5 张策略流派原型卡（ai-hedge-fund）＋「🧩 积木共创 / 🧬 自由 Prompt」双模式 4 槽乐高工坊（Superalgos）＋ 数据枢纽 8 模块原料实时同步
 /// - 第 2 段右：对话共创与研发反馈流（含每轮假设、红队意见、失败记忆召回与折叠式行级代码 Diff）
@@ -288,6 +288,13 @@ def generate_weights(universe_bars, params):
     _codeCtrl = TextEditingController();
     _hcCodeCtrl = TextEditingController(text: _handcraftTemplate);
     _pfCodeCtrl = TextEditingController(text: _portfolioTemplate);
+    if (!widget.store.marketConfigured) {
+      _selectedSymbol = 'XSHG:600519';
+      _pfSelectedSymbols
+        ..clear()
+        ..addAll(const ['XSHG:600519', 'XSHG:600036', 'XSHG:600900']);
+      _pfNameCtrl.text = '白名单蓝筹红利轮动 v1';
+    }
     _hydrateSavedPromptTemplates();
     _syncAllArchetypePrompts();
     _compileCurrentLego(updateCode: true);
@@ -642,7 +649,8 @@ def generate_weights(universe_bars, params):
       _codeCtrl.text = codeFromJob;
     }
 
-    if (running) {
+    final reduceAnim = mounted ? (MediaQuery.maybeDisableAnimationsOf(context) ?? false) : false;
+    if (running && !reduceAnim) {
       if (!_beamCtrl.isAnimating) _beamCtrl.repeat();
     } else {
       if (_beamCtrl.isAnimating) _beamCtrl.stop();
@@ -655,7 +663,7 @@ def generate_weights(universe_bars, params):
     if (hasNewRoundOutcome) {
       _syncedOutcomeRound = curRound;
       if (allPassed) {
-        if (!_celebrateCtrl.isAnimating) _celebrateCtrl.repeat();
+        if (!reduceAnim && !_celebrateCtrl.isAnimating) _celebrateCtrl.repeat();
       } else if (!initialRestore) {
         final gates = objects(outcome?['gate_results']);
         final firstFail = gates.where((g) => g['skipped'] != true && g['passed'] != true).firstOrNull;
@@ -723,13 +731,15 @@ def generate_weights(universe_bars, params):
     });
     _celebrateCtrl.stop();
     _shakeCtrl.stop();
-    _beamCtrl.repeat();
+    if (!(MediaQuery.maybeDisableAnimationsOf(context) ?? false)) {
+      _beamCtrl.repeat();
+    }
 
     final baseName = _nameCtrl.text.trim().isEmpty ? _currentDna.name : _nameCtrl.text.trim();
     final started = await s.startBoundedJob(
       symbol: _selectedSymbol,
       strategyName: baseName,
-      promptDna: _currentDna.prompt,
+      promptDna: s.compilePromptDna(_currentDna.prompt),
       userInstruction: userMsg,
       currentCode: _codeCtrl.text,
       strategyKind: _strategyKind,
@@ -793,8 +803,13 @@ def generate_weights(universe_bars, params):
         .map((m) => '${m['code']}')
         .toSet();
 
-    // 动态同步交易标的池 + 外部跳入自定义标的供回测下拉选择
+    // 动态同步交易标的池 + 免 Key 模式优先保证公开白名单标的（XSHG:600519）可选且默认选中
     final symbolOptions = <String, String>{};
+    if (!s.marketConfigured) {
+      symbolOptions['XSHG:600519'] = '贵州茅台';
+      symbolOptions['XSHG:600036'] = '招商银行';
+      symbolOptions['XSHG:600900'] = '长江电力';
+    }
     for (final item in s.symbolPool) {
       final sym = '${item['symbol'] ?? ''}';
       final nm = '${item['name'] ?? sym}';
@@ -803,13 +818,17 @@ def generate_weights(universe_bars, params):
     _extraLabSymbols.forEach((sym, nm) => symbolOptions.putIfAbsent(sym, () => nm));
     if (symbolOptions.isEmpty) {
       symbolOptions.addAll(const {
+        'XSHG:600519': '贵州茅台',
+        'XSHG:600036': '招商银行',
+        'XSHG:600900': '长江电力',
         'XSHG:510300': '沪深300ETF',
         'XSHE:159915': '创业板ETF',
-        'XSHG:600519': '贵州茅台',
       });
     }
     if (!symbolOptions.containsKey(_selectedSymbol)) {
-      _selectedSymbol = symbolOptions.keys.first;
+      _selectedSymbol = (!s.marketConfigured && symbolOptions.containsKey('XSHG:600519'))
+          ? 'XSHG:600519'
+          : symbolOptions.keys.first;
     }
 
     final isDefeatState = !_boundedRunning && hasRun && !allPassed && _lastDefeatSummary != null;
@@ -980,7 +999,7 @@ def generate_weights(universe_bars, params):
                                   const SizedBox(width: 10),
                                   Expanded(
                                     child: Text(
-                                      _currentDna.prompt.replaceAll('{{', '').replaceAll('}}', ''),
+                                      s.compilePromptDna(_currentDna.prompt),
                                       maxLines: 2,
                                       overflow: TextOverflow.ellipsis,
                                       style: TextStyle(fontSize: 11.6, color: p.textSecondary, height: 1.45),
@@ -1005,11 +1024,28 @@ def generate_weights(universe_bars, params):
                                 borderRadius: BorderRadius.circular(11),
                                 border: Border.all(color: p.borderStrong),
                               ),
-                              child: Wrap(
-                                spacing: 6,
-                                runSpacing: 8,
-                                crossAxisAlignment: WrapCrossAlignment.center,
-                                children: _buildPromptTokens(p, _currentDna.prompt),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    children: [
+                                      MiniTag.tone(p, '📜 实时宪法编译 DNA（零占位符残留）', 'violet'),
+                                      const SizedBox(width: 8),
+                                      Expanded(
+                                        child: Text(
+                                          '已将个人交易宪法、风控红线与生效市场规则注入 Prompt 上下文',
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(fontSize: 11, color: p.textMuted),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 8),
+                                  Text(
+                                    s.compilePromptDna(_currentDna.prompt),
+                                    style: TextStyle(fontSize: 12.6, color: p.textPrimary, height: 1.58),
+                                  ),
+                                ],
                               ),
                             ),
                           ),
@@ -1507,6 +1543,10 @@ def generate_weights(universe_bars, params):
                                   bt['lookahead_clean'] == false ? '✕ 拦截未来函数' : '✓ 因果无未来函数',
                                   bt['lookahead_clean'] == false ? 'red' : 'green',
                                 ),
+                              ConceptTooltip(p: p, term: 'DSR'),
+                              ConceptTooltip(p: p, term: 'Holdout 盲测'),
+                              ConceptTooltip(p: p, term: '证据等级'),
+                              ConceptTooltip(p: p, term: 'PIT'),
                             ],
                           ),
                         ),
@@ -1673,6 +1713,14 @@ def generate_weights(universe_bars, params):
                     if (_ablationExpanded) ...[
                       const SizedBox(height: 14),
                       _buildAblationPanel(p, s, symbolOptions),
+                    ],
+                    if (bt != null) ...[
+                      const SizedBox(height: 12),
+                      _buildEvidenceChainStrip(p, bt),
+                      if (!_isResultMintable(bt)) ...[
+                        const SizedBox(height: 10),
+                        _buildMintBlockedBanner(p, s, bt),
+                      ],
                     ],
                     const SizedBox(height: 16),
                     Row(
@@ -2538,8 +2586,10 @@ def generate_weights(universe_bars, params):
   Widget _dataSourceBadge(StudioPalette p, String? source) {
     return switch (source) {
       'sparkdata_authenticated' => MiniTag.tone(p, '✓ SparkData 鉴权前复权行情', 'green'),
-      'sparkdata_public_preview' => MiniTag.tone(p, '✓ SparkData 公开预览真实日线', 'cyan'),
-      'synthetic_demo' => MiniTag.tone(p, '⚙ 教学演示合成序列（过闸最高封顶 S 级 · 填 Key 解锁真日线冲刺 SS/SSS）', 'amber'),
+      'sparkdata_public_preview' => MiniTag.tone(p, '✓ SparkData 公开白名单真实日线', 'cyan'),
+      'byod_local' => MiniTag.tone(p, '📂 本地 BYOD 自有行情序列', 'cyan'),
+      'local_sqlite_cache' => MiniTag.tone(p, '💾 本地 SQLite 已缓存真实行情', 'cyan'),
+      'synthetic_demo' => MiniTag.tone(p, '⚙ 离线合成演示序列（禁止铸卡 · 切换白名单标的或配 Key 拉取真日线）', 'amber'),
       _ => MiniTag.tone(p, 'Rust rust_decimal 确定性撮合 · T+1 / 滑点', 'muted'),
     };
   }
@@ -2550,9 +2600,182 @@ def generate_weights(universe_bars, params):
     final ms = bt['sandbox_runtime_ms'] ?? 0;
     return switch (eng) {
       'python_sandbox' => MiniTag.tone(p, '🐍 Python 隔离沙箱 ${ms}ms', 'violet'),
-      'python_sandbox_error' => MiniTag.tone(p, '✕ Python 沙箱拦截', 'red'),
+      'python_missing' => MiniTag.tone(p, '✕ 未检出本机 Python 运行时（禁止铸卡）', 'red'),
+      'python_sandbox_error' => MiniTag.tone(p, '✕ Python 沙箱拦截（禁止铸卡）', 'red'),
       _ => MiniTag.tone(p, '⚙ Rust 原生确定性信号轨', 'muted'),
     };
+  }
+
+  bool _isResultMintable(JsonMap? data, {JsonMap? outerRes}) {
+    if (data == null && outerRes == null) return false;
+    if (outerRes != null && outerRes['can_mint'] == false) return false;
+    if (data != null && data['can_mint'] == false) return false;
+    final src = '${data?['data_source'] ?? outerRes?['data_source'] ?? ''}'.trim();
+    if (src == 'synthetic_demo') return false;
+    final eng = '${data?['signal_engine'] ?? outerRes?['signal_engine'] ?? ''}'.trim();
+    if (eng == 'python_missing' || eng == 'python_sandbox_error') return false;
+    if (data?['lookahead_clean'] == false || outerRes?['lookahead_clean'] == false) return false;
+    if (data?['blacklist_blocked'] == true || outerRes?['blacklist_blocked'] == true) return false;
+    return true;
+  }
+
+  String _resolveMintBlockReason(JsonMap? data, {JsonMap? outerRes}) {
+    for (final cand in [
+      outerRes?['reject_reason'],
+      outerRes?['mint_block_reason'],
+      data?['reject_reason'],
+      data?['mint_block_reason'],
+    ]) {
+      final txt = '${cand ?? ''}'.trim();
+      if (txt.isNotEmpty) return txt;
+    }
+    final src = '${data?['data_source'] ?? outerRes?['data_source'] ?? ''}'.trim();
+    if (src == 'synthetic_demo') {
+      return '当前回测落入离线合成演示数据（synthetic_demo），为守护研究证据真实性已禁止铸卡；请切换公开白名单标的（如 XSHG:600519）、挂载本地 BYOD 行情或配置 SPARKDATA_API_KEY。';
+    }
+    final eng = '${data?['signal_engine'] ?? outerRes?['signal_engine'] ?? ''}'.trim();
+    if (eng == 'python_missing') {
+      return '本机未检测到可用 Python 3 运行时（python_missing），策略脚本未经真实沙箱执行验证，已禁止铸卡。';
+    }
+    if (eng == 'python_sandbox_error') {
+      return 'Python 隔离沙箱执行报错或被 AST 白名单拦截（python_sandbox_error），已禁止铸卡。';
+    }
+    if (data?['lookahead_clean'] == false || outerRes?['lookahead_clean'] == false) {
+      return '因果截断复算检测到疑似未来函数（lookahead_clean=false），已禁止铸卡。';
+    }
+    if (data?['blacklist_blocked'] == true || outerRes?['blacklist_blocked'] == true) {
+      return '当前回测标的命中你的个人交易宪法禁买黑名单或能力圈限制，已禁止铸卡。';
+    }
+    final cap = '${outerRes?['cap_reason'] ?? data?['cap_reason'] ?? ''}'.trim();
+    if (cap.isNotEmpty) return cap;
+    return '未满足真实历史行情与隔离沙箱验真条件（can_mint=false），已禁止铸卡。';
+  }
+
+  String _formatEvidenceLevelLabel(String raw) {
+    final v = raw.trim();
+    if (v.isEmpty) return '待评定';
+    return switch (v) {
+      'verified_python_real' || 'L3' || 'L3_VERIFIED' => 'L3 真实行情+Python沙箱实证',
+      'holdout_pit_verified' || 'L4' || 'L4_HOLDOUT_PIT' => 'L4 冻结盲测+PIT多模块实证',
+      'shadow_incubated_30d' || 'L5' => 'L5 30交易日影子盘模拟实证',
+      'public_whitelist_real' || 'L2' => 'L2 公开白名单真实日线',
+      'rust_fallback_real' || 'L1' => 'L1 真实日线·原生信号轨',
+      'synthetic_demo' || 'L0' => 'L0 离线演示合成（禁铸卡）',
+      _ => v,
+    };
+  }
+
+  Widget _buildEvidenceChainStrip(StudioPalette p, JsonMap data, {JsonMap? outerRes}) {
+    final evRaw = '${data['evidence_level'] ?? outerRes?['evidence_level'] ?? data['evidence_tier'] ?? ''}'.trim();
+    final curvePts = objects(data['curve']);
+    final barCnt = (data['bar_count'] as num?)?.toInt() ??
+        (outerRes?['bar_count'] as num?)?.toInt() ??
+        curvePts.length;
+    var dateRange = '${data['date_range'] ?? outerRes?['date_range'] ?? ''}'.trim();
+    if (dateRange.isEmpty && curvePts.length >= 2) {
+      final d0 = '${curvePts.first['date'] ?? ''}'.trim();
+      final d1 = '${curvePts.last['date'] ?? ''}'.trim();
+      if (d0.isNotEmpty && d1.isNotEmpty) dateRange = '$d0 ~ $d1';
+    }
+    if (dateRange.isEmpty) {
+      dateRange = '${data['window_label'] ?? '—'}'.trim();
+    }
+    final trialCnt = (data['server_trial_count'] as num?)?.toInt() ??
+        (outerRes?['server_trial_count'] as num?)?.toInt() ??
+        (data['trial_count'] as num?)?.toInt();
+    final capReason = '${data['cap_reason'] ?? outerRes?['cap_reason'] ?? ''}'.trim();
+    final holdoutSharpe = data['holdout_sharpe'] ?? outerRes?['holdout_sharpe'];
+    final mintable = _isResultMintable(data, outerRes: outerRes);
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+      decoration: BoxDecoration(
+        color: p.elevated,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: mintable ? p.cyanLine : p.amberLine),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Wrap(
+            spacing: 7,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text('🔎 证据链核验：', style: TextStyle(fontSize: 11.4, fontWeight: FontWeight.w800, color: p.textPrimary)),
+              MiniTag.tone(
+                p,
+                '证据强度：${_formatEvidenceLevelLabel(evRaw)}',
+                mintable ? 'cyan' : 'amber',
+              ),
+              MiniTag.tone(p, '样本 ${barCnt > 0 ? '$barCnt 根 K 线' : '—'}', barCnt >= 180 ? 'green' : 'amber'),
+              MiniTag.tone(p, '区间 ${dateRange.isEmpty ? '—' : dateRange}', 'muted'),
+              if (trialCnt != null && trialCnt > 0)
+                MiniTag.tone(p, '累计第 $trialCnt 次试验', 'violet'),
+              if (holdoutSharpe is num)
+                MiniTag.tone(p, 'Holdout 盲测夏普 ${holdoutSharpe.toStringAsFixed(2)}', 'cyan'),
+            ],
+          ),
+          if (capReason.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Text(
+              '⚖ 证据评级上限说明：$capReason',
+              style: TextStyle(fontSize: 11.1, fontWeight: FontWeight.w600, color: p.amber, height: 1.4),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMintBlockedBanner(StudioPalette p, StudioStore s, JsonMap data, {JsonMap? outerRes}) {
+    final reason = _resolveMintBlockReason(data, outerRes: outerRes);
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
+      decoration: BoxDecoration(
+        color: p.coralSoft,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: p.coralLine, width: 1.3),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(Icons.gpp_bad_outlined, size: 17, color: p.coral),
+              const SizedBox(width: 7),
+              Expanded(
+                child: Text(
+                  '禁止铸卡：$reason',
+                  style: TextStyle(fontSize: 11.8, fontWeight: FontWeight.w700, color: p.textPrimary, height: 1.42),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 7,
+            runSpacing: 6,
+            children: [
+              StudioBtn(
+                p: p,
+                label: '🚫 铸卡已禁用',
+                onTap: null,
+              ),
+              if (!s.marketConfigured && _selectedSymbol != 'XSHG:600519')
+                StudioBtn(
+                  p: p,
+                  label: '切换免 Key 真日线白名单 (600519)',
+                  variant: 'emerald',
+                  onTap: () => setState(() => _selectedSymbol = 'XSHG:600519'),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
   }
 
   Widget _modeTab(StudioPalette p, String key, String label) {
@@ -2657,33 +2880,6 @@ def generate_weights(universe_bars, params):
     );
   }
 
-  List<Widget> _buildPromptTokens(StudioPalette p, String raw) {
-    final widgets = <Widget>[];
-    final reg = RegExp(r'\{\{[^}]+\}\}');
-    int last = 0;
-    for (final m in reg.allMatches(raw)) {
-      if (m.start > last) {
-        final chunk = raw.substring(last, m.start).trim();
-        if (chunk.isNotEmpty) {
-          widgets.add(Text(chunk, style: TextStyle(fontSize: 13, color: p.textSecondary, height: 1.62)));
-        }
-      }
-      final tok = m.group(0)!;
-      widgets.add(_varToken(p, tok, isData: tok.contains('SparkData')));
-      last = m.end;
-    }
-    if (last < raw.length) {
-      final tail = raw.substring(last).trim();
-      if (tail.isNotEmpty) {
-        widgets.add(Text(tail, style: TextStyle(fontSize: 13, color: p.textSecondary, height: 1.62)));
-      }
-    }
-    if (widgets.isEmpty) {
-      widgets.add(Text('点击此处编写你的策略 Prompt 基因…', style: TextStyle(fontSize: 13, color: p.textMuted)));
-    }
-    return widgets;
-  }
-
   Widget _varToken(StudioPalette p, String label, {required bool isData}) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
@@ -2727,7 +2923,21 @@ def generate_weights(universe_bars, params):
         children: [
           Text(k, style: TextStyle(fontSize: 11.2, color: p.textMuted)),
           const SizedBox(height: 4),
-          Text(v, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.w800, color: vc, fontFeatures: const [FontFeature.tabularFigures()])),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text(
+              v,
+              maxLines: 1,
+              softWrap: false,
+              style: TextStyle(
+                fontSize: 16.5,
+                fontWeight: FontWeight.w800,
+                color: vc,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
+          ),
         ],
       ),
     );

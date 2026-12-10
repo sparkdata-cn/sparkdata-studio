@@ -1,6 +1,9 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
 import '../api.dart';
+import '../widgets/strategy_lego_compiler.dart';
+import 'hash_route_stub.dart' if (dart.library.js_interop) 'hash_route_web.dart';
+import 'nav_routes.dart';
 import 'session_lease_stub.dart' if (dart.library.js_interop) 'session_lease_web.dart';
 
 /// 右下角持久化交互通知条目（不自动消失，需用户阅读后主动点击「好的」或「×」关闭）。
@@ -23,7 +26,28 @@ class StudioNotice {
 /// 全局状态管理器：对接 Rust `/api/v2/*` 后端，实现 8 大页面状态与双向联动。
 class StudioStore extends ChangeNotifier {
   final Api api;
-  StudioStore({Api? api}) : api = api ?? Api();
+  StudioStore({Api? api}) : api = api ?? Api() {
+    _initHashRouting();
+  }
+
+  final StudioHashRouter _hashRouter = createHashRouter();
+
+  void _initHashRouting() {
+    final initial = _hashRouter.readInitialHash();
+    final parsed = hashToNavIndex(initial);
+    if (parsed != null) {
+      activeNav = parsed;
+    } else {
+      _hashRouter.syncHash(navIndexToHash(activeNav), replace: true);
+    }
+    _hashRouter.startListening((hash) {
+      final target = hashToNavIndex(hash);
+      if (target != null && target != activeNav) {
+        activeNav = target;
+        notifyListeners();
+      }
+    });
+  }
 
   int activeNav = 0; // 0..6 对应 6+1 功能区；7 对应底部「⚙ 模型与数据源设置」
   bool isDark = false; // 默认浅色：false = SparkData 品牌暖纸浅色；true = 深空暗夜深蓝
@@ -43,9 +67,13 @@ class StudioStore extends ChangeNotifier {
 
   bool marketConfigured = false;
   String dataDir = './studio_data';
+  String secretStorageLabel = '本机限权隔离存储';
+  bool onboardingDismissed = false;
   JsonMap overview = {};
   List<JsonMap> symbolPool = [];
   JsonMap dataHub = {};
+  JsonMap byodStatus = {};
+  JsonMap constitution = defaultConstitutionSnapshot();
   List<JsonMap> strategies = [];
   List<JsonMap> customGates = [];
   List<JsonMap> promptTemplates = [];
@@ -143,6 +171,56 @@ class StudioStore extends ChangeNotifier {
   int get bCount =>
       strategies.where((e) => e['status'] != 'ARCHIVED' && (e['tier'] == 'B' || e['tier'] == null)).length;
   int get passedCount => sssCount + ssCount + sCount;
+
+  /// 当前处于 ACTIVE 启用状态的策略卡数量（用于顶栏与影子盘诚实状态展示）。
+  int get activeStrategiesCount =>
+      strategies.where((e) => e['status'] == 'ACTIVE').length;
+
+  /// 免 Key 模式统一默认使用公开预览白名单内的 A 股标的，避免落入合成演示数据。
+  String get defaultBacktestSymbol => 'XSHG:600519';
+
+  /// 当前生效的市场规则 Profile（供交易宪法与 Prompt DNA 实时替换编译）。
+  JsonMap get activeMarketProfile {
+    final active = marketProfiles.where((m) => m['active'] == true).firstOrNull;
+    if (active != null) return active;
+    if (marketProfiles.isNotEmpty) return marketProfiles.first;
+    return const <String, dynamic>{
+      'name': '中国 A 股标准规则',
+      't_plus_one': true,
+      'lot_size': 100,
+      'main_limit_pct': 10.0,
+    };
+  }
+
+  /// 动态将 Prompt DNA 模板中的 `{{交易宪法}}`、`{{风控红线}}`、`{{市场规则}}` 替换为真实配置数值。
+  String compilePromptDna(String rawPrompt) => compilePromptWithConstitution(
+        rawPrompt,
+        constitution: constitution,
+        marketProfile: activeMarketProfile,
+      );
+
+  static JsonMap defaultConstitutionSnapshot() => <String, dynamic>{
+        'capital_yuan': 100000.0,
+        'max_drawdown_limit_pct': 12.0,
+        'single_trade_stop_pct': 8.0,
+        'single_position_cap_pct': 30.0,
+        'max_holdings': 5,
+        'holding_horizon': '波段持仓（5–20 交易日）',
+        'style_tags': <String>['ETF 趋势轮动', '低波红利防守'],
+        'forbid_st': true,
+        'forbid_bse': false,
+        'forbid_sub_new_60d': true,
+        'blacklist': <JsonMap>[],
+        'rules': <JsonMap>[
+          {
+            'id': 'r_seed_1',
+            'text': '大盘跌破 60 日均线且波动率放大时，总仓位不超过 50%，不逆势摊平亏损单',
+            'source': '手动立规',
+            'enabled': true,
+            'trigger_count': 0,
+          },
+        ],
+      };
 
   /// 侧栏「策略资产库」6 阶智能摘要徽标与色调。
   ({String text, String tone}) get strategySummaryBadge {
@@ -767,17 +845,32 @@ class StudioStore extends ChangeNotifier {
 
   void selectNav(int index) {
     activeNav = index;
+    _hashRouter.syncHash(navIndexToHash(index));
     notifyListeners();
   }
 
-  /// 跳转至「策略资产库」并精准高亮定位指定策略卡（供社区卡牌库与手搓卡牌联动使用）。
+  /// 关闭首启 3 步导览横幅并记住本机偏好。
+  Future<void> dismissOnboarding() async {
+    onboardingDismissed = true;
+    notifyListeners();
+    try {
+      await api.request('/api/v2/settings/preferences', method: 'POST', body: {
+        'theme': isDark ? 'dark' : 'light',
+        'pnl_scheme': pnlIntl ? 'intl' : 'cn',
+        'onboarding_dismissed': true,
+      });
+    } catch (_) {}
+  }
+
+  /// 跳转至「策略资产库」并精准高亮定位指定策略卡（供社区配方库与手搓卡牌联动使用）。
   void jumpToStrategyCard(String id) {
     focusStrategyId = id;
     activeNav = 3;
+    _hashRouter.syncHash(navIndexToHash(3));
     notifyListeners();
   }
 
-  /// 增强版跳转「AI 策略研究室」：统一服务「投研报告满血送入研究室」与「策略卡冲刺升阶」两条闭环！
+  /// 增强版跳转「AI 策略工坊」：统一服务「投研报告送入工坊」与「策略卡冲刺升阶」两条闭环！
   void jumpToLab({
     String? symbol,
     List<String>? dataModules,
@@ -798,6 +891,7 @@ class StudioStore extends ChangeNotifier {
     if (hint != null && hint.isNotEmpty) pendingLabHint = hint;
     if (mode != null && mode.isNotEmpty) pendingLabMode = mode;
     activeNav = 2;
+    _hashRouter.syncHash(navIndexToHash(2));
     notifyListeners();
     if (toastMessage != null && toastMessage.trim().isNotEmpty) {
       showToast(toastMessage.trim());
@@ -832,6 +926,8 @@ class StudioStore extends ChangeNotifier {
       _applyBootstrap(data, preserveUiPrefs: false, preserveActiveReport: false);
       unawaited(refreshLatestBoundedJob(silent: true));
       unawaited(loadResearchHistory(currentResearchSymbol, silent: true));
+      unawaited(loadConstitution(silent: true));
+      unawaited(loadByodStatus(silent: true));
     } catch (_) {
       _applyOfflineFallback();
     } finally {
@@ -871,10 +967,18 @@ class StudioStore extends ChangeNotifier {
     if (!preserveUiPrefs) {
       // 首次启动遵循默认暖纸浅主题与偏好涨跌色
       pnlIntl = prefs['pnl_scheme'] == 'intl';
+      if (prefs['onboarding_dismissed'] == true) {
+        onboardingDismissed = true;
+      }
     }
     overview = data['overview'] is JsonMap ? Map<String, dynamic>.from(data['overview']) : {};
     symbolPool = objects(data['symbol_pool']);
     dataHub = data['data_hub'] is JsonMap ? Map<String, dynamic>.from(data['data_hub']) : {};
+    if (dataHub['byod'] is JsonMap) {
+      byodStatus = Map<String, dynamic>.from(dataHub['byod'] as JsonMap);
+    } else if (data['byod'] is JsonMap) {
+      byodStatus = Map<String, dynamic>.from(data['byod'] as JsonMap);
+    }
     if (!hubTransferring) {
       final sync = dataHub['sync'] is JsonMap ? dataHub['sync'] as JsonMap : <String, dynamic>{};
       final ds = dataHub['datasource_health'] is JsonMap ? dataHub['datasource_health'] as JsonMap : <String, dynamic>{};
@@ -917,17 +1021,48 @@ class StudioStore extends ChangeNotifier {
     }
     researchInPool = symbolPool.any((s) => s['symbol'] == currentResearchSymbol);
     final set = data['settings'] is JsonMap ? data['settings'] as JsonMap : <String, dynamic>{};
+    final rawStorageLabel = '${set['secret_storage_label'] ?? ''}'.trim();
+    if (rawStorageLabel.isNotEmpty) {
+      secretStorageLabel = rawStorageLabel;
+    }
     providers = objects(set['providers']);
     roleRoutes = set['role_routes'] is JsonMap ? Map<String, dynamic>.from(set['role_routes']) : {};
     marketProfiles = objects(set['market_profiles']);
     if (set['webhook'] is JsonMap) {
       webhookConfig = Map<String, dynamic>.from(set['webhook'] as JsonMap);
     }
+    if (data['constitution'] is JsonMap) {
+      _applyConstitutionPayload(data['constitution'] as JsonMap);
+    } else if (risk['constitution'] is JsonMap) {
+      _applyConstitutionPayload(risk['constitution'] as JsonMap);
+    }
     if (data['community'] is JsonMap) {
       final comm = data['community'] as JsonMap;
       communityMeta = Map<String, dynamic>.from(comm);
       communityCards = objects(comm['items']);
     }
+  }
+
+  void _applyConstitutionPayload(JsonMap raw) {
+    final payload = raw['constitution'] is JsonMap
+        ? Map<String, dynamic>.from(raw['constitution'] as JsonMap)
+        : Map<String, dynamic>.from(raw);
+    final merged = Map<String, dynamic>.from(constitution);
+    for (final entry in payload.entries) {
+      merged[entry.key] = entry.value;
+    }
+    merged['blacklist'] = objects(payload['blacklist'] ?? merged['blacklist']);
+    merged['rules'] = objects(payload['rules'] ?? payload['constitution_rules'] ?? merged['rules']);
+    if (payload['style_tags'] is List) {
+      merged['style_tags'] = (payload['style_tags'] as List).map((e) => '$e').toList();
+    }
+    if (payload['forbid_beijing'] is bool && payload['forbid_bse'] == null) {
+      merged['forbid_bse'] = payload['forbid_beijing'];
+    }
+    if (payload['forbid_sub_new'] is bool && payload['forbid_sub_new_60d'] == null) {
+      merged['forbid_sub_new_60d'] = payload['forbid_sub_new'];
+    }
+    constitution = merged;
   }
 
   void _applyOfflineFallback() {
@@ -954,30 +1089,30 @@ class StudioStore extends ChangeNotifier {
         'mode': 'public_preview',
       },
       'modules': [
-        {'code': 'basic', 'tag': 'BASIC', 'name': '基础行情', 'ops': 27, 'free_included': true, 'tier_label': '免费版含', 'price_hint': '免费版含 · 公开示例免 Key', 'unlocked': true, 'enabled': true, 'desc': '显式前/后/不复权日线、证券基础资料、停复牌与交易日历'},
-        {'code': 'financial', 'tag': 'FIN', 'name': '财务与基本面', 'ops': 41, 'free_included': false, 'tier_label': '标准模块', 'price_hint': '+¥15/月 · 填 Key 解锁', 'unlocked': false, 'enabled': false, 'desc': '资产负债/利润/现金流三表与公告披露日 PIT 无前视对齐'},
-        {'code': 'index_sector', 'tag': 'IDX', 'name': '指数与板块', 'ops': 35, 'free_included': false, 'tier_label': '标准模块', 'price_hint': '+¥15/月 · 填 Key 解锁', 'unlocked': false, 'enabled': false, 'desc': '宽基指数历史成分权重、申万 SW2021 行业与概念板块'},
-        {'code': 'capital', 'tag': 'CAP', 'name': '资金与交易', 'ops': 14, 'free_included': false, 'tier_label': '标准模块', 'price_hint': '+¥15/月 · 填 Key 解锁', 'unlocked': false, 'enabled': false, 'desc': '个股/行业/概念资金流向、融资融券、龙虎榜与股东筹码'},
-        {'code': 'valuation', 'tag': 'VAL', 'name': '估值与因子', 'ops': 12, 'free_included': false, 'tier_label': '标准模块', 'price_hint': '+¥15/月 · 填 Key 解锁', 'unlocked': false, 'enabled': false, 'desc': 'PE-TTM / PB / PS / 股息率历史分位与波动率风格因子'},
-        {'code': 'fund', 'tag': 'FUND', 'name': '基金与 ETF', 'ops': 50, 'free_included': false, 'tier_label': '标准模块', 'price_hint': '+¥15/月 · 填 Key 解锁', 'unlocked': false, 'enabled': false, 'desc': '公募基金与场内 ETF 净值、份额、折溢价及重仓明细'},
-        {'code': 'research', 'tag': 'RES', 'name': '一致预期与评级', 'ops': 10, 'free_included': false, 'tier_label': '进阶模块', 'price_hint': '+¥29/月 · 填 Key 解锁', 'unlocked': false, 'enabled': false, 'desc': '卖方一致预期、盈利预测与机构调研纪要'},
-        {'code': 'intraday', 'tag': 'INTRA', 'name': '日内分时行情', 'ops': 8, 'free_included': false, 'tier_label': '进阶模块', 'price_hint': '+¥39/月 · 填 Key 解锁', 'unlocked': false, 'enabled': false, 'desc': '分钟级价格快照与日内成交量额，支持日内风控监控'},
+        {'code': 'basic', 'tag': 'BASIC', 'name': '基础行情', 'ops': 27, 'free_included': true, 'tier_label': '免费版含', 'price_hint': '免费版含 · 公开白名单免 Key', 'unlocked': true, 'enabled': true, 'desc': '显式前/后/不复权日线、证券基础资料、停复牌与交易日历'},
+        {'code': 'financial', 'tag': 'FIN', 'name': '财务与基本面', 'ops': 41, 'free_included': false, 'tier_label': '标准模块', 'price_hint': '按需订阅解锁（实时资费见官网）', 'unlocked': false, 'enabled': false, 'desc': '资产负债/利润/现金流三表与公告披露日 PIT 无前视对齐'},
+        {'code': 'index_sector', 'tag': 'IDX', 'name': '指数与板块', 'ops': 35, 'free_included': false, 'tier_label': '标准模块', 'price_hint': '按需订阅解锁（实时资费见官网）', 'unlocked': false, 'enabled': false, 'desc': '宽基指数历史成分权重、申万 SW2021 行业与概念板块'},
+        {'code': 'capital', 'tag': 'CAP', 'name': '资金与交易', 'ops': 14, 'free_included': false, 'tier_label': '标准模块', 'price_hint': '按需订阅解锁（实时资费见官网）', 'unlocked': false, 'enabled': false, 'desc': '个股/行业/概念资金流向、融资融券、龙虎榜与股东筹码'},
+        {'code': 'valuation', 'tag': 'VAL', 'name': '估值与因子', 'ops': 12, 'free_included': false, 'tier_label': '标准模块', 'price_hint': '按需订阅解锁（实时资费见官网）', 'unlocked': false, 'enabled': false, 'desc': 'PE-TTM / PB / PS / 股息率历史分位与波动率风格因子'},
+        {'code': 'fund', 'tag': 'FUND', 'name': '基金与 ETF', 'ops': 50, 'free_included': false, 'tier_label': '标准模块', 'price_hint': '按需订阅解锁（实时资费见官网）', 'unlocked': false, 'enabled': false, 'desc': '公募基金与场内 ETF 净值、份额、折溢价及重仓明细'},
+        {'code': 'research', 'tag': 'RES', 'name': '一致预期与评级', 'ops': 10, 'free_included': false, 'tier_label': '进阶模块', 'price_hint': '按需订阅解锁（实时资费见官网）', 'unlocked': false, 'enabled': false, 'desc': '卖方一致预期、盈利预测与机构调研纪要'},
+        {'code': 'intraday', 'tag': 'INTRA', 'name': '日内分时行情', 'ops': 8, 'free_included': false, 'tier_label': '进阶模块', 'price_hint': '按需订阅解锁（实时资费见官网）', 'unlocked': false, 'enabled': false, 'desc': '分钟级价格快照与日内成交量额，支持日内风控监控'},
       ],
       'channels': [
         {'id': 'c_basic', 'code': 'basic', 'tag': 'BASIC', 'name': '基础行情', 'ops': 27, 'rate': '27 接口', 'status': 'idle', 'unlocked': true, 'enabled': true, 'free_included': true, 'sub': '免费版已接通 · 待命'},
-        {'id': 'c_financial', 'code': 'financial', 'tag': 'FIN', 'name': '财务与基本面', 'ops': 41, 'rate': '41 接口', 'status': 'locked', 'unlocked': false, 'enabled': false, 'free_included': false, 'sub': '未开通 · +¥15/月 · 填 Key 解锁'},
-        {'id': 'c_index_sector', 'code': 'index_sector', 'tag': 'IDX', 'name': '指数与板块', 'ops': 35, 'rate': '35 接口', 'status': 'locked', 'unlocked': false, 'enabled': false, 'free_included': false, 'sub': '未开通 · +¥15/月 · 填 Key 解锁'},
-        {'id': 'c_capital', 'code': 'capital', 'tag': 'CAP', 'name': '资金与交易', 'ops': 14, 'rate': '14 接口', 'status': 'locked', 'unlocked': false, 'enabled': false, 'free_included': false, 'sub': '未开通 · +¥15/月 · 填 Key 解锁'},
-        {'id': 'c_valuation', 'code': 'valuation', 'tag': 'VAL', 'name': '估值与因子', 'ops': 12, 'rate': '12 接口', 'status': 'locked', 'unlocked': false, 'enabled': false, 'free_included': false, 'sub': '未开通 · +¥15/月 · 填 Key 解锁'},
-        {'id': 'c_fund', 'code': 'fund', 'tag': 'FUND', 'name': '基金与 ETF', 'ops': 50, 'rate': '50 接口', 'status': 'locked', 'unlocked': false, 'enabled': false, 'free_included': false, 'sub': '未开通 · +¥15/月 · 填 Key 解锁'},
-        {'id': 'c_research', 'code': 'research', 'tag': 'RES', 'name': '一致预期与评级', 'ops': 10, 'rate': '10 接口', 'status': 'locked', 'unlocked': false, 'enabled': false, 'free_included': false, 'sub': '未开通 · +¥29/月 · 填 Key 解锁'},
-        {'id': 'c_intraday', 'code': 'intraday', 'tag': 'INTRA', 'name': '日内分时行情', 'ops': 8, 'rate': '8 接口', 'status': 'locked', 'unlocked': false, 'enabled': false, 'free_included': false, 'sub': '未开通 · +¥39/月 · 填 Key 解锁'},
+        {'id': 'c_financial', 'code': 'financial', 'tag': 'FIN', 'name': '财务与基本面', 'ops': 41, 'rate': '41 接口', 'status': 'locked', 'unlocked': false, 'enabled': false, 'free_included': false, 'sub': '未开通 · 按需订阅解锁（实时资费见官网）'},
+        {'id': 'c_index_sector', 'code': 'index_sector', 'tag': 'IDX', 'name': '指数与板块', 'ops': 35, 'rate': '35 接口', 'status': 'locked', 'unlocked': false, 'enabled': false, 'free_included': false, 'sub': '未开通 · 按需订阅解锁（实时资费见官网）'},
+        {'id': 'c_capital', 'code': 'capital', 'tag': 'CAP', 'name': '资金与交易', 'ops': 14, 'rate': '14 接口', 'status': 'locked', 'unlocked': false, 'enabled': false, 'free_included': false, 'sub': '未开通 · 按需订阅解锁（实时资费见官网）'},
+        {'id': 'c_valuation', 'code': 'valuation', 'tag': 'VAL', 'name': '估值与因子', 'ops': 12, 'rate': '12 接口', 'status': 'locked', 'unlocked': false, 'enabled': false, 'free_included': false, 'sub': '未开通 · 按需订阅解锁（实时资费见官网）'},
+        {'id': 'c_fund', 'code': 'fund', 'tag': 'FUND', 'name': '基金与 ETF', 'ops': 50, 'rate': '50 接口', 'status': 'locked', 'unlocked': false, 'enabled': false, 'free_included': false, 'sub': '未开通 · 按需订阅解锁（实时资费见官网）'},
+        {'id': 'c_research', 'code': 'research', 'tag': 'RES', 'name': '一致预期与评级', 'ops': 10, 'rate': '10 接口', 'status': 'locked', 'unlocked': false, 'enabled': false, 'free_included': false, 'sub': '未开通 · 按需订阅解锁（实时资费见官网）'},
+        {'id': 'c_intraday', 'code': 'intraday', 'tag': 'INTRA', 'name': '日内分时行情', 'ops': 8, 'rate': '8 接口', 'status': 'locked', 'unlocked': false, 'enabled': false, 'free_included': false, 'sub': '未开通 · 按需订阅解锁（实时资费见官网）'},
       ],
     };
     symbolPool = [
-      {'symbol': 'XSHG:510300', 'name': '沪深300ETF', 'category': '宽基主仓', 'source': 'manual', 'price': '3.982', 'chg': '-0.35%', 'is_neg': true},
-      {'symbol': 'XSHG:600519', 'name': '贵州茅台', 'category': '核心个股', 'source': 'research', 'price': '1542.00', 'chg': '+1.42%', 'is_neg': false},
-      {'symbol': 'XSHE:300750', 'name': '宁德时代', 'category': '核心个股', 'source': 'research', 'price': '258.40', 'chg': '+2.15%', 'is_neg': false},
+      {'symbol': 'XSHG:600519', 'name': '贵州茅台', 'category': '核心个股', 'source': 'research', 'price': '—', 'chg': '—', 'is_neg': false},
+      {'symbol': 'XSHG:600036', 'name': '招商银行', 'category': '金融蓝筹', 'source': 'manual', 'price': '—', 'chg': '—', 'is_neg': false},
+      {'symbol': 'XSHE:300750', 'name': '宁德时代', 'category': '核心个股', 'source': 'research', 'price': '—', 'chg': '—', 'is_neg': false},
     ];
     researchExperts = [
       {'id': 'e_tech', 'name': '量价与技术分析师', 'role_desc': '均线动量 · 波动率与支撑压力', 'model': 'DeepSeek-R1', 'enabled': true, 'required_module': 'basic', 'module_name': '基础行情', 'module_unlocked': true, 'module_enabled': true, 'awake': true},
@@ -1396,7 +1531,7 @@ class StudioStore extends ChangeNotifier {
         'round': round,
         'max_rounds': maxRounds,
         'symbol': symbol,
-        'prompt_dna': promptDna,
+        'prompt_dna': compilePromptDna(promptDna),
         'user_instruction': userInstruction,
         'current_code': currentCode,
         'strategy_kind': strategyKind,
@@ -1478,6 +1613,17 @@ class StudioStore extends ChangeNotifier {
       showToast('请先运行一次本地回测并过闸再铸卡');
       return null;
     }
+    final ds = '${bt['data_source'] ?? ''}';
+    final eng = '${bt['signal_engine'] ?? ''}';
+    if (bt['can_mint'] == false ||
+        ds == 'synthetic_demo' ||
+        eng == 'python_missing' ||
+        eng == 'python_sandbox_error' ||
+        bt['lookahead_clean'] == false) {
+      final reason = '${bt['cap_reason'] ?? bt['error_message'] ?? '当前回测结果属于离线合成数据或未通过沙箱因果校验，已禁止铸卡'}';
+      showToast('拦截铸卡：$reason');
+      return null;
+    }
     try {
       final gatesRes = objects(bt['gate_results']);
       final closedRes = gatesRes.where((g) => g['skipped'] != true).toList();
@@ -1486,21 +1632,27 @@ class StudioStore extends ChangeNotifier {
       final gatesLabel = skippedCnt > 0
           ? '$passCnt/${closedRes.length} 过闸（$skippedCnt 敞开）'
           : '$passCnt/${closedRes.length} 全过闸';
+      final compiledDna = compilePromptDna(promptDna);
       final res = await api.request('/api/v2/lab/forge', method: 'POST', body: {
         'name': name,
-        'prompt_dna': promptDna,
+        'prompt_dna': compiledDna,
         'models': models,
         'code': code,
         'data_deps': dataDeps,
         'market_scope': marketScope,
-        'tier': bt['suggested_tier'] ?? 'S',
-        'cagr': bt['cagr_pct'] ?? 12.0,
-        'oos_sharpe': bt['oos_sharpe'] ?? 1.2,
-        'max_dd': bt['max_drawdown_pct'] ?? -8.5,
-        'corr': bt['corr_estimate'] ?? 0.25,
+        'tier': bt['suggested_tier'] ?? 'B',
+        'cagr': bt['cagr_pct'] ?? 0.0,
+        'oos_sharpe': bt['oos_sharpe'] ?? 0.0,
+        'max_dd': bt['max_drawdown_pct'] ?? 0.0,
+        'corr': bt['corr_estimate'] ?? 0.0,
         'gates_label': gatesLabel,
         'params': bt['param_count'] ?? 3,
         'custom_gates': customGates,
+        if (bt['evidence_level'] != null) 'evidence_level': bt['evidence_level'],
+        if (bt['bar_count'] != null) 'bar_count': bt['bar_count'],
+        if (bt['date_range'] != null) 'date_range': bt['date_range'],
+        if (bt['server_trial_count'] != null) 'server_trial_count': bt['server_trial_count'],
+        if (bt['cap_reason'] != null) 'cap_reason': bt['cap_reason'],
         if (bt['annual_returns'] is List) 'annual_returns': bt['annual_returns'],
         if (bt['curve'] is List)
           'spark_points': objects(bt['curve']).map((pt) => (pt['strategy_nav'] as num? ?? 1.0).toDouble()).toList(),
@@ -1508,7 +1660,7 @@ class StudioStore extends ChangeNotifier {
       strategies = objects(res['strategies']);
       await _refreshBootstrapSoft();
       if (!silentToast) {
-        showToast('✦ 过闸成功！「$name」已直接入库策略资产库');
+        showToast('✦ 证据验印通过！「$name」已直接入库策略资产库');
       }
       notifyListeners();
       return '${res['id'] ?? ''}';
@@ -2019,25 +2171,348 @@ class StudioStore extends ChangeNotifier {
     }
   }
 
-  /// 本机离线导入券商 CSV 交割单并与影子盘订单执行滑点/费用偏差对账。
-  Future<JsonMap?> reconcileBrokerCsv(String csvText) async {
+  /// 本机离线导入券商 CSV 交割单并与影子盘订单执行滑点/费用偏差对账（支持示例隔离，示例不污染真实归因表）。
+  Future<JsonMap?> reconcileBrokerCsv(String csvText, {bool isDemo = false}) async {
+    final trimmed = csvText.trim();
+    if (trimmed.isEmpty) {
+      showToast('请先粘贴或选择有效的券商交割单 CSV 内容后再执行对账');
+      return null;
+    }
     try {
       final res = await api.request('/api/v2/ledger/reconcile/import', method: 'POST', body: {
-        'csv_text': csvText,
+        'csv_text': trimmed,
+        'is_demo': isDemo,
+        'demo_only': isDemo,
       });
       if (res['report'] is JsonMap) {
-        latestBrokerReconcile = Map<String, dynamic>.from(res['report'] as JsonMap);
-        unawaited(_refreshBootstrapSoft());
+        final report = Map<String, dynamic>.from(res['report'] as JsonMap);
+        if (isDemo) {
+          report['is_demo'] = true;
+        }
+        latestBrokerReconcile = report;
+        if (!isDemo) {
+          unawaited(_refreshBootstrapSoft());
+        }
         notifyListeners();
         final rate = latestBrokerReconcile!['match_rate_pct'] ?? 0;
         final slip = latestBrokerReconcile!['avg_slippage_bps'] ?? 0;
-        showToast('✓ 交割单偏差对账完成（匹配率 $rate% · 平均滑点 $slip bps · 已沉淀归因日志）');
+        showToast(
+          isDemo
+              ? '✓ 示例对账演示完成（匹配率 $rate% · 平均滑点 $slip bps · 未写入你的真实归因日志）'
+              : '✓ 交割单偏差对账完成（匹配率 $rate% · 平均滑点 $slip bps · 已沉淀归因日志）',
+        );
         return latestBrokerReconcile;
       }
       return null;
     } catch (e) {
       showToast('交割单对账失败：$e');
       return null;
+    }
+  }
+
+  // ==================== 支柱 ①：我的个人交易宪法（Constitution） ====================
+
+  Future<void> loadConstitution({bool silent = false}) async {
+    try {
+      final res = await api.request('/api/v2/constitution');
+      _applyConstitutionPayload(res);
+      notifyListeners();
+    } catch (e) {
+      if (!silent) showToast('读取交易宪法失败：$e');
+    }
+  }
+
+  Future<bool> saveConstitution(JsonMap patch, {bool silentToast = false}) async {
+    final next = Map<String, dynamic>.from(constitution)..addAll(patch);
+    // 兼容后端可能使用的同义布尔字段
+    next['forbid_beijing'] = next['forbid_bse'] == true;
+    next['forbid_sub_new'] = next['forbid_sub_new_60d'] != false;
+    constitution = next;
+    notifyListeners();
+    try {
+      final res = await api.request('/api/v2/constitution', method: 'PUT', body: next);
+      _applyConstitutionPayload(res);
+      notifyListeners();
+      if (!silentToast) {
+        showToast('✓ 个人交易宪法已保存并全局生效（AI 策略生成与回测风控已同步硬约束）');
+      }
+      return true;
+    } catch (e) {
+      if (!silentToast) {
+        showToast('✓ 已更新当前会话个人交易宪法（离线提示：$e）');
+      }
+      return false;
+    }
+  }
+
+  Future<bool> addConstitutionBlacklist({
+    required String symbol,
+    required String name,
+    String reason = '',
+  }) async {
+    final normSym = stockSymbol(symbol);
+    if (normSym.isEmpty) {
+      showToast('请输入有效的禁买标的代码');
+      return false;
+    }
+    final cleanName = name.trim().isEmpty ? normSym : name.trim();
+    final cleanReason = reason.trim().isEmpty ? '个人能力圈回避' : reason.trim();
+    try {
+      final res = await api.request('/api/v2/constitution/blacklist', method: 'POST', body: {
+        'symbol': normSym,
+        'name': cleanName,
+        'reason': cleanReason,
+      });
+      _applyConstitutionPayload(res);
+      if (!objects(constitution['blacklist']).any((b) => '${b['symbol']}' == normSym)) {
+        final list = List<JsonMap>.from(objects(constitution['blacklist']));
+        list.insert(0, {'symbol': normSym, 'name': cleanName, 'reason': cleanReason});
+        constitution['blacklist'] = list;
+      }
+      notifyListeners();
+      showToast('✓ 已将 $cleanName（$normSym）加入个人交易宪法禁买黑名单');
+      return true;
+    } catch (_) {
+      final list = List<JsonMap>.from(objects(constitution['blacklist']));
+      list.removeWhere((b) => '${b['symbol']}' == normSym);
+      list.insert(0, {'symbol': normSym, 'name': cleanName, 'reason': cleanReason});
+      constitution['blacklist'] = list;
+      notifyListeners();
+      showToast('✓ 已将 $cleanName（$normSym）加入禁买黑名单');
+      return true;
+    }
+  }
+
+  Future<void> removeConstitutionBlacklist(String symbol) async {
+    final list = List<JsonMap>.from(objects(constitution['blacklist']))
+      ..removeWhere((b) => '${b['symbol']}' == symbol);
+    constitution['blacklist'] = list;
+    notifyListeners();
+    try {
+      final res = await api.request(
+        '/api/v2/constitution/blacklist/${Uri.encodeComponent(symbol)}',
+        method: 'DELETE',
+      );
+      _applyConstitutionPayload(res);
+      notifyListeners();
+    } catch (_) {
+      try {
+        final res = await api.request(
+          '/api/v2/constitution/blacklist',
+          method: 'DELETE',
+          body: {'symbol': symbol},
+        );
+        _applyConstitutionPayload(res);
+        notifyListeners();
+      } catch (_) {}
+    }
+    showToast('已从禁买黑名单移除 $symbol');
+  }
+
+  Future<bool> addConstitutionRule(
+    String ruleText, {
+    String source = '手动立规',
+  }) async {
+    final clean = ruleText.trim();
+    if (clean.isEmpty) {
+      showToast('请输入有效的交易铁律内容');
+      return false;
+    }
+    try {
+      final res = await api.request('/api/v2/constitution/rules', method: 'POST', body: {
+        'text': clean,
+        'rule_text': clean,
+        'content': clean,
+        'source': source,
+        'enabled': true,
+      });
+      _applyConstitutionPayload(res);
+      final existing = objects(constitution['rules']);
+      if (!existing.any((r) => '${r['text'] ?? r['rule_text'] ?? r['content'] ?? ''}'.trim() == clean)) {
+        existing.insert(0, {
+          'id': 'rule_${DateTime.now().millisecondsSinceEpoch}',
+          'text': clean,
+          'source': source,
+          'enabled': true,
+          'trigger_count': 0,
+        });
+        constitution['rules'] = existing;
+      }
+      notifyListeners();
+      showToast('✓ 新铁律已写入你的交易宪法并即刻生效（来源：$source）');
+      return true;
+    } catch (_) {
+      final existing = List<JsonMap>.from(objects(constitution['rules']));
+      existing.insert(0, {
+        'id': 'rule_${DateTime.now().millisecondsSinceEpoch}',
+        'text': clean,
+        'source': source,
+        'enabled': true,
+        'trigger_count': 0,
+      });
+      constitution['rules'] = existing;
+      notifyListeners();
+      showToast('✓ 新铁律已写入你的交易宪法并即刻生效（来源：$source）');
+      return true;
+    }
+  }
+
+  Future<void> toggleConstitutionRule(String ruleId, bool enabled) async {
+    final rules = List<JsonMap>.from(objects(constitution['rules']));
+    for (var i = 0; i < rules.length; i++) {
+      if ('${rules[i]['id']}' == ruleId) {
+        rules[i] = {...rules[i], 'enabled': enabled};
+        break;
+      }
+    }
+    constitution['rules'] = rules;
+    notifyListeners();
+    try {
+      final res = await api.request(
+        '/api/v2/constitution/rules/${Uri.encodeComponent(ruleId)}',
+        method: 'PUT',
+        body: {'id': ruleId, 'enabled': enabled},
+      );
+      _applyConstitutionPayload(res);
+      notifyListeners();
+    } catch (_) {
+      try {
+        await api.request('/api/v2/constitution', method: 'PUT', body: constitution);
+      } catch (_) {}
+    }
+    showToast(enabled ? '✓ 已启用该条个人交易铁律' : '已暂停该条个人交易铁律');
+  }
+
+  Future<void> deleteConstitutionRule(String ruleId) async {
+    final rules = List<JsonMap>.from(objects(constitution['rules']))
+      ..removeWhere((r) => '${r['id']}' == ruleId);
+    constitution['rules'] = rules;
+    notifyListeners();
+    try {
+      final res = await api.request(
+        '/api/v2/constitution/rules/${Uri.encodeComponent(ruleId)}',
+        method: 'DELETE',
+      );
+      _applyConstitutionPayload(res);
+      notifyListeners();
+    } catch (_) {
+      try {
+        await api.request(
+          '/api/v2/constitution/rules',
+          method: 'DELETE',
+          body: {'id': ruleId},
+        );
+      } catch (_) {}
+    }
+    showToast('已从个人交易宪法移除该条规则');
+  }
+
+  Future<String> previewCompiledConstitutionPrompt({String? template}) async {
+    final sampleTemplate = (template != null && template.trim().isNotEmpty)
+        ? template.trim()
+        : '你是一名严格恪守用户个人交易宪法的确定性 A 股量化策略工程师。\n'
+            '【生效市场规则】{{市场规则}}\n'
+            '【账户风控红线】{{风控红线}}\n'
+            '【完整个人交易宪法硬约束】{{交易宪法}}\n'
+            '所有生成的策略信号与仓位建议必须 100% 满足上述宪法边界，严禁触碰禁买黑名单，严禁引入未来函数。';
+    try {
+      final res = await api.request('/api/v2/constitution/compile-preview', method: 'POST', body: {
+        'template': sampleTemplate,
+        'prompt': sampleTemplate,
+      });
+      final compiled = '${res['compiled_prompt'] ?? res['system_prompt'] ?? res['preview'] ?? res['prompt'] ?? ''}'.trim();
+      if (compiled.isNotEmpty) return compiled;
+    } catch (_) {}
+    return compilePromptDna(sampleTemplate);
+  }
+
+  // ==================== BYOD：本地自有 CSV / Parquet 行情适配器 ====================
+
+  Future<void> loadByodStatus({bool silent = false}) async {
+    try {
+      final res = await api.request('/api/v2/data-hub/byod');
+      byodStatus = res['byod'] is JsonMap
+          ? Map<String, dynamic>.from(res['byod'] as JsonMap)
+          : Map<String, dynamic>.from(res);
+      notifyListeners();
+    } catch (e) {
+      if (!silent) showToast('读取本地自有行情状态失败：$e');
+    }
+  }
+
+  Future<bool> configureByodDirectory(String directoryPath) async {
+    final clean = directoryPath.trim();
+    if (clean.isEmpty) {
+      showToast('请输入有效的本地 CSV / Parquet 行情目录路径');
+      return false;
+    }
+    try {
+      final res = await api.request('/api/v2/data-hub/byod/configure', method: 'POST', body: {
+        'directory': clean,
+        'dir_path': clean,
+        'path': clean,
+        'enabled': true,
+      });
+      byodStatus = res['byod'] is JsonMap
+          ? Map<String, dynamic>.from(res['byod'] as JsonMap)
+          : Map<String, dynamic>.from(res);
+      await syncAllStatePreservingUi();
+      final cnt = byodStatus['symbol_count'] ?? byodStatus['mounted_symbols'] ?? objects(byodStatus['items']).length;
+      showToast('✓ 本地自有行情目录挂载成功（已识别 $cnt 只本地标的）');
+      return true;
+    } catch (e) {
+      showToast('挂载本地目录失败：$e');
+      return false;
+    }
+  }
+
+  Future<bool> importByodCsv({
+    required String symbol,
+    required String name,
+    required String csvText,
+    String filename = '',
+  }) async {
+    final normSym = stockSymbol(symbol);
+    if (normSym.isEmpty) {
+      showToast('请输入标的代码（如 600519 或 XSHG:600519）');
+      return false;
+    }
+    final trimmedCsv = csvText.trim();
+    if (trimmedCsv.isEmpty) {
+      showToast('所选 CSV 文件内容为空，请检查标准列（date,open,high,low,close,volume）');
+      return false;
+    }
+    final cleanName = name.trim().isEmpty ? normSym : name.trim();
+    try {
+      final res = await api.request('/api/v2/data-hub/byod/import-csv', method: 'POST', body: {
+        'symbol': normSym,
+        'name': cleanName,
+        'csv_text': trimmedCsv,
+        if (filename.isNotEmpty) 'filename': filename,
+      });
+      byodStatus = res['byod'] is JsonMap
+          ? Map<String, dynamic>.from(res['byod'] as JsonMap)
+          : Map<String, dynamic>.from(res);
+      await syncAllStatePreservingUi();
+      showToast('✓ 已导入本地行情 $cleanName（$normSym）至 BYOD 本地数据层');
+      return true;
+    } catch (e) {
+      showToast('导入本地 CSV 失败：$e');
+      return false;
+    }
+  }
+
+  Future<void> clearByodMount() async {
+    try {
+      final res = await api.request('/api/v2/data-hub/byod', method: 'DELETE');
+      byodStatus = res['byod'] is JsonMap
+          ? Map<String, dynamic>.from(res['byod'] as JsonMap)
+          : <String, dynamic>{};
+      await syncAllStatePreservingUi();
+      notifyListeners();
+      showToast('已卸载本地自有行情（BYOD）挂载');
+    } catch (e) {
+      showToast('卸载本地挂载失败：$e');
     }
   }
 
@@ -2320,7 +2795,11 @@ class StudioStore extends ChangeNotifier {
       });
       providers = objects(res['providers']);
       await syncAllStatePreservingUi();
-      showToast(clearKey ? '已清除该模型网关本机 API Key（状态已重置为待测试）' : '✓ 模型网关配置已落盘本机（0o600 · 请执行连通测试验证）');
+      showToast(
+        clearKey
+            ? '已清除该模型网关本机 API Key（状态已重置为待测试）'
+            : '✓ 模型网关配置已落盘本机（$secretStorageLabel · 请执行连通测试验证）',
+      );
       return true;
     } catch (e) {
       showToast('$e');
@@ -2502,18 +2981,28 @@ class StudioStore extends ChangeNotifier {
     }
   }
 
-  Future<void> saveSparkDataKey(String key) async {
+  Future<void> saveSparkDataKey(String key, {bool clearKey = false}) async {
+    final trimmed = key.trim();
+    if (!clearKey && trimmed.isEmpty) {
+      showToast('请输入有效的 SparkData API Key 后再点击保存；如需切回免 Key 模式请使用「清除 Key」');
+      return;
+    }
     _bumpConfigRevision();
     try {
-      final trimmed = key.trim();
-      await api.request('/api/v1/settings', method: 'PUT', body: trimmed.isEmpty ? {'clear_market_key': true} : {'market_key': trimmed});
+      await api.request(
+        '/api/v1/settings',
+        method: 'PUT',
+        body: (clearKey || trimmed.isEmpty) ? {'clear_market_key': true} : {'market_key': trimmed},
+      );
       await syncDataHub();
       await syncAllStatePreservingUi();
       final unlockedCount = objects(dataHub['modules']).where((m) => m['unlocked'] == true).length;
       final totalCount = objects(dataHub['modules']).length;
-      showToast(trimmed.isEmpty
-          ? '已切回免 Key 公开预览模式（局部开通 1/8）'
-          : '✓ SparkData API Key 已核验落盘（已开通 $unlockedCount/$totalCount 个模块）');
+      showToast(
+        (clearKey || trimmed.isEmpty)
+            ? '已切回免 Key 公开预览模式（局部开通 1/8）'
+            : '✓ SparkData API Key 已核验保存（$secretStorageLabel · 已开通 $unlockedCount/$totalCount 个模块）',
+      );
     } catch (e) {
       showToast('$e');
     }
@@ -2566,6 +3055,18 @@ class StudioStore extends ChangeNotifier {
     bool? notifyRules,
     bool? notifyDailySummary,
   }) async {
+    final isExplicitUrlSave = url != null && !clearUrl;
+    final hasExistingUrl = '${webhookConfig['url_masked'] ?? webhookConfig['url'] ?? ''}'.trim().isNotEmpty ||
+        webhookConfig['configured'] == true;
+    if (isExplicitUrlSave &&
+        url.trim().isEmpty &&
+        !hasExistingUrl &&
+        enabled == null &&
+        notifyRules == null &&
+        notifyDailySummary == null) {
+      showToast('请输入有效的 Webhook 接收地址后再保存');
+      return false;
+    }
     try {
       final body = <String, dynamic>{};
       if (channel != null) body['channel'] = channel;
@@ -2580,7 +3081,11 @@ class StudioStore extends ChangeNotifier {
       final res = await api.request('/api/v2/settings/webhook', method: 'PUT', body: body);
       webhookConfig = Map<String, dynamic>.from(res);
       await syncAllStatePreservingUi();
-      showToast(clearUrl ? '✓ 已清除本机 Webhook 配置' : '✓ L1 本机 Webhook 通知配置已加密落盘 (0o600)');
+      showToast(
+        clearUrl
+            ? '✓ 已清除本机 Webhook 配置'
+            : '✓ L1 本机 Webhook 通知配置已保存（$secretStorageLabel）',
+      );
       return true;
     } catch (e) {
       showToast('Webhook 保存失败：$e');
@@ -2629,7 +3134,7 @@ class StudioStore extends ChangeNotifier {
       final res = await api.request('/api/v2/lab/bounded-jobs', method: 'POST', body: {
         'symbol': symbol,
         'strategy_name': strategyName,
-        'prompt_dna': promptDna,
+        'prompt_dna': compilePromptDna(promptDna),
         'user_instruction': userInstruction,
         'current_code': currentCode,
         'strategy_kind': strategyKind,
@@ -2770,6 +3275,7 @@ class StudioStore extends ChangeNotifier {
 
   @override
   void dispose() {
+    _hashRouter.stopListening();
     _sessionLease.stop();
     _stopBoundedPoller();
     _stopResearchPoller();

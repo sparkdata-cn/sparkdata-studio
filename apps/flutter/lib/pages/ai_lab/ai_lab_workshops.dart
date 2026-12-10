@@ -8,7 +8,6 @@ extension _AiLabWorkshops on _AiLabPageState {
       _update(() => _hcError = '请先粘贴或上传您的 Python 策略脚本，或点击「📋 标准模板」体验。');
       return;
     }
-    final sw = Stopwatch()..start();
     _update(() {
       _hcRunning = true;
       _hcError = null;
@@ -26,19 +25,17 @@ extension _AiLabWorkshops on _AiLabPageState {
         dataModules: activeMods,
         commit: _hcAutoMint,
       );
-      final remain = 850 - sw.elapsedMilliseconds;
-      if (remain > 0) {
-        await Future<void>.delayed(Duration(milliseconds: remain));
-      }
       if (!mounted) return;
       _codeCtrl.text = code;
+      final outMap = res['outcome'] is JsonMap ? res['outcome'] as JsonMap : null;
+      final mintable = _isResultMintable(outMap ?? res, outerRes: res);
       _update(() {
         _hcRunning = false;
         _hcResult = res;
-        if (res['can_mint'] == true) {
+        if (mintable) {
           _hcRevealNonce += 1;
         } else {
-          _hcError = '${res['reject_reason'] ?? '隔离沙箱拦截，未满足铸卡安全条件'}';
+          _hcError = _resolveMintBlockReason(outMap ?? res, outerRes: res);
         }
       });
     } catch (e) {
@@ -362,11 +359,11 @@ extension _AiLabWorkshops on _AiLabPageState {
     );
   }
 
-  /// 手搓卡牌右栏（4 步契约指引 / 流光进度条 / 红框安全拦截 / 3D 翻牌铸卡 + 6 闸门体检单）。
+  /// 手搓卡牌右栏（4 步契约指引 / 沙箱进度条 / 证据受限真实原因拦截 / 策略证据验印 + 6 闸门体检单）。
   Widget _buildHandcraftRightPanel(StudioPalette p, StudioStore s, {bool embedded = false}) {
     final res = _hcResult;
-    final canMint = res?['can_mint'] == true;
     final out = res?['outcome'] is JsonMap ? res!['outcome'] as JsonMap : null;
+    final canMint = res != null && _isResultMintable(out ?? res, outerRes: res);
     final gates = objects(out?['gate_results']);
     final committedId = '${res?['committed_id'] ?? ''}';
     final mintedCard = res?['minted_card'] is JsonMap ? res!['minted_card'] as JsonMap : null;
@@ -374,15 +371,21 @@ extension _AiLabWorkshops on _AiLabPageState {
     final body = Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               Wrap(
                 spacing: 8,
+                runSpacing: 5,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  Text('🏅 手搓策略鉴定单 & 3D 抽卡台', style: TextStyle(fontSize: 14.6, fontWeight: FontWeight.w800, color: p.textPrimary)),
-                  MiniTag.tone(p, 'AST · 无未来函数 · 6 闸门定级', 'gold'),
+                  Text('🏅 手搓策略鉴定单 & 策略证据验印台', style: TextStyle(fontSize: 14.6, fontWeight: FontWeight.w800, color: p.textPrimary)),
+                  MiniTag.tone(p, 'AST · 无未来函数 · 证据定级', 'gold'),
+                  ConceptTooltip(p: p, term: '证据等级'),
+                  ConceptTooltip(p: p, term: 'PIT'),
                 ],
               ),
               if (res != null && canMint)
@@ -404,7 +407,7 @@ extension _AiLabWorkshops on _AiLabPageState {
                 '① AST 静态白名单扫描（拦截越权模块与反射逃逸）',
                 '② bars[:-10] 因果差分检测（严防未来函数穿帮）',
                 '③ A 股 T+1 / 涨跌停 / 停牌 / 滑点 / 印花税撮合',
-                '④ 6 重硬闸门 + DSR 防过拟合定级与铸卡入库',
+                '④ 6 重硬闸门 + DSR 防过拟合定级与策略证据验印',
               ],
             ),
             const SizedBox(height: 14),
@@ -416,11 +419,11 @@ extension _AiLabWorkshops on _AiLabPageState {
                 border: Border.all(color: p.violetLine),
               ),
               child: Text(
-                '正在隔离 Python 子进程中真实跑通您的手搓脚本（零环境变量密钥透传 · 15s 超时保护），鉴定完成后将立即呈现客观评级与 3D 典藏卡…',
+                '正在隔离 Python 子进程中真实跑通您的手搓脚本（零环境变量密钥透传 · 15s 超时保护），鉴定完成后将立即呈现证据链指标与策略证据验印结果…',
                 style: TextStyle(fontSize: 12, color: p.textSecondary, height: 1.5),
               ),
             ),
-          ] else if (_hcError != null) ...[
+          ] else if (_hcError != null || (res != null && !canMint)) ...[
             Container(
               padding: const EdgeInsets.all(14),
               decoration: BoxDecoration(
@@ -435,14 +438,23 @@ extension _AiLabWorkshops on _AiLabPageState {
                     children: [
                       PulsingBeacon(color: p.coral, size: 7),
                       const SizedBox(width: 8),
-                      Text('🚨 隔离沙箱拦截 / 禁止铸卡入库', style: TextStyle(fontSize: 13.2, fontWeight: FontWeight.w900, color: p.coral)),
+                      Expanded(
+                        child: Text(
+                          '🚨 证据与安全门禁拦截（已禁止铸卡入库）',
+                          style: TextStyle(fontSize: 13.2, fontWeight: FontWeight.w900, color: p.coral),
+                        ),
+                      ),
                     ],
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    _hcError!,
+                    _hcError ?? _resolveMintBlockReason(out ?? res, outerRes: res),
                     style: TextStyle(fontSize: 12.2, fontWeight: FontWeight.w700, color: p.isDark ? const Color(0xFFFFE4E6) : p.textPrimary, height: 1.5),
                   ),
+                  if (res != null) ...[
+                    const SizedBox(height: 10),
+                    _buildEvidenceChainStrip(p, out ?? res, outerRes: res),
+                  ],
                   const SizedBox(height: 12),
                   Wrap(
                     spacing: 8,
@@ -450,12 +462,18 @@ extension _AiLabWorkshops on _AiLabPageState {
                     children: [
                       StudioBtn(
                         p: p,
+                        label: '🚫 铸卡按钮已禁用（证据未达标）',
+                        onTap: null,
+                      ),
+                      StudioBtn(
+                        p: p,
                         label: '🤖 送入「03 策略闯关」让 AI 帮我修复 →',
                         variant: 'cta',
                         onTap: () {
+                          final reason = _hcError ?? _resolveMintBlockReason(out ?? res, outerRes: res);
                           _update(() {
                             _codeCtrl.text = _hcCodeCtrl.text;
-                            _chatCtrl.text = '请帮我修复这段手搓脚本的拦截问题并冲刺 6 闸门：$_hcError';
+                            _chatCtrl.text = '请帮我修复这段手搓脚本的拦截问题并冲刺 6 闸门：$reason';
                             _dnaMode = 'lego';
                           });
                           s.showToast('✓ 已把源码与诊断送入对话区，点击「▶ 启动有界研发」即可让 AI 自动修复闯关');
@@ -476,6 +494,8 @@ extension _AiLabWorkshops on _AiLabPageState {
               ),
             ),
           ] else if (res != null && canMint && out != null) ...[
+            _buildEvidenceChainStrip(p, out, outerRes: res),
+            const SizedBox(height: 10),
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8.5),
               decoration: BoxDecoration(
@@ -653,7 +673,7 @@ extension _AiLabWorkshops on _AiLabPageState {
                   const SizedBox(height: 8),
                   _traceRow(p, '③ 真实 A 股 T+1 / 涨跌停 / 停牌 / 滑点与佣金印花税撮合', '0 额度消耗', p.emerald),
                   const SizedBox(height: 8),
-                  _traceRow(p, '④ 6 重硬闸门 + DSR 客观 6 阶定级（B / A / S / SS / SSS）并 3D 翻牌铸卡入库', '🛠 手搓原创', p.gold),
+                  _traceRow(p, '④ 6 重硬闸门 + DSR 客观证据定级（B / A / S / SS / SSS）并执行策略证据验印入库', '🛠 手搓原创', p.gold),
                 ],
               ),
             ),
@@ -714,12 +734,19 @@ extension _AiLabWorkshops on _AiLabPageState {
         commit: _pfAutoMint,
       );
       if (!mounted) return;
-      final canMint = res['can_mint'] == true;
-      final reject = '${res['reject_reason'] ?? ''}'.trim();
+      final mintable = _isResultMintable(
+        res['outcome'] is JsonMap ? res['outcome'] as JsonMap : res,
+        outerRes: res,
+      );
       _update(() {
         _pfRunning = false;
         _pfResult = res;
-        _pfError = canMint ? null : (reject.isNotEmpty ? reject : '沙箱安全校验未通过，已禁止铸卡');
+        _pfError = mintable
+            ? null
+            : _resolveMintBlockReason(
+                res['outcome'] is JsonMap ? res['outcome'] as JsonMap : res,
+                outerRes: res,
+              );
         _pfRevealNonce += 1;
       });
     } catch (e) {
@@ -791,7 +818,19 @@ extension _AiLabWorkshops on _AiLabPageState {
             const SizedBox(width: 8),
             Wrap(
               spacing: 6,
+              runSpacing: 4,
               children: [
+                InkWell(
+                  onTap: _pfRunning
+                      ? null
+                      : () => _update(() {
+                            _pfSelectedSymbols
+                              ..clear()
+                              ..addAll(const ['XSHG:600519', 'XSHG:600036', 'XSHG:600900']);
+                            _pfTopK = 2;
+                          }),
+                  child: Text('免Key白名单3篮', style: TextStyle(fontSize: 10.8, fontWeight: FontWeight.w700, color: p.emerald)),
+                ),
                 InkWell(
                   onTap: _pfRunning
                       ? null
@@ -1124,8 +1163,8 @@ extension _AiLabWorkshops on _AiLabPageState {
   /// 多标的轮动右栏（双轨净值曲线 vs 等权基准 + 各标的收益贡献条 + 3D 翻牌铸卡）。
   Widget _buildPortfolioRightPanel(StudioPalette p, StudioStore s, {bool embedded = false}) {
     final res = _pfResult;
-    final canMint = res?['can_mint'] == true;
     final out = res?['outcome'] is JsonMap ? res!['outcome'] as JsonMap : null;
+    final canMint = res != null && _isResultMintable(out ?? res, outerRes: res);
     final curveRows = objects(out?['curve']);
     final stratCurve = curveRows.map((pt) => (pt['strategy_nav'] as num? ?? 1.0).toDouble()).toList();
     final benchCurve = curveRows.map((pt) => (pt['benchmark_nav'] as num? ?? 1.0).toDouble()).toList();
@@ -1168,10 +1207,10 @@ extension _AiLabWorkshops on _AiLabPageState {
                 '① 并发拉取多标的日线并按公共交易日交集对齐',
                 '② AST 白名单审查 + 末尾 10 日截断复算严查未来函数',
                 '③ rust_decimal 多标的先卖后买整手撮合与 ETF 免印花税精算',
-                '④ 计算等权基准超额收益、各标的贡献度与 3D 铸卡入库',
+                '④ 计算等权基准超额收益、各标的贡献度与策略证据验印入库',
               ],
             ),
-          ] else if (_pfError != null) ...[
+          ] else if (_pfError != null || (res != null && !canMint)) ...[
             Container(
               padding: const EdgeInsets.all(14),
               decoration: BoxDecoration(
@@ -1186,15 +1225,35 @@ extension _AiLabWorkshops on _AiLabPageState {
                     children: [
                       PulsingBeacon(color: p.coral, size: 7),
                       const SizedBox(width: 8),
-                      Text('🚨 多标的轮动沙箱拦截 / 禁止铸卡', style: TextStyle(fontSize: 13.2, fontWeight: FontWeight.w900, color: p.coral)),
+                      Expanded(
+                        child: Text(
+                          '🚨 多标的轮动证据与安全拦截（已禁止铸卡）',
+                          style: TextStyle(fontSize: 13.2, fontWeight: FontWeight.w900, color: p.coral),
+                        ),
+                      ),
                     ],
                   ),
                   const SizedBox(height: 8),
-                  Text(_pfError!, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.textPrimary, height: 1.5)),
+                  Text(
+                    _pfError ?? _resolveMintBlockReason(out ?? res, outerRes: res),
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.textPrimary, height: 1.5),
+                  ),
+                  if (res != null) ...[
+                    const SizedBox(height: 10),
+                    _buildEvidenceChainStrip(p, out ?? res, outerRes: res),
+                  ],
+                  const SizedBox(height: 10),
+                  StudioBtn(
+                    p: p,
+                    label: '🚫 铸卡按钮已禁用（证据未达标）',
+                    onTap: null,
+                  ),
                 ],
               ),
             ),
           ] else if (res != null && canMint && out != null) ...[
+            _buildEvidenceChainStrip(p, out, outerRes: res),
+            const SizedBox(height: 10),
             Wrap(
               spacing: 6,
               runSpacing: 5,
@@ -1326,7 +1385,7 @@ extension _AiLabWorkshops on _AiLabPageState {
                   const SizedBox(height: 8),
                   _traceRow(p, '③ Rust Decimal 统一资金池先卖后买整手换仓、ETF 免印花税精算', '等权基准对照', p.emerald),
                   const SizedBox(height: 8),
-                  _traceRow(p, '④ 输出各标的收益贡献归因，过审后自动 3D 翻牌铸入策略资产库', '🌐 多标的轮动', p.gold),
+                  _traceRow(p, '④ 输出各标的收益贡献归因，过审后自动执行策略证据验印入库', '🌐 多标的轮动', p.gold),
                 ],
               ),
             ),
@@ -1375,6 +1434,8 @@ extension _AiLabWorkshops on _AiLabPageState {
     ];
     final res = _ablationResult;
     final unlocked = res?['module_unlocked'] == true;
+    final insufficientRealFactor = res != null &&
+        (res['status'] == 'insufficient_real_factor_data' || res['can_compare'] == false);
     final baseObj = res?['baseline'] is JsonMap ? res!['baseline'] as JsonMap : null;
     final enhObj = res?['enhanced'] is JsonMap ? res!['enhanced'] as JsonMap : null;
     final deltaObj = res?['delta'] is JsonMap ? res!['delta'] as JsonMap : null;
@@ -1455,7 +1516,51 @@ extension _AiLabWorkshops on _AiLabPageState {
               ],
             ),
             const SizedBox(height: 10),
-            if (unlocked && baseObj != null && enhObj != null && deltaObj != null) ...[
+            if (insufficientRealFactor) ...[
+              Container(
+                padding: const EdgeInsets.all(13),
+                decoration: BoxDecoration(
+                  color: p.surface,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: p.amberLine, width: 1.25),
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '🔒 需解锁对应数据模块并具备真实历史 PIT 因子覆盖后方可运行客观消融对比',
+                            style: TextStyle(fontSize: 12.4, fontWeight: FontWeight.w800, color: p.amber),
+                          ),
+                          const SizedBox(height: 5),
+                          Text(
+                            '${res['reason'] ?? res['honest_verdict'] ?? res['feature_summary'] ?? '当前账户尚未解锁该模块或标的缺少真实历史 PIT 因子覆盖，系统拒绝使用合成增量伪造 A/B 差异。'}',
+                            style: TextStyle(fontSize: 11.4, color: p.textSecondary, height: 1.45),
+                          ),
+                          if (baseObj != null) ...[
+                            const SizedBox(height: 5),
+                            Text(
+                              'A 组基础行情基线实测：年化 ${((baseObj['cagr_pct'] as num?) ?? 0).toStringAsFixed(1)}% · OOS 夏普 ${((baseObj['oos_sharpe'] as num?) ?? 0).toStringAsFixed(2)} · 回撤 ${((baseObj['max_drawdown_pct'] as num?) ?? 0).toStringAsFixed(1)}%',
+                              style: TextStyle(fontSize: 11, color: p.textMuted),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    StudioBtn(
+                      p: p,
+                      label: '前往数据枢纽解锁 ↗',
+                      variant: 'gold',
+                      onTap: () => s.selectNav(1),
+                    ),
+                  ],
+                ),
+              ),
+            ] else if (unlocked && baseObj != null && enhObj != null && deltaObj != null) ...[
               AblationDualCurveChart(
                 p: p,
                 baseline: baseCurve,
@@ -1515,7 +1620,7 @@ extension _AiLabWorkshops on _AiLabPageState {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            '🔒 当前账号未开通「${res['compare_module_name']}」（严禁伪造增强收益）',
+                            '🔒 需解锁对应数据模块并具备真实历史 PIT 因子覆盖后方可运行客观消融对比',
                             style: TextStyle(fontSize: 12.2, fontWeight: FontWeight.w800, color: p.amber),
                           ),
                           const SizedBox(height: 4),

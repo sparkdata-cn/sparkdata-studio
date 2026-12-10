@@ -26,6 +26,8 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
   final _csvCtrl = TextEditingController();
   bool _reconciling = false;
   bool _expandAllReconcileRows = false;
+  bool _csvIsDemoSample = false;
+  final Set<String> _adoptedSuggestionRules = {};
 
   @override
   void initState() {
@@ -129,7 +131,7 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
                     const SizedBox(height: 11),
                     Row(
                       children: [
-                        Expanded(child: _busNode(p, '01', '安全目标权重', '承接风控中心 · 敞口 $netExpPct%', live: true)),
+                        Expanded(child: _busNode(p, '01', '安全目标权重', '承接交易宪法与风控 · 敞口 $netExpPct%', live: true)),
                         FlowingBeamSegment(color: p.cyan, trackColor: p.borderSubtle, width: 22),
                         Expanded(child: _busNode(p, '02', '市场规则拆单', '100 股/手 · 涨跌停校验', live: true)),
                         FlowingBeamSegment(color: p.cyan, trackColor: p.borderSubtle, width: 22),
@@ -137,7 +139,7 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
                         FlowingBeamSegment(color: p.emerald, trackColor: p.borderSubtle, width: 22),
                         Expanded(child: _busNode(p, '04', 'OMS 状态机', '已记录 ${orders.length} 笔 · 0 错单', live: false)),
                         FlowingBeamSegment(color: p.emerald, trackColor: p.borderSubtle, width: 22),
-                        Expanded(child: _busNode(p, '05', '账本与归因落盘', '三因子归因 · ↻ 回灌 AI 研究室', live: false)),
+                        Expanded(child: _busNode(p, '05', '账本与归因落盘', '三因子归因 · ↻ 反哺交易宪法', live: false)),
                       ],
                     ),
                   ],
@@ -232,7 +234,7 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
                                   final wh = s.webhookConfig;
                                   final whReady = wh['enabled'] == true && wh['configured'] == true;
                                   final whSub = whReady
-                                      ? '已配置本机 0o600 通道（${wh['masked_url'] ?? '飞书/钉钉/企微'}）· 点击前往管理'
+                                      ? '已配置（${s.secretStorageLabel} · ${wh['masked_url'] ?? '飞书/钉钉/企微'}）· 点击前往管理'
                                       : '尚未配置飞书 / 钉钉 / 企业微信 Webhook · 点击前往设置页配置';
                                   return _tierRow(
                                     p,
@@ -434,15 +436,27 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(label, style: TextStyle(fontSize: 10.8, color: p.textMuted)),
+          Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 10.8, color: p.textMuted)),
           const SizedBox(height: 3),
-          Text(
-            val,
-            style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: valColor ?? p.textPrimary, fontFeatures: const [FontFeature.tabularFigures()]),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text(
+              val,
+              maxLines: 1,
+              style: TextStyle(
+                fontSize: 17,
+                fontWeight: FontWeight.w800,
+                color: valColor ?? p.textPrimary,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
           ),
           const SizedBox(height: 2),
           Text(
             sub,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
             style: TextStyle(fontSize: 10.8, fontWeight: FontWeight.w600, color: subColor ?? p.textSecondary, fontFeatures: const [FontFeature.tabularFigures()]),
           ),
         ],
@@ -669,7 +683,7 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
                 children: [
                   Expanded(
                     child: Text(
-                      '↻ 进化记忆回灌（自动注入 AI 策略研究室）',
+                      '↻ 进化记忆回灌（自动注入 AI 策略工坊）',
                       style: TextStyle(fontSize: 12.4, fontWeight: FontWeight.w700, color: p.isDark ? const Color(0xFFEDE9FE) : p.violet),
                     ),
                   ),
@@ -803,7 +817,125 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
     );
   }
 
-  /// 券商实盘交割单 CSV 离线导入与影子盘滑点/费用偏差复盘面板（100% 本机解析，零云端上传）。
+  List<JsonMap> _extractBehaviorDiagnosis(JsonMap rep) {
+    final raw = rep['behavior_diagnosis'];
+    if (raw is List && raw.isNotEmpty) {
+      return objects(raw);
+    }
+    if (raw is JsonMap && raw.isNotEmpty) {
+      int pickCount(List<String> keys, [int fallback = 0]) {
+        for (final k in keys) {
+          final v = raw[k];
+          if (v is num) return v.toInt();
+          if (v is JsonMap && v['count'] is num) return (v['count'] as num).toInt();
+        }
+        return fallback;
+      }
+
+      String pickSummary(List<String> keys, String fallback) {
+        for (final k in keys) {
+          final v = raw[k];
+          if (v is JsonMap) {
+            final s = '${v['summary'] ?? v['detail'] ?? ''}'.trim();
+            if (s.isNotEmpty) return s;
+          }
+          if (v is String && v.trim().isNotEmpty) return v.trim();
+        }
+        return fallback;
+      }
+
+      return [
+        {
+          'title': '计划外违纪买入',
+          'count': pickCount(['unplanned_buys', 'unplanned_buy_count', 'discipline_breaches'], (rep['unmatched_broker_count'] as num? ?? 0).toInt()),
+          'summary': pickSummary(['unplanned_buys', 'discipline_breaches'], '无影子计划单或触碰禁买范围的自行下单'),
+        },
+        {
+          'title': '追高迟滞滑点',
+          'count': pickCount(['chase_slippage', 'high_slippage_count'], ((rep['avg_slippage_bps'] as num? ?? 0) > 10 ? 1 : 0)),
+          'summary': pickSummary(['chase_slippage'], '信号触发后延迟追高导致成交均价劣化'),
+        },
+        {
+          'title': '提前下车止盈/割肉',
+          'count': pickCount(['early_exits', 'premature_exit_count'], 0),
+          'summary': pickSummary(['early_exits'], '未触及策略减仓或止损阈值即情绪化提前离场'),
+        },
+        {
+          'title': '信号触发漏单',
+          'count': pickCount(['missed_signals', 'missed_order_count'], (rep['missed_shadow_count'] as num? ?? 0).toInt()),
+          'summary': pickSummary(['missed_signals'], '策略发出建仓或风控减仓指令但实盘未执行'),
+        },
+      ];
+    }
+
+    final unmatched = (rep['unmatched_broker_count'] as num? ?? 0).toInt();
+    final slipBps = (rep['avg_slippage_bps'] as num? ?? 0).toDouble();
+    final missed = (rep['missed_shadow_count'] as num? ?? 0).toInt();
+    return [
+      {
+        'title': '计划外违纪买入',
+        'count': unmatched,
+        'summary': unmatched > 0 ? '检出 $unmatched 笔无策略信号计划外成交' : '0 笔计划外违纪下单',
+      },
+      {
+        'title': '追高迟滞滑点',
+        'count': slipBps > 10 ? 1 : 0,
+        'summary': '平均执行滑点 ${slipBps >= 0 ? '+' : ''}${slipBps.toStringAsFixed(1)} bps',
+      },
+      {
+        'title': '提前下车',
+        'count': 0,
+        'summary': '未检出违背持有信号的情绪化提前卖出',
+      },
+      {
+        'title': '信号漏单',
+        'count': missed,
+        'summary': missed > 0 ? '检出 $missed 笔影子盘计划单未执行' : '计划信号 100% 完整响应',
+      },
+    ];
+  }
+
+  List<JsonMap> _extractConstitutionSuggestions(JsonMap rep) {
+    final raw = objects(rep['constitution_suggestions']);
+    if (raw.isNotEmpty) return raw;
+
+    final out = <JsonMap>[];
+    final unmatched = (rep['unmatched_broker_count'] as num? ?? 0).toInt();
+    final slipBps = (rep['avg_slippage_bps'] as num? ?? 0).toDouble();
+    final missed = (rep['missed_shadow_count'] as num? ?? 0).toInt();
+
+    if (unmatched > 0) {
+      out.add({
+        'title': '严禁盘中无信号即兴下单',
+        'rule_text': '盘中严禁买入未在收盘策略信号清单与标的池内的计划外标的（本次对账检出 $unmatched 笔计划外成交）',
+        'evidence': '计划外成交 $unmatched 笔',
+      });
+    }
+    if (slipBps > 8.0) {
+      out.add({
+        'title': '约束追高滑点损耗',
+        'rule_text': '集合竞价或信号触发后若现价偏离基准价超 0.8% 则放弃追高，防止执行滑点吞噬预期收益（实测滑点 ${slipBps.toStringAsFixed(1)} bps）',
+        'evidence': '平均滑点 +${slipBps.toStringAsFixed(1)} bps',
+      });
+    }
+    if (missed > 0) {
+      out.add({
+        'title': '严格执行风控减仓与计划调仓信号',
+        'rule_text': '收盘策略触发减仓或调仓信号后须在次日固定时点完整执行，严禁主观扛单漏单（本次漏执行 $missed 笔）',
+        'evidence': '信号漏单 $missed 笔',
+      });
+    }
+    if (out.isEmpty) {
+      out.add({
+        'title': '固化收盘计划交易纪律',
+        'rule_text': '坚持「收盘定计划、盘中不改单」，所有实盘委托必须 100% 对应已通过回测验证的策略信号与个人宪法仓位上限',
+        'evidence': '执行纪律核验',
+      });
+    }
+    return out;
+  }
+
+  /// 券商实盘交割单 CSV 离线导入与影子盘滑点/费用偏差复盘面板（支持示例隔离 + 四维行为诊断 + 一键反哺交易宪法）。
   Widget _buildBrokerReconcilePane(
     StudioPalette p,
     StudioStore s,
@@ -813,26 +945,34 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
   ) {
     final rep = s.latestBrokerReconcile;
     final rows = objects(rep?['rows']);
+    final isDemoReport = rep != null && (rep['is_demo'] == true || rep['demo_only'] == true);
 
-    void fillSampleCsv() {
+    Future<void> loadAndRunSampleCsv() async {
       final buf = StringBuffer('成交日期,证券代码,证券名称,买卖标志,成交均价,成交数量,佣金,印花税\n');
       if (shadowOrders.isNotEmpty) {
         for (final o in shadowOrders.take(3)) {
-          final sym = '${o['symbol'] ?? 'XSHG:510300'}';
+          final sym = '${o['symbol'] ?? 'XSHG:600519'}';
           final code = sym.contains(':') ? sym.split(':').last : sym;
           final name = '${o['name'] ?? code}';
           final side = '${o['side'] ?? 'BUY'}'.toUpperCase() == 'SELL' ? '证券卖出' : '证券买入';
-          final px = ((o['price'] as num?)?.toDouble() ?? 3.982) * 1.0008; // 模拟 +8 bps 实盘滑点
-          final qty = (o['shares'] as num?)?.toInt() ?? 1000;
+          final px = ((o['price'] as num?)?.toDouble() ?? 100.0) * 1.0012;
+          final qty = (o['shares'] as num?)?.toInt() ?? 100;
           final fee = ((o['fee'] as num?)?.toDouble() ?? 5.0) + 0.35;
           final dt = '${o['created_at'] ?? '2026-12-08'}'.split(' ').first;
           buf.writeln('$dt,$code,$name,$side,${px.toStringAsFixed(3)},$qty,${fee.toStringAsFixed(2)},0');
         }
       } else {
-        buf.writeln('2026-12-08,510300,沪深300ETF,证券买入,3.986,1200,5.20,0');
-        buf.writeln('2026-12-08,518880,黄金ETF,证券买入,5.849,500,5.00,0');
+        buf.writeln('2026-12-08,600519,贵州茅台,证券买入,1520.000,100,5.20,0');
+        buf.writeln('2026-12-08,600036,招商银行,证券买入,38.450,500,5.00,0');
       }
-      setState(() => _csvCtrl.text = buf.toString().trim());
+      final sampleText = buf.toString().trim();
+      setState(() {
+        _csvCtrl.text = sampleText;
+        _csvIsDemoSample = true;
+        _reconciling = true;
+      });
+      await s.reconcileBrokerCsv(sampleText, isDemo: true);
+      if (mounted) setState(() => _reconciling = false);
     }
 
     return Column(
@@ -863,16 +1003,19 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
                             if (picked.text.isEmpty) return;
                           }
                           if (mounted) {
-                            setState(() => _csvCtrl.text = picked.text.trim());
+                            setState(() {
+                              _csvCtrl.text = picked.text.trim();
+                              _csvIsDemoSample = false;
+                            });
                             s.showToast('✓ 已读取本机交割单「${picked.name}」，点击「执行影子盘偏差对账」开始核算');
                           }
                         },
                 ),
                 StudioBtn(
                   p: p,
-                  label: '📋 载入标准交割单示例',
+                  label: '📋 载入示例 CSV',
                   padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
-                  onTap: _reconciling ? null : fillSampleCsv,
+                  onTap: _reconciling ? null : loadAndRunSampleCsv,
                 ),
                 StudioBtn(
                   p: p,
@@ -884,11 +1027,11 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
                       : () async {
                           final raw = _csvCtrl.text.trim();
                           if (raw.isEmpty) {
-                            s.showToast('请先粘贴券商交割单 CSV，或点击「载入标准交割单示例」体验');
+                            s.showToast('请先粘贴券商交割单 CSV，或点击「载入示例 CSV」预览对账流程');
                             return;
                           }
                           setState(() => _reconciling = true);
-                          await s.reconcileBrokerCsv(raw);
+                          await s.reconcileBrokerCsv(raw, isDemo: _csvIsDemoSample);
                           if (mounted) setState(() => _reconciling = false);
                         },
                 ),
@@ -900,6 +1043,11 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
         TextField(
           controller: _csvCtrl,
           maxLines: 4,
+          onChanged: (_) {
+            if (_csvIsDemoSample) {
+              setState(() => _csvIsDemoSample = false);
+            }
+          },
           style: TextStyle(fontFamily: 'Consolas', fontSize: 11.2, color: p.textPrimary, height: 1.4),
           decoration: InputDecoration(
             hintText: '粘贴券商客户端导出的交割单 CSV（支持逗号或制表符分隔：成交日期,证券代码,证券名称,买卖标志,成交均价,成交数量,佣金,印花税）…',
@@ -912,6 +1060,33 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
         ),
         if (rep != null) ...[
           const SizedBox(height: 11),
+          if (isDemoReport) ...[
+            Container(
+              margin: const EdgeInsets.only(bottom: 10),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8.5),
+              decoration: BoxDecoration(
+                color: p.amberSoft.withValues(alpha: p.isDark ? 0.45 : 0.80),
+                borderRadius: BorderRadius.circular(9),
+                border: Border.all(color: p.amberLine, width: 1.3),
+              ),
+              child: Row(
+                children: [
+                  Icon(Icons.science_outlined, size: 16, color: p.amber),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      '示例对账演示（未写入你的真实归因日志）',
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: p.amber),
+                    ),
+                  ),
+                  Text(
+                    '上传本人券商 CSV 后才会沉淀真实归因',
+                    style: TextStyle(fontSize: 10.8, color: p.textSecondary),
+                  ),
+                ],
+              ),
+            ),
+          ],
           Row(
             children: [
               Expanded(
@@ -974,9 +1149,178 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
               border: Border.all(color: p.cyanLine),
             ),
             child: Text(
-              '📊 偏差归因诊断：${rep['diagnosis'] ?? ''}',
+              '📊 偏差归因诊断：${rep['diagnosis'] ?? '已完成交割单与影子盘逐笔核对'}',
               style: TextStyle(fontSize: 11.6, fontWeight: FontWeight.w700, color: p.textPrimary, height: 1.45),
             ),
+          ),
+          const SizedBox(height: 10),
+
+          // 四维行为偏差自动诊断（计划外违纪买入 / 追高滑点 / 提前下车 / 信号漏单）
+          Builder(
+            builder: (_) {
+              final diagItems = _extractBehaviorDiagnosis(rep);
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    '🧭 行为偏差四维诊断（支柱 ⑤ 实战执行剖析）',
+                    style: TextStyle(fontSize: 12.2, fontWeight: FontWeight.w800, color: p.textPrimary),
+                  ),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: diagItems.map((d) {
+                      final title = '${d['title'] ?? d['label'] ?? d['category'] ?? '执行诊断'}';
+                      final cnt = (d['count'] as num?)?.toInt() ?? 0;
+                      final summary = '${d['summary'] ?? d['detail'] ?? ''}'.trim();
+                      final hasIssue = cnt > 0;
+                      return Container(
+                        width: 210,
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                        decoration: BoxDecoration(
+                          color: hasIssue
+                              ? p.amberSoft.withValues(alpha: p.isDark ? 0.32 : 0.65)
+                              : p.elevated,
+                          borderRadius: BorderRadius.circular(9),
+                          border: Border.all(color: hasIssue ? p.amberLine : p.borderSubtle),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    title,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(fontSize: 11.4, fontWeight: FontWeight.w800, color: p.textPrimary),
+                                  ),
+                                ),
+                                MiniTag.tone(p, '$cnt 项', hasIssue ? 'amber' : 'green'),
+                              ],
+                            ),
+                            if (summary.isNotEmpty) ...[
+                              const SizedBox(height: 3),
+                              Text(
+                                summary,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(fontSize: 10.4, color: p.textSecondary, height: 1.38),
+                              ),
+                            ],
+                          ],
+                        ),
+                      );
+                    }).toList(),
+                  ),
+                ],
+              );
+            },
+          ),
+          const SizedBox(height: 11),
+
+          // 宪法修订建议卡列表 + 一键「＋ 采纳并写入我的交易宪法」闭环
+          Builder(
+            builder: (_) {
+              final suggestions = _extractConstitutionSuggestions(rep);
+              if (suggestions.isEmpty) return const SizedBox.shrink();
+              return Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: p.violetSoft.withValues(alpha: p.isDark ? 0.28 : 0.55),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: p.violetLine),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Expanded(
+                          child: Text(
+                            '📜 交易宪法修订建议（支柱 ⑤ → 支柱 ① 进化闭环）',
+                            style: TextStyle(fontSize: 12.4, fontWeight: FontWeight.w800, color: p.textPrimary),
+                          ),
+                        ),
+                        InkWell(
+                          onTap: () => s.selectNav(4),
+                          child: Text(
+                            '查看我的交易宪法 ↗',
+                            style: TextStyle(fontSize: 11.2, fontWeight: FontWeight.w700, color: p.brandAccent),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    ...suggestions.map((sg) {
+                      final title = '${sg['title'] ?? '执行纪律修订建议'}';
+                      final ruleText = '${sg['rule_text'] ?? sg['text'] ?? sg['suggestion'] ?? title}'.trim();
+                      final evidence = '${sg['evidence'] ?? sg['loss_label'] ?? ''}'.trim();
+                      final alreadyInConst = _adoptedSuggestionRules.contains(ruleText) ||
+                          objects(s.constitution['rules']).any(
+                            (r) => '${r['text'] ?? r['rule_text'] ?? ''}'.trim() == ruleText,
+                          );
+                      return Container(
+                        margin: const EdgeInsets.only(bottom: 7),
+                        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+                        decoration: BoxDecoration(
+                          color: p.surface,
+                          borderRadius: BorderRadius.circular(9),
+                          border: Border.all(color: alreadyInConst ? p.emeraldLine : p.borderStrong),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 5,
+                              alignment: WrapAlignment.spaceBetween,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                Wrap(
+                                  spacing: 6,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  children: [
+                                    Text(title, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: p.textPrimary)),
+                                    if (evidence.isNotEmpty) MiniTag.tone(p, evidence, 'amber'),
+                                  ],
+                                ),
+                                StudioBtn(
+                                  p: p,
+                                  label: alreadyInConst ? '✓ 已写入我的交易宪法' : '＋ 采纳并写入我的交易宪法',
+                                  variant: alreadyInConst ? 'emerald' : 'violet',
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                                  onTap: alreadyInConst
+                                      ? null
+                                      : () async {
+                                          final ok = await s.addConstitutionRule(
+                                            ruleText,
+                                            source: '交割单复盘沉淀',
+                                          );
+                                          if (ok && mounted) {
+                                            setState(() => _adoptedSuggestionRules.add(ruleText));
+                                          }
+                                        },
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 5),
+                            Text(
+                              ruleText,
+                              style: TextStyle(fontSize: 11.4, color: p.textSecondary, height: 1.45),
+                            ),
+                          ],
+                        ),
+                      );
+                    }),
+                  ],
+                ),
+              );
+            },
           ),
           const SizedBox(height: 9),
           ...(_expandAllReconcileRows ? rows : rows.take(8)).map((r) {

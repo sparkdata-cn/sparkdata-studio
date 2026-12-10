@@ -316,20 +316,21 @@ extension _AiLabDialogs on _AiLabPageState {
                     ],
                   ),
                   const SizedBox(height: 14),
-                  Text('点击快捷插入结构化变量芯片：', style: TextStyle(fontSize: 11.4, color: p.textMuted)),
+                  Text('点击快捷插入结构化变量芯片（实时注入个人交易宪法与市场规则）：', style: TextStyle(fontSize: 11.4, color: p.textMuted)),
                   const SizedBox(height: 7),
                   Wrap(
                     spacing: 7,
                     runSpacing: 7,
                     children: [
                       for (final tok in const [
+                        ('{{交易宪法}}', false),
+                        ('{{风控红线}}', false),
                         ('{{市场规则}}', false),
                         ('{{SparkData:基础行情}}', true),
                         ('{{SparkData:财务与基本面}}', true),
-                        ('{{风控红线}}', false),
                       ])
                         InkWell(
-                          onTap: () => insertToken(tok.$1),
+                          onTap: () => setS(() => insertToken(tok.$1)),
                           borderRadius: BorderRadius.circular(6),
                           child: _varToken(p, '＋ ${tok.$1}', isData: tok.$2),
                         ),
@@ -338,15 +339,53 @@ extension _AiLabDialogs on _AiLabPageState {
                   const SizedBox(height: 12),
                   TextField(
                     controller: dnaPromptCtrl,
-                    maxLines: 6,
+                    maxLines: 5,
+                    onChanged: (_) => setS(() {}),
                     style: TextStyle(fontSize: 12.8, color: p.textPrimary, height: 1.58),
                     decoration: InputDecoration(
                       labelText: 'Prompt 基因正文（支持自由编写与 {{变量}} 占位符）',
-                      hintText: '例：角色：遵循 {{市场规则}} 的确定性量化工程师。目标：基于 {{SparkData:基础行情}} 编写不超过 3 个参数的周频策略，最大回撤压制在 -10% 内，并严格服从 {{风控红线}}。',
+                      hintText: '例：角色：遵循 {{市场规则}} 的确定性量化工程师。目标：基于 {{SparkData:基础行情}} 编写不超过 3 个参数的周频策略，并严格服从 {{交易宪法}} 与 {{风控红线}}。',
                       alignLabelWithHint: true,
                       filled: true,
                       fillColor: p.input,
                       border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(11),
+                    decoration: BoxDecoration(
+                      color: p.elevated,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: p.violetLine),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            MiniTag.tone(p, '📜 实时编译 DNA 预览', 'violet'),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                '已动态替换为当前个人交易宪法与生效市场规则真实数值',
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(fontSize: 10.8, color: p.textMuted),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          widget.store.compilePromptDna(
+                            dnaPromptCtrl.text.trim().isEmpty
+                                ? '角色：遵循 {{市场规则}} 的确定性量化工程师。目标：基于 {{SparkData:基础行情}} 构建自由参数 ≤ 4 的策略，并严格服从 {{交易宪法}} 与 {{风控红线}}。'
+                                : dnaPromptCtrl.text.trim(),
+                          ),
+                          style: TextStyle(fontSize: 11.4, color: p.textSecondary, height: 1.48),
+                        ),
+                      ],
                     ),
                   ),
                   const SizedBox(height: 14),
@@ -398,7 +437,7 @@ extension _AiLabDialogs on _AiLabPageState {
                     .map((m) => '${m['name']}')
                     .join(', ');
                 final prompt = dnaPromptCtrl.text.trim().isEmpty
-                    ? '角色：遵循 {{市场规则}} 的确定性量化工程师。目标：基于 {{SparkData:${tagNames.isEmpty ? '基础行情' : tagNames}}} 构建自由参数 ≤ 4 的策略，并严格服从 {{风控红线}}。'
+                    ? '角色：遵循 {{市场规则}} 的确定性量化工程师。目标：基于 {{SparkData:${tagNames.isEmpty ? '基础行情' : tagNames}}} 构建自由参数 ≤ 4 的策略，并严格服从 {{交易宪法}} 与 {{风控红线}}。'
                     : dnaPromptCtrl.text.trim();
                 _update(() {
                   if (createNew) {

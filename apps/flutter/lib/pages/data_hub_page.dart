@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../api.dart';
 import '../state/studio_store.dart';
 import '../theme/studio_theme.dart';
+import '../widgets/share_card_exporter.dart';
 import '../widgets/studio_charts.dart';
 import '../widgets/studio_fx.dart';
 
@@ -30,12 +31,20 @@ bars = client.bars("XSHG:510300", start="2023-01-01", adjustment="forward")''';
 
   late bool _inTradingSession;
   Timer? _sessionTimer;
+  final _byodDirCtrl = TextEditingController();
+  final _byodSymCtrl = TextEditingController(text: 'XSHG:600519');
+  final _byodNameCtrl = TextEditingController(text: '贵州茅台');
+  bool _byodBusy = false;
 
   @override
   void initState() {
     super.initState();
     _inTradingSession = isCnMarketTradingSession();
-    _sessionTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+    final initDir = '${widget.store.byodStatus['directory'] ?? widget.store.byodStatus['dir_path'] ?? ''}'.trim();
+    if (initDir.isNotEmpty) {
+      _byodDirCtrl.text = initDir;
+    }
+    _sessionTimer = Timer.periodic(const Duration(seconds: 60), (_) {
       final next = isCnMarketTradingSession();
       if (mounted && next != _inTradingSession) {
         setState(() => _inTradingSession = next);
@@ -46,6 +55,9 @@ bars = client.bars("XSHG:510300", start="2023-01-01", adjustment="forward")''';
   @override
   void dispose() {
     _sessionTimer?.cancel();
+    _byodDirCtrl.dispose();
+    _byodSymCtrl.dispose();
+    _byodNameCtrl.dispose();
     super.dispose();
   }
 
@@ -88,14 +100,14 @@ bars = client.bars("XSHG:510300", start="2023-01-01", adjustment="forward")''';
     final matrixItems = rawModules.isNotEmpty
         ? rawModules
         : <JsonMap>[
-            {'code': 'basic', 'tag': 'BASIC', 'name': '基础行情', 'ops': 27, 'free_included': true, 'tier_label': '免费版含', 'price_hint': '免费版含 · 公开示例免 Key', 'unlocked': true, 'enabled': true, 'desc': '显式前/后/不复权日线、证券基础资料、停复牌与交易日历'},
-            {'code': 'financial', 'tag': 'FIN', 'name': '财务与基本面', 'ops': 41, 'free_included': false, 'tier_label': '标准模块', 'price_hint': '+¥15/月 · 填 Key 解锁', 'unlocked': false, 'enabled': false, 'desc': '资产负债/利润/现金流三表与公告披露日 PIT 无前视对齐'},
-            {'code': 'index_sector', 'tag': 'IDX', 'name': '指数与板块', 'ops': 35, 'free_included': false, 'tier_label': '标准模块', 'price_hint': '+¥15/月 · 填 Key 解锁', 'unlocked': false, 'enabled': false, 'desc': '宽基指数历史成分权重、申万 SW2021 行业与概念板块'},
-            {'code': 'capital', 'tag': 'CAP', 'name': '资金与交易', 'ops': 14, 'free_included': false, 'tier_label': '标准模块', 'price_hint': '+¥15/月 · 填 Key 解锁', 'unlocked': false, 'enabled': false, 'desc': '个股/行业/概念资金流向、融资融券、龙虎榜与股东筹码'},
-            {'code': 'valuation', 'tag': 'VAL', 'name': '估值与因子', 'ops': 12, 'free_included': false, 'tier_label': '标准模块', 'price_hint': '+¥15/月 · 填 Key 解锁', 'unlocked': false, 'enabled': false, 'desc': 'PE-TTM / PB / PS / 股息率历史分位与波动率风格因子'},
-            {'code': 'fund', 'tag': 'FUND', 'name': '基金与 ETF', 'ops': 50, 'free_included': false, 'tier_label': '标准模块', 'price_hint': '+¥15/月 · 填 Key 解锁', 'unlocked': false, 'enabled': false, 'desc': '公募基金与场内 ETF 净值、份额、折溢价及重仓明细'},
-            {'code': 'research', 'tag': 'RES', 'name': '一致预期与评级', 'ops': 10, 'free_included': false, 'tier_label': '进阶模块', 'price_hint': '+¥29/月 · 填 Key 解锁', 'unlocked': false, 'enabled': false, 'desc': '卖方一致预期、盈利预测与机构调研纪要'},
-            {'code': 'intraday', 'tag': 'INTRA', 'name': '日内分时行情', 'ops': 8, 'free_included': false, 'tier_label': '进阶模块', 'price_hint': '+¥39/月 · 填 Key 解锁', 'unlocked': false, 'enabled': false, 'desc': '分钟级价格快照与日内成交量额，支持日内风控监控'},
+            {'code': 'basic', 'tag': 'BASIC', 'name': '基础行情', 'ops': 27, 'free_included': true, 'tier_label': '免费版含', 'price_hint': '免费版含 · 公开白名单免 Key', 'unlocked': true, 'enabled': true, 'desc': '显式前/后/不复权日线、证券基础资料、停复牌与交易日历'},
+            {'code': 'financial', 'tag': 'FIN', 'name': '财务与基本面', 'ops': 41, 'free_included': false, 'tier_label': '标准模块', 'price_hint': '按需订阅解锁（实时资费见官网）', 'unlocked': false, 'enabled': false, 'desc': '资产负债/利润/现金流三表与公告披露日 PIT 无前视对齐'},
+            {'code': 'index_sector', 'tag': 'IDX', 'name': '指数与板块', 'ops': 35, 'free_included': false, 'tier_label': '标准模块', 'price_hint': '按需订阅解锁（实时资费见官网）', 'unlocked': false, 'enabled': false, 'desc': '宽基指数历史成分权重、申万 SW2021 行业与概念板块'},
+            {'code': 'capital', 'tag': 'CAP', 'name': '资金与交易', 'ops': 14, 'free_included': false, 'tier_label': '标准模块', 'price_hint': '按需订阅解锁（实时资费见官网）', 'unlocked': false, 'enabled': false, 'desc': '个股/行业/概念资金流向、融资融券、龙虎榜与股东筹码'},
+            {'code': 'valuation', 'tag': 'VAL', 'name': '估值与因子', 'ops': 12, 'free_included': false, 'tier_label': '标准模块', 'price_hint': '按需订阅解锁（实时资费见官网）', 'unlocked': false, 'enabled': false, 'desc': 'PE-TTM / PB / PS / 股息率历史分位与波动率风格因子'},
+            {'code': 'fund', 'tag': 'FUND', 'name': '基金与 ETF', 'ops': 50, 'free_included': false, 'tier_label': '标准模块', 'price_hint': '按需订阅解锁（实时资费见官网）', 'unlocked': false, 'enabled': false, 'desc': '公募基金与场内 ETF 净值、份额、折溢价及重仓明细'},
+            {'code': 'research', 'tag': 'RES', 'name': '一致预期与评级', 'ops': 10, 'free_included': false, 'tier_label': '进阶模块', 'price_hint': '按需订阅解锁（实时资费见官网）', 'unlocked': false, 'enabled': false, 'desc': '卖方一致预期、盈利预测与机构调研纪要'},
+            {'code': 'intraday', 'tag': 'INTRA', 'name': '日内分时行情', 'ops': 8, 'free_included': false, 'tier_label': '进阶模块', 'price_hint': '按需订阅解锁（实时资费见官网）', 'unlocked': false, 'enabled': false, 'desc': '分钟级价格快照与日内成交量额，支持日内风控监控'},
           ];
 
     final ds = s.datasourceHealth;
@@ -713,7 +725,12 @@ bars = client.bars("XSHG:510300", start="2023-01-01", adjustment="forward")''';
                                   final unlocked = m['unlocked'] == true;
                                   final enabled = m['enabled'] == true;
                                   final desc = '${m['desc'] ?? ''}';
-                                  final priceHint = '${m['price_hint'] ?? '填 Key 解锁'}';
+                                  final rawHint = '${m['price_hint'] ?? ''}';
+                                  final priceHint = (m['free_included'] == true)
+                                      ? '免费版含 · 公开白名单免 Key'
+                                      : ((rawHint.isEmpty || rawHint.contains('¥'))
+                                          ? '按需订阅解锁（实时资费见官网）'
+                                          : rawHint);
 
                                   return Container(
                                     padding: const EdgeInsets.fromLTRB(11, 10, 11, 9),
@@ -913,22 +930,35 @@ bars = client.bars("XSHG:510300", start="2023-01-01", adjustment="forward")''';
                             ),
                           ),
                           const SizedBox(height: 11),
-                          Row(
-                            children: [
-                              Expanded(child: _trustBox(p, '免维护', '告别多源爬虫断链拼接')),
-                              const SizedBox(width: 7),
-                              Expanded(child: _trustBox(p, '防穿帮', '原生复权与 PIT 公告日')),
-                              const SizedBox(width: 7),
-                              Expanded(child: _trustBox(p, '零绑定', '兼容 CSV 与自定义源')),
-                            ],
-                          ),
-                        ],
+                            Row(
+                              children: [
+                                Expanded(child: _trustBox(p, '免维护', '告别多源爬虫断链拼接')),
+                                const SizedBox(width: 7),
+                                Expanded(child: _trustBox(p, '防穿帮', '原生复权与 PIT 公告日')),
+                                const SizedBox(width: 7),
+                                Expanded(child: _trustBox(p, '零绑定', '兼容 CSV 与自定义源')),
+                              ],
+                            ),
+                            const SizedBox(height: 8),
+                            Wrap(
+                              spacing: 6,
+                              runSpacing: 5,
+                              children: [
+                                ConceptTooltip(p: p, term: 'PIT', tone: 'cyan'),
+                                ConceptTooltip(p: p, term: '证据等级', tone: 'muted'),
+                              ],
+                            ),
+                          ],
+                        ),
                       ),
                     ),
-                  ),
-                ],
-              ),
-              ComplianceDisclaimerBar(p: p),
+                  ],
+                ),
+                const SizedBox(height: 14),
+
+                // ==================== 第 4 段：📂 本地自有行情挂载（BYOD · CSV / Parquet 开放数据适配器） ====================
+                _buildByodPanel(context, p, s),
+                ComplianceDisclaimerBar(p: p),
             ],
           ),
         ),
@@ -997,7 +1027,7 @@ bars = client.bars("XSHG:510300", start="2023-01-01", adjustment="forward")''';
                     Text('开通步骤：', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.textPrimary)),
                     const SizedBox(height: 4),
                     Text('1. 前往 https://spark-data.cn/plans 获取账号 API Key 并按需开通模块；', style: TextStyle(fontSize: 11.6, color: p.textSecondary, height: 1.45)),
-                    Text('2. 在「⚙ 模型与数据源设置」中填入并保存 SPARKDATA_API_KEY（0o600 本机加密落盘）；', style: TextStyle(fontSize: 11.6, color: p.textSecondary, height: 1.45)),
+                    Text('2. 在「⚙ 模型与数据源设置」中填入并保存 SPARKDATA_API_KEY（${store.secretStorageLabel}）；', style: TextStyle(fontSize: 11.6, color: p.textSecondary, height: 1.45)),
                     Text('3. 返回「SparkData 数据原料卡」点击「＋ 点亮并加入采集」，上方对应光缆即刻接通。', style: TextStyle(fontSize: 11.6, color: p.textSecondary, height: 1.45)),
                   ],
                 ),
@@ -1037,6 +1067,244 @@ bars = client.bars("XSHG:510300", start="2023-01-01", adjustment="forward")''';
         const SizedBox(width: 3),
         Text(label, style: TextStyle(fontSize: 11.6, color: p.textSecondary)),
       ],
+    );
+  }
+
+  Widget _buildByodPanel(BuildContext context, StudioPalette p, StudioStore s) {
+    final byod = s.byodStatus;
+    final items = objects(byod['items'] ?? byod['symbols']);
+    final dirPath = '${byod['directory'] ?? byod['dir_path'] ?? byod['path'] ?? ''}'.trim();
+    final symCount = (byod['symbol_count'] as num? ?? byod['mounted_symbols_count'] as num?)?.toInt() ?? items.length;
+    final totalBars = (byod['total_bars'] as num? ?? byod['bar_count'] as num?)?.toInt() ??
+        items.fold<int>(0, (acc, e) => acc + ((e['bar_count'] as num? ?? e['bars'] as num? ?? 0).toInt()));
+    final dateRange = '${byod['date_range'] ?? (items.isNotEmpty ? (items.first['date_range'] ?? '已就绪') : '未挂载')}'.trim();
+    final hasByod = byod['enabled'] == true || dirPath.isNotEmpty || symCount > 0;
+
+    return StudioPanel(
+      p: p,
+      borderColor: hasByod ? p.emeraldLine : p.borderStrong,
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 15),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Wrap(
+            spacing: 10,
+            runSpacing: 8,
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Wrap(
+                spacing: 8,
+                runSpacing: 5,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(
+                    '📂 本地自有行情挂载（BYOD · CSV / Parquet）',
+                    style: TextStyle(fontSize: 13.8, fontWeight: FontWeight.w800, color: p.textPrimary),
+                  ),
+                  MiniTag.tone(
+                    p,
+                    hasByod ? '✓ local_byod 已启用 · $symCount 只标的' : '零账号绑定 · 纯本地开放适配器',
+                    hasByod ? 'green' : 'cyan',
+                  ),
+                ],
+              ),
+              if (hasByod)
+                StudioBtn(
+                  p: p,
+                  label: '卸载 / 清空 BYOD',
+                  variant: 'coral',
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5.5),
+                  onTap: _byodBusy
+                      ? null
+                      : () async {
+                          setState(() => _byodBusy = true);
+                          await s.clearByodMount();
+                          if (mounted) {
+                            setState(() {
+                              _byodDirCtrl.clear();
+                              _byodBusy = false;
+                            });
+                          }
+                        },
+                ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            '支持不绑定任何云端账号直接挂载本机标准行情文件（列要求：date, open, high, low, close, volume[, amount, suspended]），完整使用交易宪法、Python 沙箱回测、证据验印与交割单复盘。',
+            style: TextStyle(fontSize: 11.4, color: p.textSecondary, height: 1.45),
+          ),
+          const SizedBox(height: 11),
+
+          // 已挂载指标概览条
+          Row(
+            children: [
+              Expanded(
+                child: _trustBox(
+                  p,
+                  '已挂载标的数',
+                  hasByod ? '$symCount 只（来源：local_byod）' : '0 只（待挂载或导入 CSV）',
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _trustBox(
+                  p,
+                  '本地 K 线总根数',
+                  hasByod ? '$totalBars 根标准日线' : '0 根',
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _trustBox(
+                  p,
+                  '覆盖日期跨度',
+                  hasByod ? dateRange : '—',
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 11),
+
+          // 双通道挂载输入栏：左 目录挂载 ｜ 右 本地 .csv 单文件上传导入
+          LayoutBuilder(
+            builder: (ctx, box) {
+              final dirRow = Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _byodDirCtrl,
+                      style: TextStyle(fontSize: 11.8, color: p.textPrimary),
+                      decoration: InputDecoration(
+                        labelText: '本地行情目录路径（含 .csv / .parquet）',
+                        hintText: './my_market_bars',
+                        isDense: true,
+                        filled: true,
+                        fillColor: p.input,
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8.5),
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  StudioBtn(
+                    p: p,
+                    label: _byodBusy ? '挂载中…' : '挂载本地目录',
+                    variant: 'cta',
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    onTap: _byodBusy
+                        ? null
+                        : () async {
+                            setState(() => _byodBusy = true);
+                            await s.configureByodDirectory(_byodDirCtrl.text);
+                            if (mounted) setState(() => _byodBusy = false);
+                          },
+                  ),
+                ],
+              );
+
+              final csvRow = Row(
+                children: [
+                  Expanded(
+                    flex: 4,
+                    child: TextField(
+                      controller: _byodSymCtrl,
+                      style: TextStyle(fontSize: 11.8, color: p.textPrimary),
+                      decoration: InputDecoration(
+                        labelText: '标的代码',
+                        hintText: '600519 / XSHG:600519',
+                        isDense: true,
+                        filled: true,
+                        fillColor: p.input,
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8.5),
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 7),
+                  Expanded(
+                    flex: 4,
+                    child: TextField(
+                      controller: _byodNameCtrl,
+                      style: TextStyle(fontSize: 11.8, color: p.textPrimary),
+                      decoration: InputDecoration(
+                        labelText: '标的简称',
+                        hintText: '贵州茅台',
+                        isDense: true,
+                        filled: true,
+                        fillColor: p.input,
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8.5),
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  StudioBtn(
+                    p: p,
+                    label: '📂 选择本地 .csv 导入',
+                    variant: 'emerald',
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    onTap: _byodBusy
+                        ? null
+                        : () async {
+                            final picked = await pickLocalCsvFileText();
+                            if (picked == null) return;
+                            if (picked.warning != null && picked.text.isEmpty) {
+                              s.showToast(picked.warning!);
+                              return;
+                            }
+                            setState(() => _byodBusy = true);
+                            await s.importByodCsv(
+                              symbol: _byodSymCtrl.text,
+                              name: _byodNameCtrl.text,
+                              csvText: picked.text,
+                              filename: picked.name,
+                            );
+                            if (mounted) setState(() => _byodBusy = false);
+                          },
+                  ),
+                ],
+              );
+
+              if (box.maxWidth >= 980) {
+                return Row(
+                  children: [
+                    Expanded(flex: 48, child: dirRow),
+                    const SizedBox(width: 14),
+                    Expanded(flex: 52, child: csvRow),
+                  ],
+                );
+              }
+              return Column(
+                children: [
+                  dirRow,
+                  const SizedBox(height: 9),
+                  csvRow,
+                ],
+              );
+            },
+          ),
+          if (items.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 7,
+              runSpacing: 6,
+              children: items.take(12).map((it) {
+                final sym = '${it['symbol'] ?? ''}';
+                final nm = '${it['name'] ?? sym}';
+                final bars = it['bar_count'] ?? it['bars'] ?? '—';
+                final rng = '${it['date_range'] ?? ''}'.trim();
+                return MiniTag.tone(
+                  p,
+                  '✓ $nm ($sym) · $bars根${rng.isNotEmpty ? ' · $rng' : ''}',
+                  'green',
+                );
+              }).toList(),
+            ),
+          ],
+        ],
+      ),
     );
   }
 

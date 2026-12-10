@@ -527,7 +527,9 @@ extension _AiLabArena on _AiLabPageState {
     required String tier,
     bool compact = false,
   }) {
-    final unlockedWin = hasRun && allPassed;
+    final bt = s.lastBacktest;
+    final mintBlocked = hasRun && !_isResultMintable(bt);
+    final unlockedWin = hasRun && allPassed && !mintBlocked;
 
     return AnimatedBuilder(
       animation: _celebrateCtrl,
@@ -614,7 +616,9 @@ extension _AiLabArena on _AiLabPageState {
                               child: Text(
                                 unlockedWin
                                     ? '🏆 ${StrategyTierSpec.shortLabel(tier)} 晋级'
-                                    : (hasRun && !allPassed ? '💥 拦截未入库' : '🔒 终极过关卡'),
+                                    : (mintBlocked
+                                        ? '🚫 证据受限禁铸'
+                                        : (hasRun && !allPassed ? '💥 拦截未入库' : '🔒 终极过关卡')),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
@@ -654,12 +658,14 @@ extension _AiLabArena on _AiLabPageState {
                       const SizedBox(height: 5),
                       Text(
                         unlockedWin
-                            ? '年化 $cagr · 夏普 $oos · 回撤 $maxDd\n已直接入库策略资产库'
-                            : (hasRun
-                                ? '本轮未突破全部闭合硬闸门，禁止铸卡入库'
-                                : (sssEligible
-                                    ? '全闸通过保底定 S，高夏普低回撤直晋 SS / SSS'
-                                    : '当前考场含${openCnt > 0 ? '$openCnt道敞开/' : ''}放宽项，公平性封顶最高 A 级')),
+                            ? '年化 $cagr · 夏普 $oos · 回撤 $maxDd\n已通过证据验印入库策略资产库'
+                            : (mintBlocked
+                                ? '当前受证据链或宪法红线限制（如合成数据/无Python沙箱/禁买黑名单），禁止铸卡入库'
+                                : (hasRun
+                                    ? '本轮未突破全部闭合硬闸门，禁止铸卡入库'
+                                    : (sssEligible
+                                        ? '全闸通过保底定 S，具备充分真实证据可晋升 SS / SSS'
+                                        : '当前考场含${openCnt > 0 ? '$openCnt道敞开/' : ''}放宽项，公平性封顶最高 A 级'))),
                         style: TextStyle(
                           fontSize: 10.4,
                           height: 1.4,
@@ -670,7 +676,9 @@ extension _AiLabArena on _AiLabPageState {
                       ),
                       const SizedBox(height: 9),
                       InkWell(
-                        onTap: unlockedWin ? () => s.selectNav(3) : (_boundedRunning ? null : _startBoundedResearch),
+                        onTap: mintBlocked
+                            ? null
+                            : (unlockedWin ? () => s.selectNav(3) : (_boundedRunning ? null : _startBoundedResearch)),
                         borderRadius: BorderRadius.circular(8),
                         child: Container(
                           width: double.infinity,
@@ -687,7 +695,11 @@ extension _AiLabArena on _AiLabPageState {
                             ),
                           ),
                           child: Text(
-                            unlockedWin ? '✦ 前往策略资产库管理 →' : (_boundedRunning ? '⚡ 冲刺闯关中…' : '▶ 启动闯关解锁入库'),
+                            unlockedWin
+                                ? '✦ 前往策略资产库管理 →'
+                                : (mintBlocked
+                                    ? '🚫 铸卡已禁用（证据受限）'
+                                    : (_boundedRunning ? '⚡ 冲刺闯关中…' : '▶ 启动闯关解锁入库')),
                             style: TextStyle(
                               fontSize: 11,
                               fontWeight: FontWeight.w900,

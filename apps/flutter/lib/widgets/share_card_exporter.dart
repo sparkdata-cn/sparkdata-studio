@@ -10,7 +10,40 @@ import '../theme/studio_theme.dart';
 import 'studio_charts.dart';
 import 'wechat_clipboard_stub.dart' if (dart.library.js_interop) 'wechat_clipboard_web.dart' as wechat_clip;
 
-/// 5:7 深空黑金 / 紫金王冠典藏战绩分享卡（纯本机离屏渲染，0 外传，附 SparkData 数据原料配方与中性免责声明）。
+/// 校验指定策略卡是否具备真实历史回测曲线与过闸证据，允许导出「量化研究配方与证据卡」。
+({bool allowed, String reason}) evaluateEvidenceCardExport(JsonMap? card) {
+  const denyMsg = '请先完成真实历史数据回测后再导出研究证据卡';
+  if (card == null || card.isEmpty) {
+    return (allowed: false, reason: denyMsg);
+  }
+  final ds = '${card['data_source'] ?? card['verified_metrics']?['data_source'] ?? ''}'.trim();
+  final tier = '${card['tier'] ?? ''}'.trim().toUpperCase();
+  if (ds == 'synthetic_demo' || tier == 'DEMO' || card['can_mint'] == false) {
+    return (allowed: false, reason: denyMsg);
+  }
+  final pts = (card['spark_points'] as List?)
+          ?.whereType<num>()
+          .map((e) => e.toDouble())
+          .where((v) => v.isFinite)
+          .toList() ??
+      const <double>[];
+  if (pts.length < 4) {
+    return (allowed: false, reason: denyMsg);
+  }
+  final gatesLabel = '${card['gates_label'] ?? ''}'.trim();
+  final hasGateList = (card['gate_results'] is List && (card['gate_results'] as List).isNotEmpty) ||
+      (card['custom_gates'] is List && (card['custom_gates'] as List).isNotEmpty);
+  final hasRealGateRecord =
+      (gatesLabel.isNotEmpty && !gatesLabel.contains('未回测') && !gatesLabel.contains('待回测')) || hasGateList;
+  if (!hasRealGateRecord) {
+    return (allowed: false, reason: denyMsg);
+  }
+  return (allowed: true, reason: '');
+}
+
+bool canExportEvidenceCard(JsonMap? card) => evaluateEvidenceCardExport(card).allowed;
+
+/// 5:7「SparkData Studio · 量化研究配方与证据卡」（纯本机离屏渲染，突出真实样本跨度、试验序次、回撤控制与数据配方）。
 class CollectibleSharePoster extends StatelessWidget {
   final JsonMap card;
   final String checksumSha256;
@@ -33,18 +66,42 @@ class CollectibleSharePoster extends StatelessWidget {
     final isSs = norm == 'SS';
     final isS = norm == 'S';
     final isA = norm == 'A';
-    final name = '${card['name'] ?? '策略卡'}';
-    final dna = '${card['prompt_dna'] ?? 'SparkData Studio 策略基因'}';
-    final origin = '${card['origin_tag'] ?? '自研过闸'}';
-    final gates = '${card['gates_label'] ?? '6/6 严苛过闸'}';
-    final cagr = (card['cagr'] as num? ?? card['verified_metrics']?['cagr_pct'] as num? ?? 0.0).toDouble();
-    final sharpe = (card['oos_sharpe'] as num? ?? card['verified_metrics']?['oos_sharpe'] as num? ?? 0.0).toDouble();
-    final maxDd = (card['max_dd'] as num? ?? card['verified_metrics']?['max_dd_pct'] as num? ?? 0.0).toDouble();
-    final corr = (card['corr'] as num? ?? card['verified_metrics']?['corr'] as num? ?? 0.0).toDouble();
-    final incDays = (card['incubation_days'] as num? ?? card['verified_metrics']?['incubation_days'] as num? ?? 0).toInt();
+    final name = '${card['name'] ?? '策略配方'}';
+    final dna = '${card['prompt_dna'] ?? '确定性因果策略配方'}';
+    final origin = '${card['origin_tag'] ?? '自研验印'}';
+    final rawGates = '${card['gates_label'] ?? ''}'.trim();
+    final gates = rawGates.isNotEmpty ? rawGates : '待完成真实回测过闸';
 
-    final sparkRaw = (card['spark_points'] as List?)?.map((e) => (e as num).toDouble()).toList() ??
-        const [1.0, 1.04, 1.08, 1.12, 1.18, 1.24, 1.30];
+    final vm = card['verified_metrics'] is JsonMap ? card['verified_metrics'] as JsonMap : const <String, dynamic>{};
+    final cagrNum = (card['cagr'] as num?) ?? (vm['cagr_pct'] as num?);
+    final sharpeNum = (card['oos_sharpe'] as num?) ?? (vm['oos_sharpe'] as num?);
+    final maxDdNum = (card['max_dd'] as num?) ?? (vm['max_dd_pct'] as num?);
+    final incDays = (card['incubation_days'] as num? ?? vm['incubation_days'] as num? ?? 0).toInt();
+
+    final targetSymbol =
+        '${card['target_symbol'] ?? card['symbol'] ?? vm['symbol'] ?? card['market_scope'] ?? 'A股标的'}'.trim();
+    final dateRange = '${card['date_range'] ?? vm['date_range'] ?? '历史真实样本区间'}'.trim();
+    final barCountVal = (card['bar_count'] as num? ?? vm['bar_count'] as num?)?.toInt();
+    final trialCountVal =
+        (card['server_trial_count'] as num? ?? card['trial_count'] as num? ?? vm['server_trial_count'] as num?)?.toInt();
+
+    final sparkRaw = (card['spark_points'] as List?)
+            ?.whereType<num>()
+            .map((e) => e.toDouble())
+            .where((v) => v.isFinite)
+            .toList() ??
+        const <double>[];
+    final hasValidCurve = sparkRaw.length >= 4;
+    final barCountText = barCountVal != null && barCountVal > 0
+        ? '$barCountVal 根'
+        : (hasValidCurve ? '${sparkRaw.length} 点' : '—');
+    final trialText = trialCountVal != null && trialCountVal > 0 ? '#$trialCountVal' : '—';
+    final maxDdText = maxDdNum != null ? '${maxDdNum.toDouble().toStringAsFixed(1)}%' : '—';
+    final sharpeText = sharpeNum != null ? sharpeNum.toDouble().toStringAsFixed(2) : '—';
+    final cagrSmallText = cagrNum != null
+        ? '${cagrNum.toDouble() >= 0 ? '+' : ''}${cagrNum.toDouble().toStringAsFixed(1)}%'
+        : '—';
+
     final accent = StrategyTierSpec.cardSparkColor(norm, isCrown: isCrown);
     final shortHash = checksumSha256.length >= 12 ? checksumSha256.substring(0, 12) : 'LOCAL-VERIFIED';
 
@@ -91,7 +148,7 @@ class CollectibleSharePoster extends StatelessWidget {
           ],
         ),
         child: Container(
-          padding: const EdgeInsets.fromLTRB(16, 15, 16, 14),
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 13),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(15.8),
             gradient: LinearGradient(
@@ -103,7 +160,7 @@ class CollectibleSharePoster extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              // 顶部品牌与稀有度徽章
+              // 顶部品牌与证据强度等级徽章
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
@@ -124,10 +181,10 @@ class CollectibleSharePoster extends StatelessWidget {
                         const SizedBox(width: 7),
                         const Flexible(
                           child: Text(
-                            'SparkData Studio',
+                            'SparkData Studio · 量化研究配方与证据卡',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: TextStyle(fontSize: 11.4, fontWeight: FontWeight.w800, color: StrategyCardTheme.textPrimary),
+                            style: TextStyle(fontSize: 10.6, fontWeight: FontWeight.w800, color: StrategyCardTheme.textPrimary),
                           ),
                         ),
                       ],
@@ -139,7 +196,7 @@ class CollectibleSharePoster extends StatelessWidget {
                     children: [
                       if (proven30d) ...[
                         Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 6.5, vertical: 2.5),
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                           decoration: BoxDecoration(
                             color: const Color(0x33F59E0B),
                             borderRadius: BorderRadius.circular(99),
@@ -147,13 +204,13 @@ class CollectibleSharePoster extends StatelessWidget {
                           ),
                           child: const Text(
                             '🏅 30日实证',
-                            style: TextStyle(fontSize: 9.4, fontWeight: FontWeight.w800, color: Color(0xFFFDE047)),
+                            style: TextStyle(fontSize: 9.0, fontWeight: FontWeight.w800, color: Color(0xFFFDE047)),
                           ),
                         ),
-                        const SizedBox(width: 5),
+                        const SizedBox(width: 4),
                       ],
                       Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+                        padding: const EdgeInsets.symmetric(horizontal: 8.5, vertical: 2.8),
                         decoration: BoxDecoration(
                           gradient: isCrown
                               ? const LinearGradient(colors: [Color(0xFFFEF08A), Color(0xFFC084FC), Color(0xFFFACC15)])
@@ -169,7 +226,7 @@ class CollectibleSharePoster extends StatelessWidget {
                         child: Text(
                           posterBadgeText,
                           style: TextStyle(
-                            fontSize: 10.4,
+                            fontSize: 10.0,
                             fontWeight: FontWeight.w900,
                             color: isSss ? const Color(0xFF1A1102) : (isSs ? Colors.white : accent),
                           ),
@@ -179,32 +236,39 @@ class CollectibleSharePoster extends StatelessWidget {
                   ),
                 ],
               ),
-              const SizedBox(height: 11),
+              const SizedBox(height: 9),
 
-              // 策略名称 + 血统
+              // 策略名称 + 证据标的区间
               Text(
                 name,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  fontSize: 17,
+                  fontSize: 16.5,
                   fontWeight: FontWeight.w900,
                   color: isSss ? StrategyCardTheme.sssTitle : StrategyCardTheme.textPrimary,
                 ),
               ),
-              const SizedBox(height: 3),
+              const SizedBox(height: 2),
               Text(
-                '$origin · $dna',
+                '$origin · 标的 $targetSymbol · 区间 $dateRange',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 10.4, color: StrategyCardTheme.textSecondary),
+                style: const TextStyle(fontSize: 10.0, color: StrategyCardTheme.textSecondary),
               ),
-              const SizedBox(height: 11),
+              const SizedBox(height: 2),
+              Text(
+                dna,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 9.6, color: StrategyCardTheme.textMuted),
+              ),
+              const SizedBox(height: 9),
 
-              // 中央艺术曲线画框
+              // 中央证据链与真实回测净值轨迹框（主视觉突出过闸明细与回撤控制，杜绝大字晒年化与假曲线）
               Container(
-                height: 126,
-                padding: const EdgeInsets.fromLTRB(11, 9, 11, 7),
+                height: 128,
+                padding: const EdgeInsets.fromLTRB(11, 8, 11, 7),
                 decoration: BoxDecoration(
                   color: const Color(0xBF070D19),
                   borderRadius: BorderRadius.circular(11),
@@ -216,60 +280,96 @@ class CollectibleSharePoster extends StatelessWidget {
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                          decoration: BoxDecoration(
-                            color: accent.withValues(alpha: 0.16),
-                            borderRadius: BorderRadius.circular(99),
-                            border: Border.all(color: accent.withValues(alpha: 0.45)),
+                        Flexible(
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: accent.withValues(alpha: 0.16),
+                              borderRadius: BorderRadius.circular(99),
+                              border: Border.all(color: accent.withValues(alpha: 0.45)),
+                            ),
+                            child: Text(
+                              '过闸明细：$gates',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontSize: 9.4, fontWeight: FontWeight.w700, color: accent),
+                            ),
                           ),
-                          child: Text(gates, style: TextStyle(fontSize: 9.6, fontWeight: FontWeight.w700, color: accent)),
                         ),
+                        const SizedBox(width: 6),
                         Text(
-                          '${cagr >= 0 ? '+' : ''}${cagr.toStringAsFixed(1)}% 年化',
-                          style: TextStyle(
-                            fontSize: 13.5,
-                            fontWeight: FontWeight.w900,
-                            color: accent,
-                            fontFeatures: const [FontFeature.tabularFigures()],
+                          '最大回撤 $maxDdText',
+                          style: const TextStyle(
+                            fontSize: 10.8,
+                            fontWeight: FontWeight.w800,
+                            color: StrategyCardTheme.emeraldBright,
+                            fontFeatures: [FontFeature.tabularFigures()],
                           ),
                         ),
                       ],
                     ),
-                    const SizedBox(height: 8),
-                    Expanded(child: MiniSparkline(points: sparkRaw, color: accent)),
+                    const SizedBox(height: 7),
+                    Expanded(
+                      child: hasValidCurve
+                          ? MiniSparkline(points: sparkRaw, color: accent)
+                          : const Center(
+                              child: Text(
+                                '请先完成真实历史数据回测后再导出研究证据卡',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(fontSize: 10.2, color: StrategyCardTheme.textMuted),
+                              ),
+                            ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      '区间年化统计 $cagrSmallText · OOS 夏普 $sharpeText',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 8.8,
+                        color: StrategyCardTheme.textMuted,
+                        fontFeatures: [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                    const SizedBox(height: 1.5),
+                    const Text(
+                      '历史回测区间统计 · 不构成投资建议',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 8.5, color: StrategyCardTheme.textMuted),
+                    ),
                   ],
                 ),
               ),
-              const SizedBox(height: 11),
+              const SizedBox(height: 9),
 
-              // 2x2 客观回测与孵化指标
+              // 2x2 核心证据链指标（真实样本数 / 累计试验序次 / 最大回撤控制 / 影子盘模拟实证）
               Row(
                 children: [
-                  Expanded(child: _kpiTile('样本外 OOS 夏普', sharpe.toStringAsFixed(2), StrategyCardTheme.textPrimary)),
+                  Expanded(child: _kpiTile('真实样本 K 线数', barCountText, StrategyCardTheme.textPrimary)),
                   const SizedBox(width: 8),
-                  Expanded(child: _kpiTile('历史最大回撤', '${maxDd.toStringAsFixed(1)}%', StrategyCardTheme.emeraldBright)),
+                  Expanded(child: _kpiTile('累计试验序次', trialText, const Color(0xFF38BDF8))),
                 ],
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: 7),
               Row(
                 children: [
-                  Expanded(child: _kpiTile('库内相关性', corr.toStringAsFixed(2), const Color(0xFF38BDF8))),
+                  Expanded(child: _kpiTile('最大回撤控制', maxDdText, StrategyCardTheme.emeraldBright)),
                   const SizedBox(width: 8),
                   Expanded(
                     child: _kpiTile(
-                      '盘后真实孵化',
+                      '🛡 影子盘模拟实证',
                       isCrown ? '👑 $incDays 日认证' : (proven30d ? '🏅 $incDays 日实证' : '$incDays / 30 交易日'),
                       (isCrown || proven30d) ? const Color(0xFFFDE047) : StrategyCardTheme.textPrimary,
                     ),
                   ),
                 ],
               ),
-              const SizedBox(height: 11),
+              const SizedBox(height: 9),
 
               // SparkData 数据原料配方芯片组
               Container(
-                padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+                padding: const EdgeInsets.fromLTRB(10, 7, 10, 7),
                 decoration: BoxDecoration(
                   color: const Color(0x99101C32),
                   borderRadius: BorderRadius.circular(10),
@@ -279,8 +379,8 @@ class CollectibleSharePoster extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     const Text(
-                      'SparkData 数据原料配方（导入 .sdcard 自动对齐）',
-                      style: TextStyle(fontSize: 9.8, fontWeight: FontWeight.w700, color: Color(0xFF7DD3FC)),
+                      '所需数据模块配方（导入 .sdcard 自动核对模块）',
+                      style: TextStyle(fontSize: 9.6, fontWeight: FontWeight.w700, color: Color(0xFF7DD3FC)),
                     ),
                     const SizedBox(height: 5),
                     Wrap(
@@ -296,7 +396,7 @@ class CollectibleSharePoster extends StatelessWidget {
                                 borderRadius: BorderRadius.circular(99),
                                 border: Border.all(color: const Color(0x5C10B981)),
                               ),
-                              child: Text('✓ $m', style: const TextStyle(fontSize: 9.6, fontWeight: FontWeight.w700, color: Color(0xFF6EE7B7))),
+                              child: Text('✓ $m', style: const TextStyle(fontSize: 9.4, fontWeight: FontWeight.w700, color: Color(0xFF6EE7B7))),
                             ),
                           )
                           .toList(),
@@ -325,10 +425,10 @@ class CollectibleSharePoster extends StatelessWidget {
                   ),
                 ],
               ),
-              const SizedBox(height: 4),
+              const SizedBox(height: 3),
               const Text(
-                '本卡仅作量化研究技术分享，历史回测不代表未来表现，不构成投资建议。',
-                style: TextStyle(fontSize: 8.8, color: StrategyCardTheme.textMuted, height: 1.3),
+                '历史回测区间统计 · 不构成投资建议。本卡仅作个人量化研究配方交流。',
+                style: TextStyle(fontSize: 8.8, color: StrategyCardTheme.textMuted, height: 1.28),
               ),
             ],
           ),
@@ -420,26 +520,34 @@ Future<String> exportSdCardFileOrCopy(JsonMap envelope, String rawName) async {
 Future<bool> copySharePosterPngToClipboard(Uint8List pngBytes) =>
     wechat_clip.copyPngToClipboard(pngBytes);
 
-/// 生成遵循中性研究口径的微信好友 / 群聊分享配文（含数据原料配方与中性免责声明）。
+/// 生成遵循中性研究口径的「量化研究配方与证据卡」分享配文（突出证据链、样本区间与数据模块配方）。
 String buildWeChatShareCopy(JsonMap card, List<String> requiredModuleNames) {
-  final name = '${card['name'] ?? '策略卡'}';
+  final name = '${card['name'] ?? '策略配方'}';
   final tier = '${card['tier'] ?? 'B'}';
   final isCrown = tier == 'SSS' && card['crown_verified'] == true;
   final proven30d = !isCrown && card['proven_30d'] == true;
   final tierText = '${StrategyTierSpec.fullLabel(tier, isCrown: isCrown)}${proven30d ? ' · 🏅 30日实证' : ''}';
-  final cagr = (card['cagr'] as num? ?? card['verified_metrics']?['cagr_pct'] as num? ?? 0.0).toDouble();
-  final sharpe = (card['oos_sharpe'] as num? ?? card['verified_metrics']?['oos_sharpe'] as num? ?? 0.0).toDouble();
-  final maxDd = (card['max_dd'] as num? ?? card['verified_metrics']?['max_dd_pct'] as num? ?? 0.0).toDouble();
-  final incDays = (card['incubation_days'] as num? ?? card['verified_metrics']?['incubation_days'] as num? ?? 0).toInt();
+  final vm = card['verified_metrics'] is JsonMap ? card['verified_metrics'] as JsonMap : const <String, dynamic>{};
+  final dateRange = '${card['date_range'] ?? vm['date_range'] ?? '历史回测样本区间'}'.trim();
+  final barCount = (card['bar_count'] as num? ?? vm['bar_count'] as num?)?.toInt();
+  final trialCount = (card['server_trial_count'] as num? ?? card['trial_count'] as num?)?.toInt();
+  final sharpe = (card['oos_sharpe'] as num? ?? vm['oos_sharpe'] as num? ?? 0.0).toDouble();
+  final maxDd = (card['max_dd'] as num? ?? vm['max_dd_pct'] as num? ?? 0.0).toDouble();
+  final cagr = (card['cagr'] as num? ?? vm['cagr_pct'] as num? ?? 0.0).toDouble();
+  final incDays = (card['incubation_days'] as num? ?? vm['incubation_days'] as num? ?? 0).toInt();
+  final rawGates = '${card['gates_label'] ?? ''}'.trim();
+  final gatesText = rawGates.isNotEmpty ? rawGates : '本机沙箱核验';
   final mods = (requiredModuleNames.isEmpty ? const ['基础行情'] : requiredModuleNames).join(' + ');
-  final cagrStr = '${cagr >= 0 ? '+' : ''}${cagr.toStringAsFixed(1)}%';
+  final barNote = barCount != null && barCount > 0 ? ' · 样本 $barCount 根' : '';
+  final trialNote = trialCount != null && trialCount > 0 ? ' · 试验 #$trialCount' : '';
   final incNote = isCrown
-      ? ' · 盘后真实孵化 $incDays 日王冠认证'
-      : (proven30d ? ' · 盘后真实孵化 $incDays 日实证' : (incDays > 0 ? ' · 盘后真实孵化 $incDays/30 交易日' : ''));
-  return '【SparkData Studio 策略卡研究分享】$tierText · $name\n'
-      '历史样本外回测：年化 $cagrStr ｜ OOS 夏普 ${sharpe.toStringAsFixed(2)} ｜ 最大回撤 ${maxDd.toStringAsFixed(1)}%$incNote\n'
-      'SparkData 数据原料配方：$mods（零密钥脱敏 .sdcard.json 本机生成）\n'
-      '说明：本分享仅作个人量化研究技术交流，历史回测不代表未来表现，不构成投资建议。';
+      ? ' · 影子盘模拟实证 $incDays 日认证'
+      : (proven30d ? ' · 影子盘模拟实证 $incDays 日' : (incDays > 0 ? ' · 影子盘模拟实证 $incDays/30 交易日' : ''));
+  final cagrStr = '${cagr >= 0 ? '+' : ''}${cagr.toStringAsFixed(1)}%';
+  return '【SparkData Studio · 量化研究配方与证据卡】$tierText · $name\n'
+      '研究证据链：区间 $dateRange$barNote$trialNote ｜ 过闸 $gatesText ｜ 最大回撤 ${maxDd.toStringAsFixed(1)}% ｜ OOS 夏普 ${sharpe.toStringAsFixed(2)}（区间年化统计 $cagrStr）$incNote\n'
+      '所需数据模块配方：$mods（零密钥脱敏 .sdcard.json 本机生成）\n'
+      '说明：历史回测区间统计 · 不构成投资建议。';
 }
 
 /// 使用 `file_selector` 读取本机 `.sdcard.json` 文件文本。

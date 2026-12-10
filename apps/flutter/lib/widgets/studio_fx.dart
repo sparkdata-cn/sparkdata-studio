@@ -18,6 +18,7 @@ class PulsingBeacon extends StatefulWidget {
 
 class _PulsingBeaconState extends State<PulsingBeacon> with SingleTickerProviderStateMixin {
   late final AnimationController _c;
+  bool _reduceMotion = false;
 
   @override
   void initState() {
@@ -27,11 +28,22 @@ class _PulsingBeaconState extends State<PulsingBeacon> with SingleTickerProvider
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _reduceMotion = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    _syncAnim();
+  }
+
+  @override
   void didUpdateWidget(covariant PulsingBeacon oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.active && !_c.isAnimating) {
-      _c.repeat();
-    } else if (!widget.active && _c.isAnimating) {
+    _syncAnim();
+  }
+
+  void _syncAnim() {
+    if (widget.active && !_reduceMotion) {
+      if (!_c.isAnimating) _c.repeat();
+    } else if (_c.isAnimating) {
       _c.stop();
     }
   }
@@ -44,7 +56,7 @@ class _PulsingBeaconState extends State<PulsingBeacon> with SingleTickerProvider
 
   @override
   Widget build(BuildContext context) {
-    if (!widget.active) {
+    if (!widget.active || _reduceMotion) {
       return StudioDot(color: widget.color, size: widget.size);
     }
     return SizedBox(
@@ -118,11 +130,23 @@ class _FlowingBeamSegmentState extends State<FlowingBeamSegment> with SingleTick
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final reduce = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    if (reduce && _c.isAnimating) {
+      _c.stop();
+    } else if (!reduce && !_c.isAnimating) {
+      _c.repeat();
+    }
+  }
+
+  @override
   void didUpdateWidget(covariant FlowingBeamSegment oldWidget) {
     super.didUpdateWidget(oldWidget);
+    final reduce = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
     if (oldWidget.speedMultiplier != widget.speedMultiplier) {
       _c.duration = Duration(milliseconds: (1100 / widget.speedMultiplier.clamp(0.3, 4.0)).round());
-      if (_c.isAnimating) _c.repeat();
+      if (!reduce) _c.repeat();
     }
   }
 
@@ -210,6 +234,17 @@ class _CurvedArbitrationWiresState extends State<CurvedArbitrationWires> with Si
   void initState() {
     super.initState();
     _c = AnimationController(vsync: this, duration: const Duration(milliseconds: 1400))..repeat();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final reduce = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    if (reduce && _c.isAnimating) {
+      _c.stop();
+    } else if (!reduce && !_c.isAnimating) {
+      _c.repeat();
+    }
   }
 
   @override
@@ -344,6 +379,7 @@ class SheenHeroButton extends StatefulWidget {
 class _SheenHeroButtonState extends State<SheenHeroButton> with SingleTickerProviderStateMixin {
   late final AnimationController _sheenCtrl;
   bool _pressed = false;
+  bool _reduceMotion = false;
 
   @override
   void initState() {
@@ -353,11 +389,22 @@ class _SheenHeroButtonState extends State<SheenHeroButton> with SingleTickerProv
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _reduceMotion = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    _syncSheen();
+  }
+
+  @override
   void didUpdateWidget(covariant SheenHeroButton oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.showSheen && widget.enabled && !_sheenCtrl.isAnimating) {
-      _sheenCtrl.repeat();
-    } else if ((!widget.showSheen || !widget.enabled) && _sheenCtrl.isAnimating) {
+    _syncSheen();
+  }
+
+  void _syncSheen() {
+    if (widget.showSheen && widget.enabled && !_reduceMotion) {
+      if (!_sheenCtrl.isAnimating) _sheenCtrl.repeat();
+    } else if (_sheenCtrl.isAnimating) {
       _sheenCtrl.stop();
     }
   }
@@ -486,11 +533,22 @@ class _AnimatedInfusionPodState extends State<AnimatedInfusionPod> with SingleTi
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _syncInfusion();
+  }
+
+  @override
   void didUpdateWidget(covariant AnimatedInfusionPod oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.hubState == 'running' && !_c.isAnimating) {
-      _c.repeat();
-    } else if (widget.hubState != 'running' && _c.isAnimating) {
+    _syncInfusion();
+  }
+
+  void _syncInfusion() {
+    final reduce = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    if (widget.hubState == 'running' && !reduce) {
+      if (!_c.isAnimating) _c.repeat();
+    } else if (_c.isAnimating) {
       _c.stop();
     }
   }
@@ -792,11 +850,22 @@ class _HoloStrategyCardFrameState extends State<HoloStrategyCardFrame> with Sing
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _syncHolo();
+  }
+
+  @override
   void didUpdateWidget(covariant HoloStrategyCardFrame oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (_needsSweepAnim && !_holoCtrl.isAnimating) {
-      _holoCtrl.repeat();
-    } else if (!_needsSweepAnim && _holoCtrl.isAnimating) {
+    _syncHolo();
+  }
+
+  void _syncHolo() {
+    final reduce = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    if (_needsSweepAnim && !reduce) {
+      if (!_holoCtrl.isAnimating) _holoCtrl.repeat();
+    } else if (_holoCtrl.isAnimating) {
       _holoCtrl.stop();
     }
   }
@@ -1229,6 +1298,17 @@ class _ThinkingPulseDotsState extends State<ThinkingPulseDots> with SingleTicker
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final reduce = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    if (reduce && _c.isAnimating) {
+      _c.stop();
+    } else if (!reduce && !_c.isAnimating) {
+      _c.repeat();
+    }
+  }
+
+  @override
   void dispose() {
     _c.dispose();
     super.dispose();
@@ -1302,6 +1382,17 @@ class _AnticipationProgressBarState extends State<AnticipationProgressBar> with 
     super.initState();
     _startedAt = DateTime.now();
     _shimmerCtrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 1400))..repeat();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final reduce = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    if (reduce && _shimmerCtrl.isAnimating) {
+      _shimmerCtrl.stop();
+    } else if (!reduce && !_shimmerCtrl.isAnimating) {
+      _shimmerCtrl.repeat();
+    }
   }
 
   @override
@@ -1466,7 +1557,9 @@ class _AnticipationProgressBarState extends State<AnticipationProgressBar> with 
   }
 }
 
-/// 9. 分级铸卡 3D 揭晓仪式组件（完整适配 `B / A / S / SS / SSS / 王冠 SSS` 6 阶差异化光效！）。
+/// 9. 策略证据验印（Evidence Seal）揭晓仪式组件（零人为抽卡充能延迟，如实加盖样本跨度、试验序次与过闸印章）。
+typedef EvidenceSealCardReveal = GachaMintedCardReveal;
+
 class GachaMintedCardReveal extends StatefulWidget {
   final JsonMap card;
   final String badgePrefix;
@@ -1475,8 +1568,8 @@ class GachaMintedCardReveal extends StatefulWidget {
   const GachaMintedCardReveal({
     super.key,
     required this.card,
-    this.badgePrefix = '融合',
-    this.ribbonText = '✓ 已自动铸卡入库',
+    this.badgePrefix = '验印',
+    this.ribbonText = '✓ 策略证据验印入库',
   });
 
   @override
@@ -1489,7 +1582,15 @@ class _GachaMintedCardRevealState extends State<GachaMintedCardReveal> with Sing
   @override
   void initState() {
     super.initState();
-    _ctrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 1150))..forward();
+    _ctrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 680))..forward();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.maybeDisableAnimationsOf(context) ?? false) {
+      _ctrl.value = 1.0;
+    }
   }
 
   @override
@@ -1507,12 +1608,12 @@ class _GachaMintedCardRevealState extends State<GachaMintedCardReveal> with Sing
     final isSs = norm == 'SS';
     final isS = norm == 'S';
     final isA = norm == 'A';
-    final showBurst = isSss || isSs || isS;
-    final cagr = (c['cagr'] as num? ?? 0.0).toDouble();
+    final showBurst = (isSss || isSs || isS) && !(MediaQuery.maybeDisableAnimationsOf(context) ?? false);
     final sharpe = (c['oos_sharpe'] as num? ?? 0.0).toDouble();
     final dd = (c['max_dd'] as num? ?? 0.0).toDouble();
-    final sparkRaw = (c['spark_points'] as List?)?.map((e) => (e as num).toDouble()).toList() ??
-        const [1.0, 1.04, 1.09, 1.14, 1.20];
+    final barCount = (c['bar_count'] as num? ?? c['verified_metrics']?['bar_count'] as num?)?.toInt();
+    final trialCount = (c['server_trial_count'] as num? ?? c['trial_count'] as num?)?.toInt();
+    final sparkRaw = (c['spark_points'] as List?)?.whereType<num>().map((e) => e.toDouble()).toList() ?? const <double>[];
     final sparkCol = StrategyTierSpec.cardSparkColor(norm, isCrown: isCrown);
 
     final List<Color> borderSweep = isSss
@@ -1542,8 +1643,10 @@ class _GachaMintedCardRevealState extends State<GachaMintedCardReveal> with Sing
             : isS
                 ? '◈ S ${widget.badgePrefix}'
                 : isA
-                    ? 'A 精良${widget.badgePrefix}'
-                    : 'B 原坯${widget.badgePrefix}';
+                    ? 'A 证据${widget.badgePrefix}'
+                    : 'B 短样本${widget.badgePrefix}';
+
+    final sealRightTag = trialCount != null && trialCount > 0 ? '试验 #$trialCount' : '证据核验';
 
     return SizedBox(
       width: 196,
@@ -1552,12 +1655,12 @@ class _GachaMintedCardRevealState extends State<GachaMintedCardReveal> with Sing
         animation: _ctrl,
         builder: (context, _) {
           final v = _ctrl.value;
-          final flipT = Curves.easeOutCubic.transform(((v - 0.06) / 0.56).clamp(0.0, 1.0));
-          final scaleT = Curves.easeOutBack.transform(((v - 0.04) / 0.62).clamp(0.0, 1.0));
-          final rotY = (1.0 - flipT) * (showBurst ? math.pi * 0.48 : math.pi * 0.18);
-          final scale = (showBurst ? 0.72 : 0.88) + (showBurst ? 0.28 : 0.12) * scaleT;
+          final flipT = Curves.easeOutCubic.transform(((v - 0.04) / 0.54).clamp(0.0, 1.0));
+          final scaleT = Curves.easeOutBack.transform(((v - 0.04) / 0.60).clamp(0.0, 1.0));
+          final rotY = (1.0 - flipT) * (showBurst ? math.pi * 0.32 : math.pi * 0.12);
+          final scale = 0.88 + 0.12 * scaleT;
           final sheenT = showBurst ? ((v - 0.46) / 0.44).clamp(0.0, 1.0) : 0.0;
-          final badgeFade = Curves.easeOut.transform(((v - 0.52) / 0.36).clamp(0.0, 1.0));
+          final badgeFade = Curves.easeOut.transform(((v - 0.40) / 0.40).clamp(0.0, 1.0));
 
           final m = Matrix4.identity()
             ..setEntry(3, 2, 0.0016)
@@ -1587,13 +1690,13 @@ class _GachaMintedCardRevealState extends State<GachaMintedCardReveal> with Sing
                     decoration: BoxDecoration(
                       borderRadius: BorderRadius.circular(14),
                       gradient: SweepGradient(
-                        transform: GradientRotation(v * math.pi * (isSss || isSs ? 1.5 : 0.4)),
+                        transform: GradientRotation(v * math.pi * (isSss || isSs ? 1.2 : 0.4)),
                         colors: borderSweep,
                       ),
                       boxShadow: [
                         BoxShadow(
-                          color: sparkCol.withValues(alpha: isSss ? 0.48 : (isSs ? 0.40 : (isS ? 0.28 : 0.16))),
-                          blurRadius: isSss || isSs ? 22 : 12,
+                          color: sparkCol.withValues(alpha: isSss ? 0.44 : (isSs ? 0.36 : (isS ? 0.24 : 0.14))),
+                          blurRadius: isSss || isSs ? 20 : 12,
                           offset: const Offset(0, 8),
                         ),
                       ],
@@ -1617,34 +1720,38 @@ class _GachaMintedCardRevealState extends State<GachaMintedCardReveal> with Sing
                                 Row(
                                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                                   children: [
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                                      decoration: BoxDecoration(
-                                        gradient: isSss
-                                            ? const LinearGradient(colors: [Color(0xFFFEF08A), Color(0xFFFACC15), Color(0xFFCA8A04)])
-                                            : isSs
-                                                ? const LinearGradient(colors: [Color(0xFFE9D5FF), Color(0xFFA855F7), Color(0xFF6366F1)])
-                                                : null,
-                                        color: (isSss || isSs) ? null : sparkCol.withValues(alpha: 0.20),
-                                        borderRadius: BorderRadius.circular(99),
-                                        border: (isSss || isSs) ? null : Border.all(color: sparkCol.withValues(alpha: 0.55)),
-                                      ),
-                                      child: Text(
-                                        badgeTitle,
-                                        style: TextStyle(
-                                          fontSize: 9.6,
-                                          fontWeight: FontWeight.w900,
-                                          color: isSss
-                                              ? const Color(0xFF1A1102)
-                                              : (isSs ? Colors.white : sparkCol),
+                                    Flexible(
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                        decoration: BoxDecoration(
+                                          gradient: isSss
+                                              ? const LinearGradient(colors: [Color(0xFFFEF08A), Color(0xFFFACC15), Color(0xFFCA8A04)])
+                                              : isSs
+                                                  ? const LinearGradient(colors: [Color(0xFFE9D5FF), Color(0xFFA855F7), Color(0xFF6366F1)])
+                                                  : null,
+                                          color: (isSss || isSs) ? null : sparkCol.withValues(alpha: 0.20),
+                                          borderRadius: BorderRadius.circular(99),
+                                          border: (isSss || isSs) ? null : Border.all(color: sparkCol.withValues(alpha: 0.55)),
+                                        ),
+                                        child: Text(
+                                          badgeTitle,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 9.4,
+                                            fontWeight: FontWeight.w900,
+                                            color: isSss
+                                                ? const Color(0xFF1A1102)
+                                                : (isSs ? Colors.white : sparkCol),
+                                          ),
                                         ),
                                       ),
                                     ),
-                                    if (showBurst)
-                                      Text(
-                                        isSss ? 'LEGEND ✦' : (isSs ? 'EPIC ◆' : 'NEW ◈'),
-                                        style: TextStyle(fontSize: 9.0, fontWeight: FontWeight.w900, color: sparkCol),
-                                      ),
+                                    const SizedBox(width: 4),
+                                    Text(
+                                      sealRightTag,
+                                      style: TextStyle(fontSize: 8.8, fontWeight: FontWeight.w800, color: sparkCol),
+                                    ),
                                   ],
                                 ),
                                 const SizedBox(height: 7),
@@ -1659,27 +1766,42 @@ class _GachaMintedCardRevealState extends State<GachaMintedCardReveal> with Sing
                                     child: Column(
                                       crossAxisAlignment: CrossAxisAlignment.stretch,
                                       children: [
-                                        Align(
-                                          alignment: Alignment.centerRight,
-                                          child: Text(
-                                            '${cagr >= 0 ? '+' : ''}${cagr.toStringAsFixed(1)}%',
-                                            style: TextStyle(
-                                              fontSize: 11.4,
-                                              fontWeight: FontWeight.w900,
-                                              color: sparkCol,
-                                              fontFeatures: const [FontFeature.tabularFigures()],
+                                        Row(
+                                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                          children: [
+                                            Text(
+                                              barCount != null && barCount > 0 ? '样本 $barCount 根' : 'AST & 因果验印',
+                                              style: const TextStyle(fontSize: 8.8, color: StrategyCardTheme.textSecondary),
                                             ),
-                                          ),
+                                            Text(
+                                              '回撤 ${dd.toStringAsFixed(1)}%',
+                                              style: TextStyle(
+                                                fontSize: 10.2,
+                                                fontWeight: FontWeight.w800,
+                                                color: sparkCol,
+                                                fontFeatures: const [FontFeature.tabularFigures()],
+                                              ),
+                                            ),
+                                          ],
                                         ),
                                         const SizedBox(height: 4),
-                                        Expanded(child: MiniSparkline(points: sparkRaw, color: sparkCol)),
+                                        Expanded(
+                                          child: sparkRaw.length >= 2
+                                              ? MiniSparkline(points: sparkRaw, color: sparkCol)
+                                              : Center(
+                                                  child: Text(
+                                                    '✓ 沙箱证据链已封存',
+                                                    style: TextStyle(fontSize: 9.6, fontWeight: FontWeight.w700, color: sparkCol),
+                                                  ),
+                                                ),
+                                        ),
                                       ],
                                     ),
                                   ),
                                 ),
                                 const SizedBox(height: 7),
                                 Text(
-                                  '${c['name'] ?? '新铸策略卡'}',
+                                  '${c['name'] ?? '新验印策略卡'}',
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
@@ -1693,12 +1815,14 @@ class _GachaMintedCardRevealState extends State<GachaMintedCardReveal> with Sing
                                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                                   children: [
                                     Text(
-                                      '夏普 ${sharpe.toStringAsFixed(2)}',
-                                      style: const TextStyle(fontSize: 9.8, color: StrategyCardTheme.textSecondary),
+                                      'OOS 夏普 ${sharpe.toStringAsFixed(2)}',
+                                      style: const TextStyle(fontSize: 9.6, color: StrategyCardTheme.textSecondary),
                                     ),
                                     Text(
-                                      '回撤 ${dd.toStringAsFixed(1)}%',
-                                      style: const TextStyle(fontSize: 9.8, fontWeight: FontWeight.w700, color: StrategyCardTheme.emeraldBright),
+                                      '${c['gates_label'] ?? '证据过闸'}',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(fontSize: 9.4, fontWeight: FontWeight.w700, color: StrategyCardTheme.emeraldBright),
                                     ),
                                   ],
                                 ),
@@ -1715,7 +1839,7 @@ class _GachaMintedCardRevealState extends State<GachaMintedCardReveal> with Sing
                                     ),
                                     child: Text(
                                       widget.ribbonText,
-                                      style: TextStyle(fontSize: 9.8, fontWeight: FontWeight.w800, color: sparkCol),
+                                      style: TextStyle(fontSize: 9.6, fontWeight: FontWeight.w800, color: sparkCol),
                                     ),
                                   ),
                                 ),
@@ -1838,6 +1962,17 @@ class _LiveIsolationTopologyCardState extends State<LiveIsolationTopologyCard> w
   void initState() {
     super.initState();
     _ctrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 2600))..repeat();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final reduce = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    if (reduce && _ctrl.isAnimating) {
+      _ctrl.stop();
+    } else if (!reduce && !_ctrl.isAnimating) {
+      _ctrl.repeat();
+    }
   }
 
   @override
@@ -2345,7 +2480,7 @@ class TierPromotionRadar extends StatelessWidget {
             const SizedBox(height: 8),
             StudioBtn(
               p: p,
-              label: '🔥 冲刺升阶 → 攻克短板${nextRaw.isNotEmpty ? '（冲刺 $nextRaw）' : ''}',
+              label: '🛡 证据升阶 → 补齐研究短板${nextRaw.isNotEmpty ? '（目标 $nextRaw）' : ''}',
               variant: curTier == 'SS' ? 'gold' : (curTier == 'S' ? 'violet' : 'cta'),
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
               onTap: onSprintUpgrade,
@@ -2353,6 +2488,47 @@ class TierPromotionRadar extends StatelessWidget {
           ],
         ],
       ),
+    );
+  }
+}
+
+/// 12. 核心量化严谨度概念白话悬浮 Tooltip 徽标（PIT / DSR / Holdout 盲测 / 证据等级）。
+class ConceptTooltip extends StatelessWidget {
+  final StudioPalette p;
+  final String term;
+  final String? customExplain;
+  final String tone;
+
+  const ConceptTooltip({
+    super.key,
+    required this.p,
+    required this.term,
+    this.customExplain,
+    this.tone = 'muted',
+  });
+
+  static String explainFor(String key) {
+    final k = key.toUpperCase();
+    if (k.contains('PIT')) {
+      return 'PIT（Point-in-Time 公告日无前视对齐）：严格只使用每个历史交易日当天已正式披露的财报与基本面数据，杜绝偷看几个月后才发布的年报造成“穿越回测虚高”。';
+    }
+    if (k.contains('DSR')) {
+      return 'DSR（Deflated Sharpe Ratio 多重检验修正夏普）：根据你在同一标的上的累计回测试验次数与自由参数个数自动折算真实统计显著度，防止靠反复调参碰运气刷出高收益假象。';
+    }
+    if (k.contains('HOLDOUT') || key.contains('盲测')) {
+      return 'Holdout 盲测（冻结样本外盲测段）：长周期日线切出最后 20% 区间彻底冻结，AI 多轮演化调参期间完全不可见，仅在最终过闸验印时一次性揭晓真实抗过拟合表现。';
+    }
+    return '证据等级（Evidence Tier）：不再按高年化收益排座次，而是按样本长度（<180根短样本封顶 B、≥180根解锁 A）、累计试验惩罚后 DSR（S）、冻结盲测 + PIT 多模块验证（SS/SSS）及 30 交易日真沙箱影子盘模拟实证（王冠 SSS）客观定级。';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final msg = customExplain ?? explainFor(term);
+    return Tooltip(
+      message: msg,
+      preferBelow: true,
+      waitDuration: const Duration(milliseconds: 180),
+      child: MiniTag.tone(p, 'ⓘ $term', tone),
     );
   }
 }

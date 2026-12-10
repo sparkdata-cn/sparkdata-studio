@@ -4,8 +4,8 @@ import '../state/studio_store.dart';
 import '../theme/studio_theme.dart';
 
 /// 8. ⚙ 模型与数据源设置：
-/// - 左栏：LLMGateway 2×2 模型卡 + 添加自定义接口 + 策略路由 + 配置式「投研部成员」2×2 矩阵（与投研部双向同步）+ 5 题黄金冒烟回归
-/// - 右栏：SparkData 官方数据源（验证点亮 8 大模块 / 197 接口）+ 多市场 Profile 插件化 + Webhook 与合规边界锁（无重复主题大卡）
+/// - 左栏：LLMGateway 2×2 模型卡 + 添加自定义接口 + 策略路由 + 配置式「个股深度投研成员」2×2 矩阵（双向同步）+ 5 题黄金冒烟回归
+/// - 右栏：SparkData 官方数据源（按订阅权限解锁结构化模块）+ 多市场 Profile 插件化 + Webhook 与合规边界锁（无重复主题大卡）
 class SettingsPage extends StatefulWidget {
   final StudioStore store;
   final StudioPalette p;
@@ -54,7 +54,7 @@ class _SettingsPageState extends State<SettingsPage> {
       didAct = true;
     }
     if (!didAct) {
-      s.showToast('✓ 当前全部模型网关、路由与数据源配置均已实时落盘至本机 0o600 隔离存储');
+      s.showToast('请输入有效的 SparkData API Key 或 Webhook 地址后再保存（模型网关请在对应卡片内配置）');
     }
   }
 
@@ -222,7 +222,7 @@ class _SettingsPageState extends State<SettingsPage> {
                                           MiniTag.tone(p, '${s.providers.length}/8 网关 · 自由增删', 'violet'),
                                         ],
                                       ),
-                                      Text('自带任意模型 Key 或本地 Ollama 即可开工；最多配置 8 个，Key 仅加密落盘本机 0o600 文件', style: TextStyle(fontSize: 11.2, color: p.textMuted)),
+                                      Text('自带任意模型 Key 或本地 Ollama 即可开工；最多配置 8 个，凭据仅存于${s.secretStorageLabel}', style: TextStyle(fontSize: 11.2, color: p.textMuted)),
                                     ],
                                   ),
                                   Wrap(
@@ -265,7 +265,7 @@ class _SettingsPageState extends State<SettingsPage> {
                                   crossAxisCount: 2,
                                   mainAxisSpacing: 10,
                                   crossAxisSpacing: 10,
-                                  mainAxisExtent: 158,
+                                  mainAxisExtent: 184,
                                 ),
                                 itemBuilder: (context, idx) {
                                   final pr = s.providers[idx];
@@ -304,40 +304,46 @@ class _SettingsPageState extends State<SettingsPage> {
                                       crossAxisAlignment: CrossAxisAlignment.start,
                                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                                       children: [
-                                        Row(
-                                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                        Column(
+                                          crossAxisAlignment: CrossAxisAlignment.start,
                                           children: [
-                                            Expanded(
-                                              child: Row(
-                                                children: [
-                                                  if (isPinging)
-                                                    SizedBox(
-                                                      width: 11,
-                                                      height: 11,
-                                                      child: CircularProgressIndicator(strokeWidth: 1.8, color: p.brandAccent),
-                                                    )
-                                                  else
-                                                    StudioDot(color: dotColor, size: 7.5),
-                                                  const SizedBox(width: 6),
-                                                  Expanded(
-                                                    child: Text(
-                                                      '${pr['name']}',
-                                                      overflow: TextOverflow.ellipsis,
-                                                      style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: p.textPrimary),
-                                                    ),
+                                            Row(
+                                              crossAxisAlignment: CrossAxisAlignment.center,
+                                              children: [
+                                                if (isPinging)
+                                                  SizedBox(
+                                                    width: 11,
+                                                    height: 11,
+                                                    child: CircularProgressIndicator(strokeWidth: 1.8, color: p.brandAccent),
+                                                  )
+                                                else
+                                                  StudioDot(color: dotColor, size: 7.5),
+                                                const SizedBox(width: 6),
+                                                Expanded(
+                                                  child: Text(
+                                                    '${pr['name']}',
+                                                    maxLines: 1,
+                                                    overflow: TextOverflow.ellipsis,
+                                                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: p.textPrimary),
                                                   ),
-                                                ],
-                                              ),
+                                                ),
+                                                const SizedBox(width: 8),
+                                                MiniTag.tone(
+                                                  p,
+                                                  isPinging ? '⚡ 检测中…' : st.badgeText,
+                                                  isPinging ? 'cyan' : st.tone,
+                                                ),
+                                              ],
                                             ),
-                                            const SizedBox(width: 6),
-                                            MiniTag.tone(
-                                              p,
-                                              isPinging ? '⚡ 检测中…' : st.badgeText,
-                                              isPinging ? 'cyan' : st.tone,
+                                            const SizedBox(height: 3),
+                                            Text(
+                                              '${pr['base_url']} · ${pr['model_id']}',
+                                              maxLines: 1,
+                                              style: TextStyle(fontSize: 10.6, color: p.textMuted),
+                                              overflow: TextOverflow.ellipsis,
                                             ),
                                           ],
                                         ),
-                                        Text('${pr['base_url']} · ${pr['model_id']}', style: TextStyle(fontSize: 10.6, color: p.textMuted), overflow: TextOverflow.ellipsis),
                                         Text(
                                           statusLine,
                                           maxLines: 2,
@@ -466,7 +472,7 @@ class _SettingsPageState extends State<SettingsPage> {
                               ),
                               const SizedBox(height: 12),
 
-                              // ★ 配置式「投研部成员」2×2 专家团矩阵（与投研部 1:1 双向实时同步！） ★
+                              // ★ 配置式「个股深度投研成员」2×2 专家团矩阵（与个股深度投研 1:1 双向实时同步） ★
                               Container(
                                 padding: const EdgeInsets.all(12),
                                 decoration: BoxDecoration(
@@ -488,10 +494,10 @@ class _SettingsPageState extends State<SettingsPage> {
                                           runSpacing: 4,
                                           crossAxisAlignment: WrapCrossAlignment.center,
                                           children: [
-                                            Text('投研部成员', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: p.textPrimary)),
+                                            Text('个股深度投研成员', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: p.textPrimary)),
                                             MiniTag.tone(
                                               p,
-                                              '$readyExperts/${s.researchExperts.length} 真模型就绪 · 与投研部同步',
+                                              '$readyExperts/${s.researchExperts.length} 真模型就绪 · 与个股深度投研同步',
                                               readyExperts > 0 ? 'green' : 'amber',
                                             ),
                                           ],
@@ -505,7 +511,7 @@ class _SettingsPageState extends State<SettingsPage> {
                                       ],
                                     ),
                                     const SizedBox(height: 4),
-                                    Text('按成员独立开关并指派专属模型，修改后即时同步至「投研部 · DIY 投研专家团」', style: TextStyle(fontSize: 11, color: p.textMuted)),
+                                    Text('按成员独立开关并指派专属模型，修改后即时同步至「个股深度投研 · DIY 投研专家团」', style: TextStyle(fontSize: 11, color: p.textMuted)),
                                     const SizedBox(height: 9),
                                     GridView.builder(
                                       shrinkWrap: true,
@@ -757,38 +763,60 @@ class _SettingsPageState extends State<SettingsPage> {
                               ),
                               const SizedBox(height: 5),
                               Text(
-                                '${ds['detail']} · 填入 SPARKDATA_API_KEY 即可解锁现网 8 大模块 / 197 结构化接口（密钥仅加密存于本机 0o600 文件）',
+                                '${ds['detail']} · 免费注册领取的 SPARKDATA_API_KEY 解锁基础行情全市场历史日线，进阶模块按需订阅解锁（实时资费见官网） · 凭据存于${s.secretStorageLabel}',
                                 style: TextStyle(fontSize: 11.4, color: dsTone == 'red' ? p.coral : p.textMuted),
                               ),
                               const SizedBox(height: 10),
-                              Row(
-                                children: [
-                                  Expanded(
-                                    child: TextField(
-                                      controller: _sdKeyCtrl,
-                                      obscureText: !_showKey,
-                                      style: TextStyle(fontSize: 12, color: p.textPrimary),
-                                      decoration: InputDecoration(
-                                        hintText: s.marketConfigured ? '已加密配置（留空点保存可切回免 Key 模式）' : '输入 SPARKDATA_API_KEY...',
-                                        filled: true,
-                                        fillColor: p.input,
-                                        isDense: true,
-                                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-                                      ),
-                                    ),
+                              TextField(
+                                controller: _sdKeyCtrl,
+                                obscureText: !_showKey,
+                                style: TextStyle(fontSize: 12.4, color: p.textPrimary),
+                                decoration: InputDecoration(
+                                  hintText: s.marketConfigured
+                                      ? '已配置（凭据存于${s.secretStorageLabel}，输入新 Key 可覆盖更新）'
+                                      : '输入 SPARKDATA_API_KEY（全宽可编辑）…',
+                                  hintStyle: TextStyle(fontSize: 11.4, color: p.textMuted),
+                                  filled: true,
+                                  fillColor: p.input,
+                                  isDense: true,
+                                  contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                                  suffixIcon: IconButton(
+                                    tooltip: _showKey ? '隐藏密钥' : '显示密钥',
+                                    icon: Icon(_showKey ? Icons.visibility_off : Icons.visibility, size: 17, color: p.textSecondary),
+                                    onPressed: () => setState(() => _showKey = !_showKey),
                                   ),
-                                  const SizedBox(width: 6),
-                                  StudioBtn(p: p, label: _showKey ? '隐藏' : '显示', onTap: () => setState(() => _showKey = !_showKey)),
-                                  const SizedBox(width: 6),
+                                ),
+                              ),
+                              const SizedBox(height: 8),
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 6,
+                                children: [
                                   StudioBtn(
                                     p: p,
-                                    label: '⚡ 验证并点亮 8 模块',
+                                    label: '⚡ 验证并保存 Key',
                                     variant: 'cta',
                                     onTap: () async {
-                                      await s.saveSparkDataKey(_sdKeyCtrl.text);
+                                      final input = _sdKeyCtrl.text.trim();
+                                      if (input.isEmpty) {
+                                        s.showToast('请输入有效的 SPARKDATA_API_KEY 后再保存');
+                                        return;
+                                      }
+                                      await s.saveSparkDataKey(input);
                                       if (mounted) _sdKeyCtrl.clear();
                                     },
                                   ),
+                                  if (s.marketConfigured)
+                                    StudioBtn(
+                                      p: p,
+                                      label: '清除 Key（切回免 Key 模式）',
+                                      variant: 'coral',
+                                      onTap: () async {
+                                        await s.saveSparkDataKey('', clearKey: true);
+                                        if (mounted) _sdKeyCtrl.clear();
+                                      },
+                                    ),
                                 ],
                               ),
                               const SizedBox(height: 10),
@@ -909,7 +937,7 @@ class _SettingsPageState extends State<SettingsPage> {
                                 );
                               }),
                               const SizedBox(height: 8),
-                              // L1 本机 0o600 加密 Webhook 通知真实配置区
+                              // L1 本机限权隔离 Webhook 通知真实配置区
                               Builder(
                                 builder: (_) {
                                   final wh = s.webhookConfig;
@@ -934,7 +962,7 @@ class _SettingsPageState extends State<SettingsPage> {
                                           children: [
                                             Expanded(
                                               child: Text(
-                                                'L1 本机 Webhook 信号推送（0o600 隔离存储）',
+                                                'L1 本机 Webhook 信号推送（${s.secretStorageLabel}）',
                                                 style: TextStyle(fontSize: 12.4, fontWeight: FontWeight.w700, color: p.textPrimary),
                                               ),
                                             ),
@@ -948,7 +976,7 @@ class _SettingsPageState extends State<SettingsPage> {
                                         const SizedBox(height: 4),
                                         Text(
                                           whConfigured
-                                              ? '已加密保存：$whMasked（仅本机直发，绝不写入 SQLite 备份）'
+                                              ? '已保存：$whMasked（凭据存于${s.secretStorageLabel}，仅本机直发，绝不写入 SQLite 备份）'
                                               : '配置飞书 / 钉钉 / 企业微信机器人 Webhook，接收 15:15 盘后孵化战报与信号摘要',
                                           style: TextStyle(fontSize: 10.8, color: p.textMuted),
                                         ),
@@ -1010,10 +1038,14 @@ class _SettingsPageState extends State<SettingsPage> {
                                               padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
                                               onTap: () async {
                                                 final u = _whUrlCtrl.text.trim();
+                                                if (u.isEmpty) {
+                                                  s.showToast('请输入有效的 Webhook 接收地址后再保存');
+                                                  return;
+                                                }
                                                 final ok = await s.saveWebhookConfig(
                                                   channel: curChannel,
-                                                  url: u.isEmpty ? null : u,
-                                                  enabled: u.isNotEmpty ? true : whEnabled,
+                                                  url: u,
+                                                  enabled: true,
                                                 );
                                                 if (ok && mounted) _whUrlCtrl.clear();
                                               },
@@ -1166,7 +1198,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      '密钥将单独保存在本机 0o600 配置文件中，不写入业务库也不包含在常规导出备份里。Windows 用户请勿将本机配置目录同步至公有网盘。',
+                      '密钥将单独保存在${s.secretStorageLabel}中，不写入业务库也不包含在常规导出备份里。Windows 用户请勿将本机配置目录同步至公有网盘。',
                       style: TextStyle(fontSize: 11.4, color: p.textSecondary, height: 1.45),
                     ),
                     const SizedBox(height: 12),
@@ -1212,11 +1244,22 @@ class _SettingsPageState extends State<SettingsPage> {
             TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
             FilledButton(
               onPressed: () async {
+                final newUrl = urlCtrl.text.trim();
+                final newMod = modCtrl.text.trim();
+                final newKey = keyCtrl.text.trim();
+                if (!isLocal &&
+                    pr['key_configured'] != true &&
+                    newKey.isEmpty &&
+                    newUrl == '${pr['base_url'] ?? ''}' &&
+                    newMod == '${pr['model_id'] ?? ''}') {
+                  s.showToast('请输入有效的 API Key 或修改网关参数后再保存');
+                  return;
+                }
                 final ok = await s.updateProviderCredentials(
                   '${pr['id']}',
-                  baseUrl: urlCtrl.text.trim(),
-                  modelId: modCtrl.text.trim(),
-                  apiKey: keyCtrl.text.trim().isEmpty ? null : keyCtrl.text.trim(),
+                  baseUrl: newUrl,
+                  modelId: newMod,
+                  apiKey: newKey.isEmpty ? null : newKey,
                 );
                 if (ok && ctx.mounted) Navigator.pop(ctx);
               },
@@ -1283,7 +1326,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: '展示名称（如 Moonshot / 智谱 / vLLM）')),
                   TextField(controller: urlCtrl, decoration: const InputDecoration(labelText: 'Base URL（HTTPS 或本机 HTTP）')),
                   TextField(controller: modCtrl, decoration: const InputDecoration(labelText: '默认模型 ID')),
-                  TextField(controller: keyCtrl, obscureText: true, decoration: const InputDecoration(labelText: 'API Key（仅加密存本机）')),
+                  TextField(controller: keyCtrl, obscureText: true, decoration: InputDecoration(labelText: 'API Key（仅存于${s.secretStorageLabel}）')),
                 ],
               ),
             ),
@@ -1326,7 +1369,7 @@ class _SettingsPageState extends State<SettingsPage> {
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: p.surface,
-        title: Text('＋ 新增投研部成员（同步至投研部）', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: p.textPrimary)),
+        title: Text('＋ 新增个股深度投研成员（双向同步）', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: p.textPrimary)),
         content: ConstrainedBox(
           constraints: const BoxConstraints(maxHeight: 420),
           child: SingleChildScrollView(

@@ -27,6 +27,7 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
   String _filter = 'ALL';
   String? _selectedId;
   bool _incubatingBusy = false;
+  bool _hideBuiltinExamples = false;
 
   @override
   Widget build(BuildContext context) {
@@ -43,15 +44,15 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
             children: [
               Text('✦ 策略资产库为空', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: p.textPrimary)),
               const SizedBox(height: 6),
-              Text('可通过 AI 策略研究室铸造新卡、从社区开源卡牌库一键导入，或导入本地脱敏 .sdcard.json 文件', style: TextStyle(fontSize: 12.2, color: p.textSecondary)),
+              Text('可通过 AI 策略工坊铸造新卡、从社区配方库一键导入，或导入本地脱敏 .sdcard.json 文件', style: TextStyle(fontSize: 12.2, color: p.textSecondary)),
               const SizedBox(height: 14),
               Wrap(
                 spacing: 8,
                 runSpacing: 8,
                 alignment: WrapAlignment.center,
                 children: [
-                  StudioBtn(p: p, label: '＋ 前往 AI 研究室铸新卡', variant: 'cta', onTap: () => s.selectNav(2)),
-                  StudioBtn(p: p, label: '🌐 浏览社区卡牌库', variant: 'gold', onTap: () => s.selectNav(8)),
+                  StudioBtn(p: p, label: '＋ 前往 AI 策略工坊铸卡', variant: 'cta', onTap: () => s.selectNav(2)),
+                  StudioBtn(p: p, label: '🌐 浏览社区配方库', variant: 'gold', onTap: () => s.selectNav(8)),
                   StudioBtn(p: p, label: '📥 导入 .sdcard 文件', onTap: () => _openImportDialog(context, p, s)),
                 ],
               ),
@@ -63,10 +64,9 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
     if (s.focusStrategyId != null && all.any((e) => '${e['id']}' == s.focusStrategyId)) {
       _selectedId = s.focusStrategyId;
       _filter = 'ALL';
+      _hideBuiltinExamples = false;
       s.focusStrategyId = null;
     }
-    final selected = all.where((e) => '${e['id']}' == _selectedId).firstOrNull ?? all.first;
-    _selectedId = '${selected['id']}';
 
     final crownCnt = s.crownCount;
     final sssCnt = s.sssCount;
@@ -80,7 +80,9 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
     final archCnt = all.where((e) => e['status'] == 'ARCHIVED' || '${e['tier']}' == 'ARCH').length;
     final totalQuota = activeList.fold<int>(0, (acc, e) => acc + ((e['quota'] as num?)?.toInt() ?? 0)).clamp(0, 100);
 
+    final builtinCnt = all.where((e) => e['is_builtin_example'] == true).length;
     final visible = all.where((e) {
+      if (_hideBuiltinExamples && e['is_builtin_example'] == true) return false;
       final isArchItem = e['status'] == 'ARCHIVED' || '${e['tier']}' == 'ARCH';
       final t = StrategyTierSpec.normalize('${e['tier'] ?? 'B'}');
       if (_filter == 'CROWN') return !isArchItem && t == 'SSS' && e['crown_verified'] == true;
@@ -95,6 +97,12 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
       if (_filter == 'ARCHIVED') return isArchItem;
       return true;
     }).toList();
+
+    final selectedPool = visible.isNotEmpty ? visible : all;
+    final selected = selectedPool.where((e) => '${e['id']}' == _selectedId).firstOrNull ?? selectedPool.first;
+    _selectedId = '${selected['id']}';
+    final selIsBuiltin = selected['is_builtin_example'] == true;
+    final exportEval = evaluateEvidenceCardExport(selected);
 
     final selArch = selected['status'] == 'ARCHIVED' || '${selected['tier']}' == 'ARCH';
     final selTier = StrategyTierSpec.normalize('${selected['tier'] ?? 'B'}');
@@ -159,14 +167,50 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                       ],
                     ),
                     Wrap(
-                      spacing: 14,
+                      spacing: 12,
+                      runSpacing: 6,
                       crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
+                        InkWell(
+                          onTap: () => setState(() => _hideBuiltinExamples = !_hideBuiltinExamples),
+                          borderRadius: BorderRadius.circular(8),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4.5),
+                            decoration: BoxDecoration(
+                              color: _hideBuiltinExamples ? p.brandAccentSoft : p.input,
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(
+                                color: _hideBuiltinExamples ? p.brandAccentLine : p.borderStrong,
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  _hideBuiltinExamples
+                                      ? Icons.check_box_rounded
+                                      : Icons.check_box_outline_blank_rounded,
+                                  size: 14.5,
+                                  color: _hideBuiltinExamples ? p.brandAccent : p.textMuted,
+                                ),
+                                const SizedBox(width: 5),
+                                Text(
+                                  builtinCnt > 0 ? '隐藏示例卡 ($builtinCnt)' : '隐藏示例卡',
+                                  style: TextStyle(
+                                    fontSize: 11.4,
+                                    fontWeight: FontWeight.w700,
+                                    color: _hideBuiltinExamples ? p.brandAccent : p.textSecondary,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
                         RichText(
                           text: TextSpan(
                             style: TextStyle(fontFamily: 'NotoSansSC', fontSize: 12, color: p.textSecondary),
                             children: [
-                              const TextSpan(text: '运行中 '),
+                              const TextSpan(text: '启用中 '),
                               TextSpan(
                                 text: '${activeList.length} 套',
                                 style: TextStyle(fontWeight: FontWeight.w700, color: p.textPrimary),
@@ -272,7 +316,7 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                                   ),
                                   StudioBtn(
                                     p: p,
-                                    label: '🌐 社区卡牌库 ↗',
+                                    label: '🌐 社区配方库 ↗',
                                     variant: 'gold',
                                     padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
                                     onTap: () => s.selectNav(8),
@@ -282,18 +326,64 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                             ],
                           ),
                           const SizedBox(height: 12),
-                          GridView.builder(
-                            shrinkWrap: true,
-                            physics: const NeverScrollableScrollPhysics(),
-                            itemCount: visible.length,
-                            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                              crossAxisCount: 3,
-                              crossAxisSpacing: 15,
-                              mainAxisSpacing: 15,
-                              childAspectRatio: 5 / 7,
+                          if (visible.isEmpty)
+                            Container(
+                              padding: const EdgeInsets.symmetric(vertical: 34, horizontal: 18),
+                              alignment: Alignment.center,
+                              decoration: BoxDecoration(
+                                color: p.elevated,
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(color: p.borderSubtle),
+                              ),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    _hideBuiltinExamples
+                                        ? '已隐藏官方示例配方 · 当前筛选下暂无自研策略卡'
+                                        : '当前筛选条件下暂无匹配策略卡',
+                                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: p.textPrimary),
+                                  ),
+                                  const SizedBox(height: 8),
+                                  Wrap(
+                                    spacing: 8,
+                                    children: [
+                                      if (_hideBuiltinExamples)
+                                        StudioBtn(
+                                          p: p,
+                                          label: '显示官方示例卡',
+                                          onTap: () => setState(() => _hideBuiltinExamples = false),
+                                        ),
+                                      StudioBtn(
+                                        p: p,
+                                        label: '＋ 前往 AI 策略工坊铸造自研卡',
+                                        variant: 'cta',
+                                        onTap: () => s.selectNav(2),
+                                      ),
+                                    ],
+                                  ),
+                                ],
+                              ),
+                            )
+                          else
+                            LayoutBuilder(
+                              builder: (ctx, box) {
+                                final cols = box.maxWidth < 540 ? 2 : 3;
+                                return GridView.builder(
+                                  shrinkWrap: true,
+                                  physics: const NeverScrollableScrollPhysics(),
+                                  itemCount: visible.length,
+                                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                                    crossAxisCount: cols,
+                                    crossAxisSpacing: 15,
+                                    mainAxisSpacing: 15,
+                                    childAspectRatio: 5 / 7,
+                                  ),
+                                  itemBuilder: (context, idx) =>
+                                      _buildPortraitCard(p, s, visible[idx], all.indexOf(visible[idx]) + 1),
+                                );
+                              },
                             ),
-                            itemBuilder: (context, idx) => _buildPortraitCard(p, s, visible[idx], all.indexOf(visible[idx]) + 1),
-                          ),
                         ],
                       ),
                     ),
@@ -331,41 +421,56 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          // 档案顶头
-                          Row(
+                          // 档案顶头（纵向流式 Wrap，彻底杜绝长过闸标签将策略标题挤成「一行一字竖排」）
+                          Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Wrap(
-                                      spacing: 6,
-                                      runSpacing: 5,
-                                      crossAxisAlignment: WrapCrossAlignment.center,
-                                      children: [
-                                        _detailCrest(
-                                          p,
-                                          selArch ? 'ARCH' : selTier,
-                                          isCrown: selIsCrown,
-                                          proven30d: selProven30d,
-                                        ),
-                                        MiniTag.tone(
-                                          p,
-                                          selIsRunning ? '运行中' : (selIsArch ? '已归档' : '${selected['status_label'] ?? '待启动'}'),
-                                          selIsRunning ? 'green' : 'amber',
-                                        ),
-                                        if ('${selected['origin_tag'] ?? ''}'.isNotEmpty)
-                                          MiniTag.tone(p, '${selected['origin_tag']}', 'violet'),
-                                      ],
-                                    ),
-                                    const SizedBox(height: 5),
-                                    Text('${selected['name']}', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: p.textPrimary)),
-                                  ],
-                                ),
+                              Wrap(
+                                spacing: 6,
+                                runSpacing: 5,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  _detailCrest(
+                                    p,
+                                    selArch ? 'ARCH' : selTier,
+                                    isCrown: selIsCrown,
+                                    proven30d: selProven30d,
+                                  ),
+                                  if (selIsBuiltin)
+                                    MiniTag.tone(p, '官方示例配方', 'amber'),
+                                  MiniTag.tone(
+                                    p,
+                                    selIsRunning ? '运行中' : (selIsArch ? '已归档' : '${selected['status_label'] ?? '待启动'}'),
+                                    selIsRunning ? 'green' : 'amber',
+                                  ),
+                                  if ('${selected['origin_tag'] ?? ''}'.isNotEmpty)
+                                    MiniTag.tone(p, '${selected['origin_tag']}', 'violet'),
+                                ],
                               ),
-                              Text('${selected['gates_label'] ?? '6/6 严苛过闸'}', style: TextStyle(fontSize: 11, color: p.textMuted)),
+                              const SizedBox(height: 6),
+                              Text(
+                                '${selected['name']}',
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: p.textPrimary, height: 1.28),
+                              ),
+                              const SizedBox(height: 4),
+                              Wrap(
+                                spacing: 6,
+                                runSpacing: 4,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  MiniTag.tone(
+                                    p,
+                                    '${selected['gates_label'] ?? '待完成真实回测过闸'}',
+                                    'cyan',
+                                  ),
+                                  if (selected['bar_count'] != null)
+                                    MiniTag.tone(p, '样本 ${selected['bar_count']} 根', 'muted'),
+                                  if (selected['server_trial_count'] != null)
+                                    MiniTag.tone(p, '试验 #${selected['server_trial_count']}', 'muted'),
+                                ],
+                              ),
                             ],
                           ),
                           const SizedBox(height: 12),
@@ -536,12 +641,29 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                                             hint: '基于「${selected['name']}」(${selected['prompt_dna'] ?? 'SparkData 策略基因'}) 继续优化波动率与回撤控制',
                                           ),
                                         ),
+                                        Tooltip(
+                                          message: exportEval.allowed
+                                              ? '导出量化研究配方与证据卡 (PNG) 或 .sdcard.json'
+                                              : exportEval.reason,
+                                          child: StudioBtn(
+                                            p: p,
+                                            label: exportEval.allowed ? '📤 研究证据卡' : '🔒 研究证据卡',
+                                            variant: exportEval.allowed ? 'gold' : 'default',
+                                            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                                            onTap: () {
+                                              if (!exportEval.allowed) {
+                                                s.showToast(exportEval.reason);
+                                                return;
+                                              }
+                                              _openExportShareDialog(context, p, s, selected);
+                                            },
+                                          ),
+                                        ),
                                         StudioBtn(
                                           p: p,
-                                          label: '📤 分享卡',
-                                          variant: 'gold',
-                                          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
-                                          onTap: () => _openExportShareDialog(context, p, s, selected),
+                                          label: '📄 .sdcard',
+                                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                                          onTap: () => _openExportShareDialog(context, p, s, selected, initialTab: 1),
                                         ),
                                       ],
                                     ),
@@ -800,7 +922,7 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                           s.showToast('👑 王冠 SSS 需将 SSS 传说卡启动运行满 30 个真实收盘交易日且孵化回撤受控后自动加冕');
                         } else {
                           s.selectNav(2);
-                          s.showToast('前往 AI 策略研究室铸造并冲刺点亮「${sl.label}」典藏图鉴');
+                          s.showToast('前往 AI 策略工坊铸造并按证据强度点亮「${sl.label}」典藏图鉴');
                         }
                       },
                       borderRadius: BorderRadius.circular(9),
@@ -892,7 +1014,7 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
       hint: hint,
       mode: 'ai',
     );
-    s.showToast('✓ 已携「${card['name']}」源码与数据原料进入 AI 策略研究室定向优化');
+    s.showToast('✓ 已携「${card['name']}」源码与数据原料进入 AI 策略工坊定向优化');
   }
 
   void _sprintUpgradeToAiLab(StudioStore s, JsonMap card, JsonMap tierReport) {
@@ -927,15 +1049,18 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
     final sparkCol = isArch
         ? StrategyCardTheme.bSteel
         : StrategyTierSpec.cardSparkColor(normTier, isCrown: isCrown);
-    final rawSpark = (item['spark_points'] as List?)?.map((e) => (e as num).toDouble()).toList() ??
-        (item['spark'] as List?)?.map((e) => (e as num).toDouble()).toList() ??
-        (isSss
-            ? const [1.0, 1.04, 1.09, 1.07, 1.15, 1.22, 1.30]
-            : isSs
-                ? const [1.0, 1.03, 1.08, 1.06, 1.13, 1.20]
-                : isS
-                    ? const [1.0, 1.03, 1.05, 1.08, 1.12, 1.16]
-                    : const [1.0, 1.02, 0.99, 1.04, 1.03, 1.06]);
+    final isBuiltinExample = item['is_builtin_example'] == true;
+    final rawSpark = (item['spark_points'] as List?)
+            ?.whereType<num>()
+            .map((e) => e.toDouble())
+            .where((v) => v.isFinite)
+            .toList() ??
+        (item['spark'] as List?)
+            ?.whereType<num>()
+            .map((e) => e.toDouble())
+            .where((v) => v.isFinite)
+            .toList() ??
+        const <double>[];
 
     final frameBorderCol = isSss
         ? const Color(0x52EAB308)
@@ -957,12 +1082,32 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          // 顶行：6 阶稀有度徽章（+ 30日实证勋章） + 右侧运行呼吸闪烁灯
+          // 顶行：6 阶稀有度徽章（+ 官方示例配方角标 / 30日实证勋章） + 右侧运行呼吸闪烁灯
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               Flexible(
-                child: _cardCrest(isArch ? 'ARCH' : normTier, isCrown: isCrown, proven30d: proven30d),
+                child: Wrap(
+                  spacing: 4,
+                  runSpacing: 3,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    _cardCrest(isArch ? 'ARCH' : normTier, isCrown: isCrown, proven30d: proven30d),
+                    if (isBuiltinExample)
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 5.5, vertical: 1.8),
+                        decoration: BoxDecoration(
+                          color: const Color(0x33F59E0B),
+                          borderRadius: BorderRadius.circular(99),
+                          border: Border.all(color: const Color(0x88FBBF24)),
+                        ),
+                        child: const Text(
+                          '官方示例配方',
+                          style: TextStyle(fontSize: 8.8, fontWeight: FontWeight.w800, color: Color(0xFFFDE68A)),
+                        ),
+                      ),
+                  ],
+                ),
               ),
               const SizedBox(width: 4),
               Row(
@@ -1030,7 +1175,7 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                                 : (isSs ? Border.all(color: const Color(0x52A855F7)) : null),
                           ),
                           child: Text(
-                            '${item['gates_label'] ?? '6/6 过闸'}',
+                            '${item['gates_label'] ?? '待回测过闸'}',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
@@ -1124,7 +1269,7 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                 Expanded(
                   child: Text(
                     incDays > 0
-                        ? 'NO.${serial.toString().padLeft(3, '0')} · ${isCrown ? '👑 30d+' : (proven30d ? '🏅 30d实证' : (incDays >= 10 ? '🔥 $incDays/30d' : '🌱 $incDays/30d'))}'
+                        ? 'NO.${serial.toString().padLeft(3, '0')} · ${isCrown ? '👑 30d+' : (proven30d ? '🏅 30d实证' : (incDays >= 10 ? '🛡 $incDays/30d' : '🌱 $incDays/30d'))}'
                         : 'NO.${serial.toString().padLeft(3, '0')} · 配额 ${item['quota'] ?? 0}%',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
@@ -1332,7 +1477,15 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               Text('分年回测收益体检', style: TextStyle(fontSize: 11.4, fontWeight: FontWeight.w600, color: p.textSecondary)),
-              Text('${selected['gates_label'] ?? '6/6 严苛过闸'}', style: TextStyle(fontSize: 10.6, color: p.textMuted)),
+              const SizedBox(width: 8),
+              Flexible(
+                child: Text(
+                  '${selected['gates_label'] ?? '待回测过闸'}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 10.6, color: p.textMuted),
+                ),
+              ),
             ],
           ),
           const SizedBox(height: 9),
@@ -1585,7 +1738,7 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
         ? '👑 王冠 SSS 认证'
         : (proven30d
             ? '🏅 30日实证达成'
-            : (days >= 10 ? '🔥 实盘淬火' : (days >= 1 ? '🌱 萌芽试炼' : (isRunning ? '🥚 盘后待结算' : '未运行待孵化'))));
+            : (days >= 10 ? '🛡 影子盘模拟实证' : (days >= 1 ? '🌱 萌芽试炼' : (isRunning ? '🥚 盘后待结算' : '未运行待孵化'))));
     final stageTone = isCrown || proven30d ? 'gold' : (days >= 10 ? 'amber' : (days >= 1 ? 'cyan' : 'muted'));
 
     return Container(
@@ -1673,8 +1826,15 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
     );
   }
 
-  /// 零密钥脱敏 `.sdcard.json` 导出 + 5:7 典藏战绩海报双 Tab 弹窗。
-  Future<void> _openExportShareDialog(BuildContext context, StudioPalette p, StudioStore s, JsonMap selected) async {
+  /// 零密钥脱敏 `.sdcard.json` 导出 + 5:7「量化研究配方与证据卡」双 Tab 弹窗（无真实回测曲线严禁导出 PNG）。
+  Future<void> _openExportShareDialog(
+    BuildContext context,
+    StudioPalette p,
+    StudioStore s,
+    JsonMap selected, {
+    int? initialTab,
+  }) async {
+    final exportCheck = evaluateEvidenceCardExport(selected);
     final env = await s.exportStrategyCard('${selected['id']}');
     if (env == null || !context.mounted) return;
     final prettyJson = const JsonEncoder.withIndent('  ').convert(env);
@@ -1694,7 +1854,7 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
     final reqModNames = reqModCodes.map((c) => nameMap[c] ?? c).toList();
     final redactedCnt = (env['privacy_audit']?['redacted_items'] as num? ?? 0).toInt();
     final posterKey = GlobalKey();
-    int tab = 0;
+    int tab = initialTab ?? (exportCheck.allowed ? 0 : 1);
     bool exportingPng = false;
     bool sharingWeChat = false;
     String? wechatGuideMsg;
@@ -1711,17 +1871,20 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
           title: Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Wrap(
-                spacing: 8,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  Text('📤 零密钥导出与典藏分享卡', style: TextStyle(fontSize: 15.2, fontWeight: FontWeight.w800, color: p.textPrimary)),
-                  MiniTag.tone(
-                    p,
-                    redactedCnt > 0 ? '🔒 已自动脱敏 $redactedCnt 处隐私项' : '🔒 本地隐私零泄露自检通过',
-                    'green',
-                  ),
-                ],
+              Expanded(
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text('📤 量化研究配方与证据卡导出', style: TextStyle(fontSize: 15.2, fontWeight: FontWeight.w800, color: p.textPrimary)),
+                    MiniTag.tone(
+                      p,
+                      redactedCnt > 0 ? '🔒 已自动脱敏 $redactedCnt 处隐私项' : '🔒 本地隐私零泄露自检通过',
+                      'green',
+                    ),
+                  ],
+                ),
               ),
               IconButton(
                 onPressed: () => Navigator.pop(ctx),
@@ -1736,15 +1899,23 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Row(
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
                     children: [
                       StudioBtn(
                         p: p,
-                        label: '🖼 典藏战绩分享卡 (5:7 PNG)',
+                        label: exportCheck.allowed
+                            ? '🖼 量化研究配方与证据卡 (5:7 PNG)'
+                            : '🔒 量化研究配方与证据卡（需先真实回测）',
                         variant: tab == 0 ? 'gold' : 'default',
-                        onTap: () => setModal(() => tab = 0),
+                        onTap: () {
+                          if (!exportCheck.allowed) {
+                            s.showToast(exportCheck.reason);
+                          }
+                          setModal(() => tab = 0);
+                        },
                       ),
-                      const SizedBox(width: 8),
                       StudioBtn(
                         p: p,
                         label: '📄 .sdcard.json 脱敏配方文件',
@@ -1755,6 +1926,21 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                   ),
                   const SizedBox(height: 14),
                   if (tab == 0) ...[
+                    if (!exportCheck.allowed) ...[
+                      Container(
+                        margin: const EdgeInsets.only(bottom: 12),
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: p.amberSoft.withValues(alpha: p.isDark ? 0.42 : 0.78),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: p.amberLine, width: 1.25),
+                        ),
+                        child: Text(
+                          exportCheck.reason,
+                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: p.amber),
+                        ),
+                      ),
+                    ],
                     Center(
                       child: RepaintBoundary(
                         key: posterKey,
@@ -1799,100 +1985,99 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                       spacing: 8,
                       runSpacing: 8,
                       children: [
-                        // 微信绿色一键分享海报主按钮（复制 2.5x PNG 到剪贴板，支持微信 Ctrl+V 直发，受限环境自动降级存图）
-                        InkWell(
-                          onTap: (sharingWeChat || exportingPng)
-                              ? null
-                              : () async {
-                                  setModal(() {
-                                    sharingWeChat = true;
-                                    wechatGuideMsg = null;
-                                  });
-                                  final png = await captureSharePosterPng(posterKey);
-                                  if (png == null) {
-                                    setModal(() => sharingWeChat = false);
-                                    s.showToast('海报渲染暂未完成，请稍后重试');
-                                    return;
+                        Opacity(
+                          opacity: exportCheck.allowed ? 1.0 : 0.42,
+                          child: InkWell(
+                            onTap: (!exportCheck.allowed || sharingWeChat || exportingPng)
+                                ? () {
+                                    if (!exportCheck.allowed) s.showToast(exportCheck.reason);
                                   }
-                                  final copied = await copySharePosterPngToClipboard(png);
-                                  if (copied) {
+                                : () async {
                                     setModal(() {
-                                      sharingWeChat = false;
-                                      wechatGuideMsg = '① 2.5x 高清战绩海报已复制到剪贴板！ ② 切到微信好友 / 群聊窗口直接按 Ctrl+V 即可发送（可顺手点「📋 复制微信配文」补充文字）';
+                                      sharingWeChat = true;
+                                      wechatGuideMsg = null;
                                     });
-                                    s.showToast('💬 海报已复制！打开微信按 Ctrl+V 直接发送');
-                                  } else {
-                                    final safe = '${selected['name'] ?? 'card'}'.replaceAll(RegExp(r'[^\u4e00-\u9fa5a-zA-Z0-9_\-]'), '_');
-                                    final saved = await saveLocalFileBytes(
-                                      bytes: png,
-                                      fileName: '${safe}_wechat_card.png',
-                                      mimeType: 'image/png',
-                                    );
-                                    setModal(() {
-                                      sharingWeChat = false;
-                                      wechatGuideMsg = saved
-                                          ? '① 已将高清微信分享海报保存至本机下载目录！ ② 直接拖入微信好友 / 群聊窗口或发朋友圈即可分享'
-                                          : '已取消保存微信海报，您也可以点「⬇ 保存高清海报」手动导出';
-                                    });
-                                    if (saved) {
-                                      s.showToast('💬 已保存微信分享海报 PNG，直接拖入微信发送即可');
+                                    final png = await captureSharePosterPng(posterKey);
+                                    if (png == null) {
+                                      setModal(() => sharingWeChat = false);
+                                      s.showToast('证据卡渲染暂未完成，请稍后重试');
+                                      return;
                                     }
-                                  }
-                                },
-                          borderRadius: BorderRadius.circular(9),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 7.5),
-                            decoration: BoxDecoration(
-                              gradient: const LinearGradient(
-                                colors: [Color(0xFF07C160), Color(0xFF059E4E)],
-                              ),
-                              borderRadius: BorderRadius.circular(9),
-                              border: Border.all(color: const Color(0xFF34D399).withValues(alpha: 0.6)),
-                              boxShadow: [
-                                BoxShadow(
-                                  color: const Color(0xFF07C160).withValues(alpha: 0.32),
-                                  blurRadius: 10,
-                                  offset: const Offset(0, 3),
+                                    final copied = await copySharePosterPngToClipboard(png);
+                                    if (copied) {
+                                      setModal(() {
+                                        sharingWeChat = false;
+                                        wechatGuideMsg = '① 2.5x 高清研究证据卡已复制到剪贴板！ ② 切到微信窗口直接按 Ctrl+V 即可发送';
+                                      });
+                                      s.showToast('💬 研究证据卡已复制！打开微信按 Ctrl+V 直接发送');
+                                    } else {
+                                      final safe = '${selected['name'] ?? 'card'}'.replaceAll(RegExp(r'[^\u4e00-\u9fa5a-zA-Z0-9_\-]'), '_');
+                                      final saved = await saveLocalFileBytes(
+                                        bytes: png,
+                                        fileName: '${safe}_evidence_card.png',
+                                        mimeType: 'image/png',
+                                      );
+                                      setModal(() {
+                                        sharingWeChat = false;
+                                        wechatGuideMsg = saved
+                                            ? '① 已将高清研究证据卡保存至本机下载目录！ ② 直接拖入聊天窗口即可分享'
+                                            : '已取消保存研究证据卡';
+                                      });
+                                      if (saved) {
+                                        s.showToast('💬 已保存研究证据卡 PNG');
+                                      }
+                                    }
+                                  },
+                            borderRadius: BorderRadius.circular(9),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 7.5),
+                              decoration: BoxDecoration(
+                                gradient: const LinearGradient(
+                                  colors: [Color(0xFF07C160), Color(0xFF059E4E)],
                                 ),
-                              ],
-                            ),
-                            child: Text(
-                              sharingWeChat ? '正在准备微信海报…' : '💬 分享到微信',
-                              style: const TextStyle(fontSize: 12.2, fontWeight: FontWeight.w800, color: Colors.white),
+                                borderRadius: BorderRadius.circular(9),
+                                border: Border.all(color: const Color(0xFF34D399).withValues(alpha: 0.6)),
+                              ),
+                              child: Text(
+                                sharingWeChat ? '正在渲染证据卡…' : '💬 复制证据卡至微信',
+                                style: const TextStyle(fontSize: 12.2, fontWeight: FontWeight.w800, color: Colors.white),
+                              ),
                             ),
                           ),
                         ),
                         StudioBtn(
                           p: p,
-                          label: '📋 复制微信配文',
-                          variant: 'emerald',
-                          onTap: () async {
-                            final copy = buildWeChatShareCopy(selected, reqModNames);
-                            await Clipboard.setData(ClipboardData(text: copy));
-                            s.showToast('✓ 已复制合规微信分享配文（含数据原料配方与免责说明）');
-                          },
+                          label: '📋 复制研究配文',
+                          variant: exportCheck.allowed ? 'emerald' : 'default',
+                          onTap: !exportCheck.allowed
+                              ? null
+                              : () async {
+                                  final copy = buildWeChatShareCopy(selected, reqModNames);
+                                  await Clipboard.setData(ClipboardData(text: copy));
+                                  s.showToast('✓ 已复制量化研究配方与证据说明配文');
+                                },
                         ),
                         StudioBtn(
                           p: p,
-                          label: exportingPng ? '正在本机渲染 2.5x PNG…' : '⬇ 保存高清海报 (.png)',
-                          variant: 'gold',
-                          onTap: (exportingPng || sharingWeChat)
+                          label: exportingPng ? '正在本机渲染 2.5x PNG…' : '⬇ 保存研究证据卡 (.png)',
+                          variant: exportCheck.allowed ? 'gold' : 'default',
+                          onTap: (!exportCheck.allowed || exportingPng || sharingWeChat)
                               ? null
                               : () async {
                                   setModal(() => exportingPng = true);
                                   final png = await captureSharePosterPng(posterKey);
                                   setModal(() => exportingPng = false);
                                   if (png == null) {
-                                    s.showToast('海报渲染暂未完成，请稍后重试');
+                                    s.showToast('证据卡渲染暂未完成，请稍后重试');
                                     return;
                                   }
                                   final safe = '${selected['name'] ?? 'card'}'.replaceAll(RegExp(r'[^\u4e00-\u9fa5a-zA-Z0-9_\-]'), '_');
                                   final ok = await saveLocalFileBytes(
                                     bytes: png,
-                                    fileName: '${safe}_sparkdata_card.png',
+                                    fileName: '${safe}_evidence_card.png',
                                     mimeType: 'image/png',
                                   );
-                                  s.showToast(ok ? '✓ 已在本机导出 2.5x 高清战绩海报 PNG（0 外传）' : '已取消保存海报');
+                                  s.showToast(ok ? '✓ 已在本机导出 2.5x 高清量化研究配方与证据卡 PNG（0 外传）' : '已取消保存');
                                 },
                         ),
                         StudioBtn(
@@ -2584,7 +2769,6 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                       onTap: running
                           ? null
                           : () async {
-                              final sw = Stopwatch()..start();
                               setModal(() {
                                 running = true;
                                 fusionError = null;
@@ -2600,11 +2784,6 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                                   symbol: symbol,
                                   commit: true,
                                 );
-                                // 保证至少 900ms 期待感充能动效，让抽卡翻转仪式感丝滑自然
-                                final remain = 900 - sw.elapsedMilliseconds;
-                                if (remain > 0) {
-                                  await Future<void>.delayed(Duration(milliseconds: remain));
-                                }
                                 if (!ctx.mounted) return;
                                 final cid = '${res['committed_id'] ?? ''}';
                                 if (res['can_commit'] != true || cid.isEmpty) {
@@ -2741,10 +2920,10 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           GachaMintedCardReveal(
-                            key: ValueKey('gacha_${committedId}_$revealNonce'),
+                            key: ValueKey('seal_${committedId}_$revealNonce'),
                             card: mintedCard,
-                            badgePrefix: '融合',
-                            ribbonText: '✓ 已自动铸卡入库',
+                            badgePrefix: '融合验印',
+                            ribbonText: '✓ 策略证据验印入库',
                           ),
                           const SizedBox(width: 14),
                           Expanded(

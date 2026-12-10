@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sparkdata_studio/main.dart';
+import 'package:sparkdata_studio/state/nav_routes.dart';
 import 'package:sparkdata_studio/state/studio_store.dart';
 import 'package:sparkdata_studio/theme/studio_theme.dart';
 import 'package:sparkdata_studio/widgets/share_card_exporter.dart';
@@ -165,9 +166,15 @@ void main() {
     expect(store.isDark, isFalse); // 启动默认浅色主题
     expect(find.text('SparkData Studio'), findsOneWidget);
     expect(find.text('🎯 交易标的池'), findsOneWidget);
-    expect(find.text('开源生态与研究'), findsOneWidget);
-    expect(find.text('社区卡牌库'), findsOneWidget);
-    expect(find.text('投研部'), findsOneWidget);
+    expect(find.text('① 投研与数据'), findsOneWidget);
+    expect(find.text('② 策略与验证'), findsOneWidget);
+    expect(find.text('③ 宪法与复盘'), findsOneWidget);
+    expect(find.text('④ 系统配置'), findsOneWidget);
+    expect(find.text('社区配方库'), findsOneWidget);
+    expect(find.text('个股深度投研'), findsOneWidget);
+    expect(find.text('AI 策略工坊'), findsOneWidget);
+    expect(find.text('交易宪法与风控'), findsOneWidget);
+    expect(find.text('影子账本与复盘'), findsOneWidget);
     expect(find.text('模型与数据源设置'), findsOneWidget);
 
     // 验证数据枢纽三层真态：盘中巡航或休市静默 + SparkData 数据原料卡 + 醒目标的池按钮 + 故障切换
@@ -197,7 +204,7 @@ void main() {
     store.setDataHubRuntime('idle');
     await tester.pump();
 
-    // 验证策略资产库：归档/删除 + 王冠筛选 + 社区卡牌库联动入口
+    // 验证策略资产库：归档/删除 + 王冠筛选 + 社区配方库联动入口 + 研究证据卡门禁
     store.selectNav(3);
     await tester.pump();
     expect(find.text('📦 归档'), findsOneWidget);
@@ -205,18 +212,18 @@ void main() {
     expect(find.text('🗓 盘后结算'), findsOneWidget);
     expect(find.text('🧬 双卡融合'), findsOneWidget);
     expect(find.text('📥 导入 .sdcard'), findsOneWidget);
-    expect(find.text('🌐 社区卡牌库 ↗'), findsOneWidget);
-    expect(find.text('📤 分享卡'), findsOneWidget);
+    expect(find.text('🌐 社区配方库 ↗'), findsOneWidget);
+    expect(find.text('🔒 研究证据卡'), findsOneWidget);
     await tester.tap(find.text('▶  启动'));
     await tester.pump(const Duration(milliseconds: 250));
     expect(find.text('确认启动该策略？'), findsOneWidget);
     await tester.tap(find.text('取消'));
     await tester.pump(const Duration(milliseconds: 200));
 
-    // 验证独立侧栏「🌐 社区卡牌库」页面
+    // 验证独立侧栏「🌐 社区配方库」页面
     store.selectNav(8);
     await tester.pump();
-    expect(find.text('开源策略卡牌图鉴'), findsOneWidget);
+    expect(find.text('开源策略配方图鉴'), findsOneWidget);
     expect(find.text('🌐 开源免费研究配方共享'), findsOneWidget);
     expect(find.text('宽基双均线趋势领航'), findsWidgets);
     expect(find.text('财报现金流 PIT 排雷盾'), findsWidgets);
@@ -241,7 +248,7 @@ void main() {
     await tester.tap(find.text('🧾 交割单复盘'));
     await tester.pump(const Duration(milliseconds: 200));
     expect(find.text('🔒 100% 本机离线解析 · 交割单永不上传云端'), findsOneWidget);
-    expect(find.text('📋 载入标准交割单示例'), findsOneWidget);
+    expect(find.text('📋 载入示例 CSV'), findsOneWidget);
     expect(find.text('⚡ 执行影子盘偏差对账'), findsOneWidget);
 
     // 验证投研部多专家辩论进度条与右置数据枢纽按钮
@@ -265,7 +272,7 @@ void main() {
       store.selectNav(nav);
       await tester.pump();
     }
-    expect(find.text('投研部成员'), findsOneWidget);
+    expect(find.text('个股深度投研成员'), findsOneWidget);
     expect(find.text('⚙ 配置 Key'), findsOneWidget);
     expect(find.text('↺ 恢复默认'), findsOneWidget);
     expect(find.text('＋ 添加模型 (2/8)'), findsOneWidget);
@@ -300,7 +307,8 @@ void main() {
     expect(find.text('⚡ 动量猎手'), findsOneWidget);
     expect(find.text('🛡 红利守卫'), findsOneWidget);
     expect(find.text('💬 对话共创与研发反馈'), findsOneWidget);
-    expect(find.text('DSR 防过拟合'), findsOneWidget);
+    expect(find.text('ⓘ DSR'), findsWidgets);
+    expect(find.text('DSR 防过拟合 / 参数'), findsOneWidget);
     expect(find.text('策略闯关'), findsWidgets);
     expect(find.text('过闸即停'), findsOneWidget);
     expect(find.text('🔒 终极过关卡'), findsOneWidget);
@@ -358,7 +366,7 @@ void main() {
     await tester.tap(find.text('🛠 手搓卡牌'));
     await tester.pump(const Duration(milliseconds: 200));
     expect(find.text('🔒 本机离线沙箱鉴定 · 源码永不上传云端'), findsOneWidget);
-    expect(find.text('🏅 手搓策略鉴定单 & 3D 抽卡台'), findsOneWidget);
+    expect(find.text('🏅 手搓策略鉴定单 & 策略证据验印台'), findsOneWidget);
     expect(find.text('⚡ 隔离沙箱鉴定并自动铸卡入库'), findsOneWidget);
 
     await tester.tap(find.text('🌐 多标的轮动'));
@@ -368,9 +376,12 @@ void main() {
     expect(find.text('⚡ 运行多标的轮动回测并自动铸卡'), findsOneWidget);
 
     // 验证总览页「交易标的池」放大镜搜索 + 加入标的池按钮展示
+    store.clearNotices();
     store.selectNav(0);
     await tester.pump(const Duration(milliseconds: 200));
     expect(find.text('搜股'), findsOneWidget);
+    await tester.ensureVisible(find.text('搜股'));
+    await tester.pump();
     await tester.enterText(find.byType(TextField).first, '中证500');
     await tester.tap(find.text('搜股'));
     await tester.pump(const Duration(milliseconds: 300));
@@ -421,6 +432,10 @@ void main() {
                     'max_dd': -7.1,
                     'corr': 0.21,
                     'incubation_days': 32,
+                    'bar_count': 242,
+                    'date_range': '2025-12-01 ~ 2026-12-01',
+                    'server_trial_count': 3,
+                    'spark_points': [1.0, 1.04, 1.09, 1.16, 1.19],
                   },
                   checksumSha256: 'abcdef1234567890abcdef1234567890',
                   requiredModuleNames: ['基础行情', '财务与基本面'],
@@ -437,8 +452,10 @@ void main() {
       ),
     );
     await tester.pump();
+    expect(find.text('SparkData Studio · 量化研究配方与证据卡'), findsOneWidget);
     expect(find.text('👑 王冠 SSS'), findsOneWidget);
     expect(find.text('✓ 财务与基本面'), findsOneWidget);
+    expect(find.text('历史回测区间统计 · 不构成投资建议'), findsOneWidget);
     expect(find.text('🔒 零密钥脱敏 · 本机生成'), findsOneWidget);
     expect(find.text('A 组 · 仅基础行情'), findsOneWidget);
   });
@@ -588,7 +605,7 @@ void main() {
         expect(find.text('连通性体检与状态总览'), findsOneWidget);
         expect(find.text('⚡ 一键测试模型与数据源'), findsOneWidget);
         expect(find.textContaining('○ 待验收'), findsWidgets);
-        expect(find.text('L1 本机 Webhook 信号推送（0o600 隔离存储）'), findsOneWidget);
+        expect(find.text('L1 本机 Webhook 信号推送（${store.secretStorageLabel}）'), findsOneWidget);
       }
     }
   });
@@ -821,19 +838,19 @@ void main() {
     await tester.pumpWidget(SparkDataStudioApp(store: store));
     await tester.pump();
 
-    // 1. 策略资产库：验证 6 阶典藏图鉴进度条、30日实证勋章、稀有度晋升雷达与「🔥 冲刺升阶」闭环跳转 AI 研究室
+    // 1. 策略资产库：验证 6 阶典藏图鉴进度条、30日实证勋章、稀有度晋升雷达与「🛡 证据升阶」闭环跳转 AI 策略工坊
     store.selectNav(3);
     await tester.pump(const Duration(milliseconds: 200));
     expect(find.text('🏆 6 阶典藏图鉴进度'), findsOneWidget);
     expect(find.text('已点亮 4 / 6 阶'), findsOneWidget);
     expect(find.text('🏅 30日实证'), findsOneWidget);
     expect(find.text('🏆 稀有度晋升雷达'), findsOneWidget);
-    expect(find.textContaining('🔥 冲刺升阶 → 攻克短板'), findsOneWidget);
+    expect(find.textContaining('🛡 证据升阶 → 补齐研究短板'), findsOneWidget);
 
-    await tester.ensureVisible(find.textContaining('🔥 冲刺升阶 → 攻克短板'));
-    await tester.tap(find.textContaining('🔥 冲刺升阶 → 攻克短板'));
+    await tester.ensureVisible(find.textContaining('🛡 证据升阶 → 补齐研究短板'));
+    await tester.tap(find.textContaining('🛡 证据升阶 → 补齐研究短板'));
     await tester.pump(const Duration(milliseconds: 250));
-    expect(store.activeNav, 2); // 自动携源码与短板指令跳入 AI 策略研究室
+    expect(store.activeNav, 2); // 自动携源码与短板指令跳入 AI 策略工坊
 
     // 2. 投研部：验证未入池标的置顶强高亮锚点卡、最新采回价格优先、6 章节深度研报、历史下拉与启动前置确认弹窗
     store.selectNav(6);
@@ -883,6 +900,8 @@ void main() {
                 'cagr': 17.6,
                 'oos_sharpe': 1.46,
                 'max_dd': -7.8,
+                'gates_label': '6/6 过闸',
+                'spark_points': [1.0, 1.05, 1.11, 1.18],
               },
               checksumSha256: '1234567890abcdef1234567890abcdef',
               requiredModuleNames: ['基础行情'],
@@ -894,5 +913,191 @@ void main() {
     await tester.pump();
     expect(find.text('◆ SS 史诗'), findsOneWidget);
     expect(find.text('🏅 30日实证'), findsOneWidget);
+  });
+
+  test('4-stage grouped navigation routes, Hash URL mapping, evidence card export guard, and constitution DNA compilation', () {
+    expect(studioNavRoutes.length, 9);
+    expect(navIndexToHash(0), '#/overview');
+    expect(navIndexToHash(6), '#/research');
+    expect(navIndexToHash(1), '#/data-hub');
+    expect(navIndexToHash(2), '#/strategy-lab');
+    expect(navIndexToHash(3), '#/library');
+    expect(navIndexToHash(8), '#/community');
+    expect(navIndexToHash(4), '#/constitution-risk');
+    expect(navIndexToHash(5), '#/ledger-review');
+    expect(navIndexToHash(7), '#/settings');
+
+    expect(hashToNavIndex('#/overview'), 0);
+    expect(hashToNavIndex('#/research'), 6);
+    expect(hashToNavIndex('#/data-hub'), 1);
+    expect(hashToNavIndex('#/strategy-lab'), 2);
+    expect(hashToNavIndex('#/library'), 3);
+    expect(hashToNavIndex('#/community'), 8);
+    expect(hashToNavIndex('#/constitution-risk'), 4);
+    expect(hashToNavIndex('#/ledger-review'), 5);
+    expect(hashToNavIndex('#/settings'), 7);
+    expect(hashToNavIndex('#/unknown-route'), isNull);
+
+    // 证据卡导出门禁：不足 4 个有效回测点或无真实过闸记录时一律拦截
+    final deniedShort = evaluateEvidenceCardExport({
+      'name': '空曲线草稿',
+      'spark_points': [1.0, 1.02],
+      'gates_label': '6/6 过闸',
+    });
+    expect(deniedShort.allowed, isFalse);
+    expect(deniedShort.reason, '请先完成真实历史数据回测后再导出研究证据卡');
+
+    final deniedNoGates = evaluateEvidenceCardExport({
+      'name': '无过闸记录草稿',
+      'spark_points': [1.0, 1.02, 1.05, 1.08],
+    });
+    expect(deniedNoGates.allowed, isFalse);
+    expect(deniedNoGates.reason, '请先完成真实历史数据回测后再导出研究证据卡');
+
+    final allowedReal = evaluateEvidenceCardExport({
+      'name': '真实回测策略',
+      'spark_points': [1.0, 1.03, 1.06, 1.11],
+      'gates_label': '6/6 过闸',
+      'bar_count': 244,
+    });
+    expect(allowedReal.allowed, isTrue);
+
+    // 个人交易宪法与市场 Profile 动态编译 DNA（零花括号占位符残留）
+    final store = StudioStore();
+    store.constitution = {
+      'capital_yuan': 250000,
+      'max_drawdown_limit_pct': 10.0,
+      'single_trade_stop_pct': 6.0,
+      'single_position_cap_pct': 25.0,
+      'max_holdings': 4,
+      'forbid_st': true,
+      'forbid_bse': true,
+      'forbid_sub_new_60d': true,
+      'blacklist': [
+        {'symbol': 'XSHG:600000', 'name': '示例黑名单标的'},
+      ],
+      'rules': [
+        {'id': 'r1', 'text': '大盘跌破60日线绝不追高', 'enabled': true},
+      ],
+    };
+    final compiled = store.compilePromptDna(
+      '遵循 {{市场规则}}，数据源 {{SparkData:基础行情}}，严格执行 {{交易宪法}} 与 {{风控红线}}。',
+    );
+    expect(compiled, isNot(contains('{{')));
+    expect(compiled, isNot(contains('}}')));
+    expect(compiled, contains('¥250000'));
+    expect(compiled, contains('账户最大回撤 ≤ 10%'));
+    expect(compiled, contains('单笔止损 ≤ 6%'));
+    expect(compiled, contains('禁买北交所'));
+    expect(compiled, contains('大盘跌破60日线绝不追高'));
+  });
+
+  testWidgets('Research empty state has zero Moutai fallback numbers, Constitution & Risk page renders, BYOD & builtin example toggle work', (tester) async {
+    tester.view.physicalSize = const Size(1440, 920);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final store = StudioStore();
+    store.loading = false;
+    store.marketConfigured = false;
+    // 确保个股深度投研处于尚未采集研报的初始空态
+    store.currentReport = {};
+    store.symbolPool = [
+      {'symbol': 'XSHG:600519', 'name': '贵州茅台', 'category': '核心观察', 'source': 'preset', 'price': '—', 'chg': '—', 'is_neg': false},
+    ];
+    store.strategies = [
+      {
+        'id': 'seed_demo_1',
+        'name': '均线红利示例配方',
+        'tier': 'S',
+        'status': 'READY',
+        'is_builtin_example': true,
+        'gates_label': '6/6 过闸',
+        'cagr': 12.1,
+        'oos_sharpe': 1.25,
+        'max_dd': -7.5,
+      },
+      {
+        'id': 'user_card_1',
+        'name': '我的自研趋势策略 v1',
+        'tier': 'A',
+        'status': 'READY',
+        'is_builtin_example': false,
+        'gates_label': '6/6 过闸',
+        'spark_points': [1.0, 1.02, 1.05, 1.09],
+        'cagr': 10.4,
+        'oos_sharpe': 1.12,
+        'max_dd': -8.1,
+      },
+    ];
+    store.constitution = {
+      'capital_yuan': 100000,
+      'max_drawdown_limit_pct': 12.0,
+      'single_trade_stop_pct': 8.0,
+      'single_position_cap_pct': 30.0,
+      'max_holdings': 5,
+      'holding_horizon': '周频波段 (5~20日)',
+      'style_tags': ['红利低波', '顺势动量'],
+      'forbid_st': true,
+      'forbid_bse': false,
+      'forbid_sub_new_60d': true,
+      'blacklist': [
+        {'symbol': 'XSHE:000001', 'name': '平安银行', 'reason': '人工排除观察'},
+      ],
+      'rules': [
+        {'id': 'rule_1', 'text': '单日亏损超2%停止开新仓', 'source': 'review_import', 'enabled': true},
+      ],
+    };
+
+    await tester.pumpWidget(SparkDataStudioApp(store: store));
+    await tester.pump(const Duration(milliseconds: 200));
+
+    // 1. 首启 3 步极简导览条展示与可关闭，左下角单一电源图标「完全关闭系统」按钮
+    expect(find.textContaining('3 步开启个人量化闭环'), findsOneWidget);
+    expect(find.text('完全关闭系统'), findsOneWidget);
+    expect(find.byIcon(Icons.power_settings_new_rounded), findsOneWidget);
+    expect(find.text('⏻ 完全关闭系统'), findsNothing);
+
+    // 2. 个股深度投研空态零假数校验：严禁出现任何茅台特征兜底静态数字
+    store.selectNav(6);
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.textContaining('21.8x'), findsNothing);
+    expect(find.textContaining('1,460'), findsNothing);
+    expect(find.textContaining('1,620'), findsNothing);
+    expect(find.textContaining('6.4x'), findsNothing);
+    expect(find.textContaining('31.4%'), findsNothing);
+    expect(find.textContaining('17.2%'), findsNothing);
+    expect(find.textContaining('距财报 48 日'), findsNothing);
+    expect(find.textContaining('距定期报告 42 天'), findsNothing);
+    expect(find.text('84/100'), findsNothing);
+    expect(find.text('—'), findsWidgets);
+
+    // 3. 交易宪法与风控页：核心宪法模块、禁买黑名单、踩坑铁律库与 AI 编译预览入口
+    store.selectNav(4);
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.textContaining('我的个人交易宪法'), findsOneWidget);
+    expect(find.text('禁买 ST/*ST'), findsOneWidget);
+    expect(find.text('禁买北交所'), findsOneWidget);
+    expect(find.text('禁买上市不满 60 日次新'), findsOneWidget);
+    expect(find.textContaining('单日亏损超2%停止开新仓'), findsOneWidget);
+    expect(find.textContaining('预览注入 AI 的完整宪法上下文'), findsOneWidget);
+
+    // 4. 数据枢纽页：BYOD 本地行情挂载卡片且零写死人民币月费
+    store.selectNav(1);
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.textContaining('本地自有行情挂载（BYOD · CSV / Parquet）'), findsOneWidget);
+    expect(find.textContaining('+¥15/月'), findsNothing);
+    expect(find.textContaining('+¥39/月'), findsNothing);
+
+    // 5. 策略资产库：官方示例配方角标与「隐藏示例卡」开关生效，术语升级为「🛡 影子盘模拟实证」
+    store.selectNav(3);
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('官方示例配方'), findsWidgets);
+    expect(find.textContaining('隐藏示例卡'), findsOneWidget);
+    expect(find.text('🔥 实盘淬火'), findsNothing);
+    await tester.tap(find.textContaining('隐藏示例卡'));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('均线红利示例配方'), findsNothing);
+    expect(find.text('我的自研趋势策略 v1'), findsWidgets);
   });
 }

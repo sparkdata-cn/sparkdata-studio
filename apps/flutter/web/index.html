@@ -4,14 +4,153 @@
   <base href="$FLUTTER_BASE_HREF">
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="description" content="SparkData Studio：开源、本地优先的 A 股结构化市场数据与 AI 研究工作台。">
+  <meta name="description" content="SparkData Studio：开源、本地优先的个人 AI 投研与量化研究工作台。">
   <meta name="theme-color" content="#111918">
   <meta name="mobile-web-app-capable" content="yes">
   <link rel="manifest" href="manifest.json">
   <link rel="preload" href="assets/assets/fonts/NotoSansSC.ttf" as="fetch" crossorigin>
   <title>SparkData Studio</title>
+  <style>
+    :root {
+      --sd-bg: #f6f8fa;
+      --sd-card: #ffffff;
+      --sd-border: #dce3ea;
+      --sd-text: #142026;
+      --sd-muted: #5a6c75;
+      --sd-track: #e6edf3;
+      --sd-accent: #0d9488;
+      --sd-accent-soft: #14b8a6;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --sd-bg: #0c1211;
+        --sd-card: #131c1b;
+        --sd-border: #20302e;
+        --sd-text: #eaf2f0;
+        --sd-muted: #8ca39f;
+        --sd-track: #1b2826;
+        --sd-accent: #14b8a6;
+        --sd-accent-soft: #2dd4bf;
+      }
+    }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background-color: var(--sd-bg);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+    }
+    #studio-boot-skeleton {
+      position: fixed;
+      inset: 0;
+      z-index: 99999;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background-color: var(--sd-bg);
+      transition: opacity 0.28s ease-out;
+    }
+    #studio-boot-skeleton.sd-fade-out {
+      opacity: 0;
+      pointer-events: none;
+    }
+    .sd-boot-box {
+      width: min(420px, calc(100vw - 48px));
+      padding: 24px 26px;
+      border-radius: 16px;
+      background-color: var(--sd-card);
+      border: 1px solid var(--sd-border);
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.10);
+    }
+    .sd-boot-head {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 10px;
+    }
+    .sd-boot-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 999px;
+      background: linear-gradient(135deg, var(--sd-accent), var(--sd-accent-soft));
+      box-shadow: 0 0 10px rgba(20, 184, 166, 0.45);
+    }
+    .sd-boot-title {
+      font-size: 14.5px;
+      font-weight: 700;
+      color: var(--sd-text);
+      letter-spacing: 0.2px;
+    }
+    .sd-boot-sub {
+      font-size: 12px;
+      color: var(--sd-muted);
+      margin-bottom: 14px;
+      line-height: 1.5;
+    }
+    .sd-boot-bar {
+      width: 100%;
+      height: 5px;
+      border-radius: 999px;
+      background-color: var(--sd-track);
+      overflow: hidden;
+      position: relative;
+    }
+    .sd-boot-bar::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      width: 42%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, var(--sd-accent), var(--sd-accent-soft));
+      animation: sd-slide 1.25s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+    }
+    @keyframes sd-slide {
+      0% { transform: translateX(-110%); }
+      100% { transform: translateX(260%); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .sd-boot-bar::after {
+        width: 65%;
+        animation: none;
+      }
+    }
+  </style>
 </head>
 <body>
-  <script src="flutter_bootstrap.js" async></script>
+  <div id="studio-boot-skeleton" role="status" aria-live="polite">
+    <div class="sd-boot-box">
+      <div class="sd-boot-head">
+        <span class="sd-boot-dot"></span>
+        <span class="sd-boot-title">SparkData Studio · 正在加载本地量化工作台…</span>
+      </div>
+      <div class="sd-boot-sub">本地优先 · 个人交易宪法约束 · 零外网字体依赖</div>
+      <div class="sd-boot-bar"></div>
+    </div>
+  </div>
+  <script>
+    (function () {
+      function dismissBootSkeleton() {
+        var el = document.getElementById('studio-boot-skeleton');
+        if (!el) return;
+        el.classList.add('sd-fade-out');
+        setTimeout(function () {
+          if (el && el.parentNode) {
+            el.parentNode.removeChild(el);
+          }
+        }, 300);
+      }
+      window.addEventListener('flutter-first-frame', dismissBootSkeleton, { once: true });
+    })();
+  </script>
+  <script>
+    {{flutter_js}}
+    {{flutter_build_config}}
+    _flutter.loader.load({
+      config: {
+        useColorEmoji: false,
+      },
+    });
+  </script>
 </body>
 </html>
