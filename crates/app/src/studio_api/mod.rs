@@ -852,7 +852,7 @@ pub(crate) async fn reset_datasource_health_in_store(
 fn build_data_hub_payload(db: &Connection, market_configured: bool) -> Result<Value, AppError> {
     let unlocked_codes = load_unlocked_hub_modules(db, market_configured)?;
     let enabled_codes = load_enabled_hub_modules(db, market_configured)?;
-    let (live_mods, catalog_source) = crate::agent_skills::cached_modules_snapshot();
+    let (live_mods, catalog_source) = crate::catalog_sync::cached_modules_snapshot();
     let modules = sparkdata_module_catalog(
         market_configured,
         &live_mods,
@@ -1383,7 +1383,9 @@ fn build_bootstrap_snapshot(
             "providers": llm_providers,
             "role_routes": role_routes,
             "market_profiles": market_profiles,
-            "webhook_hint": "已复用本机 0o600 加密 Webhook 通道，支持飞书 / 钉钉 / 企业微信"
+            "secret_storage_mode": crate::secret_vault::storage_mode(),
+            "secret_storage_label": crate::secret_vault::storage_label_zh(),
+            "webhook_hint": format!("已接入{}，支持飞书 / 钉钉 / 企业微信", crate::secret_vault::storage_label_zh())
         },
         "community": build_community_snapshot(db, market_configured)?
     }))
@@ -1394,9 +1396,9 @@ fn store_of(state: &AppState) -> std::sync::Arc<Store> {
 }
 
 async fn get_bootstrap(State(state): State<AppState>) -> Result<Json<Value>, AppError> {
-    let (_, source) = crate::agent_skills::cached_modules_snapshot();
+    let (_, source) = crate::catalog_sync::cached_modules_snapshot();
     if source == "fallback_public_summary" {
-        let _ = crate::agent_skills::refresh_live_modules_fast(&state).await;
+        let _ = crate::catalog_sync::refresh_live_modules_fast(&state).await;
     }
     let market_cfg = state.config.market_key.is_some();
     let dir_str = state.config.display_data_dir();

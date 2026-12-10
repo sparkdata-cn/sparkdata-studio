@@ -6,6 +6,16 @@ import 'dart:js_interop_unsafe';
 /// 1. 建立 `/api/v2/system/session-stream?client_id=...` SSE 长连接维持活跃租约，断线后温和自动重连；
 /// 2. 注册 `pagehide` 离场信标，通过 `navigator.sendBeacon` 通知后端窗口关闭；
 /// 3. 用户点击左下角「完全关闭系统」时，先主动调用 `stop()` 关闭 SSE 再触发后端立即停机与 `window.close()`。
+/// 读取由后端随 `index.html` 注入当前页面的进程级会话令牌（零落盘）。
+String readStudioSessionToken() {
+  try {
+    final val = globalContext.getProperty<JSString?>('__STUDIO_SESSION_TOKEN__'.toJS);
+    return val?.toDart.trim() ?? '';
+  } catch (_) {
+    return '';
+  }
+}
+
 class StudioSessionLease {
   JSObject? _eventSource;
   JSFunction? _pageHideHandler;
@@ -32,8 +42,10 @@ class StudioSessionLease {
     try {
       final esCtor = globalContext.getProperty<JSFunction?>('EventSource'.toJS);
       if (esCtor == null) return;
+      final tok = readStudioSessionToken();
+      final tokParam = tok.isEmpty ? '' : '&token=${Uri.encodeQueryComponent(tok)}';
       final streamUrl =
-          '$_baseUrl/api/v2/system/session-stream?client_id=${Uri.encodeQueryComponent(_clientId)}';
+          '$_baseUrl/api/v2/system/session-stream?client_id=${Uri.encodeQueryComponent(_clientId)}$tokParam';
       final es = esCtor.callAsConstructor<JSObject>(streamUrl.toJS);
       es.setProperty(
         'onerror'.toJS,
@@ -65,8 +77,10 @@ class StudioSessionLease {
         try {
           final nav = globalContext.getProperty<JSObject?>('navigator'.toJS);
           if (nav != null && nav.has('sendBeacon')) {
+            final tok = readStudioSessionToken();
+            final tokParam = tok.isEmpty ? '' : '&token=${Uri.encodeQueryComponent(tok)}';
             final leaveUrl =
-                '$_baseUrl/api/v2/system/client-leave?client_id=${Uri.encodeQueryComponent(_clientId)}';
+                '$_baseUrl/api/v2/system/client-leave?client_id=${Uri.encodeQueryComponent(_clientId)}$tokParam';
             nav.callMethod<JSAny?>('sendBeacon'.toJS, leaveUrl.toJS, ''.toJS);
           }
         } catch (_) {}

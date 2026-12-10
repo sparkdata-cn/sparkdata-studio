@@ -167,7 +167,7 @@ impl Config {
         if !path.exists() && legacy.is_file() {
             fs::rename(&legacy, &path).map_err(|_| "cannot migrate saved settings")?;
         }
-        let saved: Option<crate::settings::SavedSettings> = if path.exists() {
+        let mut saved: Option<crate::settings::SavedSettings> = if path.exists() {
             Some(
                 serde_json::from_value(
                     crate::storage::read_json(&path).map_err(|_| "cannot read saved settings")?,
@@ -177,6 +177,10 @@ impl Config {
         } else {
             None
         };
+        if let Some(ref mut s) = saved {
+            s.market_key = crate::secret_vault::open_opt_secret(s.market_key.take());
+            s.model_key = crate::secret_vault::open_opt_secret(s.model_key.take());
+        }
         // 页面已保存配置优先；未保存时依次读取标准环境变量与受保护密钥文件。
         let market_key = match &saved {
             Some(value) => value.market_key.clone(),

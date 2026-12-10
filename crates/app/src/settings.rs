@@ -174,7 +174,9 @@ pub fn public(config: &Config) -> Value {
         "market_base": config.market_base,
         "data_dir": config.display_data_dir(),
         "model_presets": model_presets(),
-        "security_notice": "所有密钥与交易复盘数据库仅保存在本机（Unix 默认 0o600 权限）。Windows 用户请避免将本地配置与数据目录同步至公有网盘。",
+        "secret_storage_mode": crate::secret_vault::storage_mode(),
+        "secret_storage_label": crate::secret_vault::storage_label_zh(),
+        "security_notice": crate::secret_vault::security_notice_zh(),
         "version": env!("CARGO_PKG_VERSION")
     })
 }
@@ -271,10 +273,15 @@ async fn save(
         }
         let market_changed = saved.market_key != prev_market_key;
         let has_market = saved.market_key.is_some();
+        let mut disk_saved = saved.clone();
+        disk_saved.market_key =
+            crate::secret_vault::seal_opt_secret(&saved.market_key).map_err(|_| invalid())?;
+        disk_saved.model_key =
+            crate::secret_vault::seal_opt_secret(&saved.model_key).map_err(|_| invalid())?;
         let mut config = (*runtime.config).clone();
         storage::write_json(
             &config.config_dir.join("settings.json"),
-            &serde_json::to_value(&saved).map_err(|_| invalid())?,
+            &serde_json::to_value(&disk_saved).map_err(|_| invalid())?,
         )?;
         config.apply(saved);
         let response = public(&config);

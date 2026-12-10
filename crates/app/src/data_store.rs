@@ -51,7 +51,7 @@ impl Store {
         let version: i64 = db
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .map_err(|_| "cannot read runtime schema version")?;
-        if version > 8 {
+        if version > 9 {
             return Err("runtime schema is newer than this application".into());
         }
         db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
@@ -96,6 +96,8 @@ impl Store {
           CREATE TABLE IF NOT EXISTS export_history(id TEXT PRIMARY KEY, body_json TEXT NOT NULL, created_at TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS studio_bounded_jobs(id TEXT PRIMARY KEY, symbol TEXT NOT NULL, status TEXT NOT NULL, body_json TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
           CREATE INDEX IF NOT EXISTS studio_bounded_jobs_status ON studio_bounded_jobs(status, updated_at);
+          CREATE TABLE IF NOT EXISTS strategy_trial_ledger(scope_key TEXT PRIMARY KEY, trial_count INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS trading_constitution(id TEXT PRIMARY KEY, body_json TEXT NOT NULL, updated_at TEXT NOT NULL);
           DELETE FROM jobs WHERE kind='bounded_research';
 
           ").map_err(|_| "cannot initialize runtime database")?;
@@ -138,7 +140,7 @@ impl Store {
             )
             .map_err(|_| "cannot upgrade symbol_pool price_as_of column")?;
         }
-        db.pragma_update(None, "user_version", 8)
+        db.pragma_update(None, "user_version", 9)
             .map_err(|_| "cannot record runtime schema version")?;
         let integrity: String = db
             .query_row("PRAGMA quick_check(1)", [], |r| r.get(0))

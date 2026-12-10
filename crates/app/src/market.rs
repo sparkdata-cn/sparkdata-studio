@@ -446,20 +446,9 @@ pub async fn fetch_intraday_latest_tick(
         return Ok(None);
     }
     let asset = public_instrument_asset_class(symbol);
-    let (op, obj_key) = match asset {
-        "index" => ("AStockIndexTickQuote", "indexObject"),
-        "etf" => ("FundShareTickQuote", "fundObject"),
-        _ => ("AShareTickQuote", "stockObject"),
-    };
     let dot_sym = exchange_dot_symbol(symbol);
-    let body = json!({
-        "parameters": {
-            obj_key: [dot_sym],
-            "endTime": bj_date,
-            "pageNo": 1,
-            "pageSize": 300
-        }
-    });
+    let (op, body) =
+        crate::sparkdata_v1_wire::intraday_tick_route_and_body(asset, &dot_sym, bj_date);
     let resp = crate::data_gateway::request(
         config,
         &format!("/v1/data/operations/{op}"),

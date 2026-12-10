@@ -49,6 +49,7 @@ SKIP_SUFFIXES = {
 
 # 豁免自身正则定义文件与 Flutter 本地构建生成的非跟踪临时文件
 SELF_REL = pathlib.Path("scripts/check-sanitization.py")
+WIRE_ADAPTER_REL = pathlib.Path("crates/app/src/sparkdata_v1_wire.rs")
 SKIP_REL_FILES = {
     pathlib.Path("apps/flutter/ios/Flutter/Generated.xcconfig"),
     pathlib.Path("apps/flutter/ios/Flutter/flutter_export_environment.sh"),
@@ -73,7 +74,7 @@ RULES: list[tuple[str, re.Pattern[str]]] = [
             re.IGNORECASE,
         ),
     ),
-    (
+        (
         "potential_real_secret",
         re.compile(
             r"sk-[A-Za-z0-9_-]{20,}|spk_[A-Za-z0-9_-]{24,}|adm_[A-Za-z0-9_-]{24,}|"
@@ -83,6 +84,13 @@ RULES: list[tuple[str, re.Pattern[str]]] = [
         ),
     ),
 ]
+
+RAW_WIRE_VOCAB_RE = re.compile(
+    r"\b(stockObject|indexObject|finStatementSubject|fundObject|"
+    r"conceptObject|industryObject|limitUp|dragonTiger|marginObject|holderObject|"
+    r"forecastObject|dividendObject|repurchaseObject|pledgeObject|blockTrade|"
+    r"stk_limit|daily_basic|fina_indicator)\b"
+)
 
 IPV4_RE = re.compile(r"(?<![0-9.])(\d{1,3}(?:\.\d{1,3}){3})(?![0-9.])")
 CARGO_PARENT_PATH_RE = re.compile(r'path\s*=\s*"\.\./\.\./')
@@ -125,6 +133,9 @@ def scan_file(path: pathlib.Path, rel: pathlib.Path) -> list[str]:
         for rule_name, pattern in RULES:
             if pattern.search(line):
                 findings.append(f"{rel}:{idx} [{rule_name}]")
+
+        if rel != WIRE_ADAPTER_REL and RAW_WIRE_VOCAB_RE.search(line):
+            findings.append(f"{rel}:{idx} [raw_wire_parameter_vocab]")
 
         for ip_match in IPV4_RE.finditer(line):
             ip = ip_match.group(1)

@@ -1,16 +1,11 @@
-//! 通用 Webhook 盯盘推送（支持飞书 / 钉钉 / 企业微信 / 自定义 HTTP Webhook）。
-//! Webhook URL 仅以 0o600 权限保存在本机独立私密文件中，自动排除于 SQLite 备份之外，前端仅脱敏掩码展示。
-use crate::{
-    error::AppError,
-    server::{AppState, ServerState},
-    storage,
-};
+//! 通用 Webhook 盘后通知推送（支持飞书 / 钉钉 / 企业微信 / 自定义 HTTP Webhook）。
+//! Webhook URL 经本机凭据保护（Windows DPAPI / Unix 0o600）保存在独立私密文件中，自动排除于 SQLite 备份之外，前端仅脱敏掩码展示。
+use crate::{error::AppError, server::AppState, storage};
 use axum::{
-    Json, Router,
+    Json,
     extract::{State, rejection::JsonRejection},
-    routing::{get, post},
 };
-use chrono::{Datelike, Duration as ChronoDuration, Timelike, Utc};
+use chrono::{Duration as ChronoDuration, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc, time::Duration};
@@ -65,7 +60,7 @@ pub struct Runtime {
 impl Runtime {
     pub fn new(config_dir: &std::path::Path) -> Result<Arc<Self>, String> {
         let path = config_dir.join("webhook-private.json");
-        let saved = if path.is_file() {
+        let mut saved = if path.is_file() {
             storage::read_json(&path)
                 .ok()
                 .and_then(|v| serde_json::from_value::<WebhookConfig>(v).ok())
@@ -73,6 +68,7 @@ impl Runtime {
         } else {
             WebhookConfig::default()
         };
+        saved.url = crate::secret_vault::open_opt_secret(saved.url.take());
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(6))
@@ -128,7 +124,10 @@ impl Runtime {
 }
 
 fn persist_config(path: &std::path::Path, cfg: &WebhookConfig) -> Result<(), AppError> {
-    let val = serde_json::to_value(cfg)
+    let mut disk_cfg = cfg.clone();
+    disk_cfg.url = crate::secret_vault::seal_opt_secret(&cfg.url)
+        .map_err(|_| AppError::unavailable("storage_failed", "Webhook 凭据封装失败"))?;
+    let val = serde_json::to_value(&disk_cfg)
         .map_err(|_| AppError::bad("invalid_webhook", "Webhook配置无效"))?;
     storage::write_json(path, &val)
 }
@@ -246,7 +245,9 @@ fn public_json(cfg: &WebhookConfig) -> Value {
             {"id": "wecom", "label": "企业微信群机器人 Webhook"},
             {"id": "custom", "label": "自定义 HTTP JSON Webhook"}
         ],
-        "security_notice": "Webhook 地址以本机受限文件独立保存，不写入 SQLite 备份、不回显明文、不发送给大模型。"
+        "secret_storage_mode": crate::secret_vault::storage_mode(),
+        "secret_storage_label": crate::secret_vault::storage_label_zh(),
+        "security_notice": crate::secret_vault::security_notice_zh()
     })
 }
 
@@ -381,111 +382,6 @@ pub(crate) async fn test_webhook(
         "channel": channel,
         "message": "测试消息已成功发送"
     })))
-}
-
-async fn build_daily_summary_text(app: &AppState) -> Result<String, AppError> {
-    let watch = crate::hub::watchlist(app)?;
-    let symbols: Vec<String> = watch.iter().map(|(s, _)| s.clone()).collect();
-    if symbols.is_empty() {
-        return Err(AppError::bad("empty_watchlist", "当前自选列表为空"));
-    }
-    let mut lines = Vec::new();
-    let today = (Utc::now() + ChronoDuration::hours(8))
-        .format("%Y-%m-%d")
-        .to_string();
-    lines.push(format!("日期：{today}（盘后自选摘要，数据来源 SparkData）"));
-    if app.config.market_key.is_some() {
-        let raw = crate::market::fetch_quotes_via_session_bars(
-            &app.config,
-            &symbols,
-            Utc::now(),
-            true,
-            false,
-        )
-        .await?;
-        let norm = crate::hub::normalize_quotes(&raw, &watch, Utc::now());
-        for item in norm["items"].as_array().into_iter().flatten() {
-            let name = item["name"].as_str().unwrap_or("");
-            let sym = item["symbol"].as_str().unwrap_or("");
-            let price = item["last_price"].as_str().unwrap_or("--");
-            let pct = item["change_percent"].as_str().unwrap_or("--");
-            lines.push(format!("• {name}（{sym}）：现价 {price}，涨跌幅 {pct}%"));
-        }
-    } else {
-        for (sym, name) in watch.iter().take(6) {
-            if let Ok(raw) = crate::market::public_daily_bars(&app.config, sym).await {
-                let mut bars = crate::market::extract_public_bars(&raw, sym);
-                bars.sort_by(|a, b| a.event_time.cmp(&b.event_time));
-                bars.dedup_by(|a, b| a.event_time == b.event_time);
-                let q = crate::market::quote_from_bars(sym, &bars, "CNY");
-                let price = q["last_price"].as_str().unwrap_or("--");
-                let pct = q["change_percent"].as_str().unwrap_or("--");
-                lines.push(format!(
-                    "• {name}（{sym}）：公开预览收盘 {price}，涨跌幅 {pct}%"
-                ));
-            }
-        }
-    }
-    lines.push("提示：以上仅为客观市场数据摘要，不含个人持仓盈亏，不构成投资建议。".into());
-    Ok(lines.join("\n"))
-}
-
-async fn send_daily_summary(State(app): State<AppState>) -> Result<Json<Value>, AppError> {
-    let text = build_daily_summary_text(&app).await?;
-    app.webhook
-        .send_event("盘后自选摘要", &text, "daily_summary")
-        .await
-        .map_err(|e| AppError::unavailable("webhook_summary_failed", &e))?;
-    let today = (Utc::now() + ChronoDuration::hours(8))
-        .date_naive()
-        .to_string();
-    {
-        let mut cfg = app.webhook.state.lock().await;
-        cfg.last_summary_date = Some(today);
-        let _ = persist_config(&app.webhook.path, &cfg);
-    }
-    Ok(Json(json!({"ok": true, "message": "盘后自选摘要已推送"})))
-}
-
-/// 后台定时检查：若启用盘后自选摘要且工作日 15:05 后当日未发送，自动发送一次。
-pub async fn maybe_send_daily_summary(app: &AppState) {
-    let now_bj = Utc::now() + ChronoDuration::hours(8);
-    if now_bj.weekday().number_from_monday() > 5 {
-        return;
-    }
-    let minutes = now_bj.hour() * 60 + now_bj.minute();
-    if minutes < 15 * 60 + 5 {
-        return;
-    }
-    let today = now_bj.date_naive().to_string();
-    let should_send = {
-        let cfg = app.webhook.state.lock().await;
-        cfg.enabled
-            && cfg.notify_daily_summary
-            && cfg.url.as_deref().is_some_and(|u| !u.is_empty())
-            && cfg.last_summary_date.as_deref() != Some(today.as_str())
-    };
-    if !should_send {
-        return;
-    }
-    if let Ok(text) = build_daily_summary_text(app).await
-        && app
-            .webhook
-            .send_event("盘后自选摘要", &text, "daily_summary")
-            .await
-            .is_ok()
-    {
-        let mut cfg = app.webhook.state.lock().await;
-        cfg.last_summary_date = Some(today);
-        let _ = persist_config(&app.webhook.path, &cfg);
-    }
-}
-
-pub(crate) fn routes() -> Router<ServerState> {
-    Router::new()
-        .route("/api/v1/watch/webhook", get(get_webhook).put(put_webhook))
-        .route("/api/v1/watch/webhook/test", post(test_webhook))
-        .route("/api/v1/watch/webhook/summary", post(send_daily_summary))
 }
 
 #[cfg(test)]

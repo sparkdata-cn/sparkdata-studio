@@ -2,6 +2,9 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'api_transport.dart' if (dart.library.io) 'api_transport_io.dart';
+import 'state/session_lease_stub.dart'
+    if (dart.library.js_interop) 'state/session_lease_web.dart'
+    show readStudioSessionToken;
 
 typedef JsonMap = Map<String, dynamic>;
 
@@ -51,6 +54,10 @@ class Api {
     try {
       final uri = Uri.parse('$base$path');
       final request = http.Request(method, uri);
+      final sessionTok = readStudioSessionToken();
+      if (sessionTok.isNotEmpty) {
+        request.headers['X-Studio-Session'] = sessionTok;
+      }
       if (body != null) {
         request.headers['Content-Type'] = 'application/json';
         request.body = jsonEncode(body);

@@ -569,7 +569,7 @@ async fn request_inner(
                     AppError::unavailable("operation_mismatch", "返回资料与请求不一致").into(),
                 );
             }
-            crate::screening::operation_rows(&raw)?;
+            crate::sparkdata_v1_wire::validate_operation_rows(&raw)?;
         } else if path.starts_with("/v1/instruments/") {
             if raw["data"]["instrument_id"] != path.trim_start_matches("/v1/instruments/") {
                 return Err(AppError::unavailable("identity_mismatch", "标的身份不一致").into());

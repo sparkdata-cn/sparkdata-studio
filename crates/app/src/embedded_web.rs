@@ -49,23 +49,47 @@ pub fn raw_bytes(raw_path: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// Axum fallback 处理器：优先匹配精确静态文件，浏览器支持 gzip 时零开销直出预压缩内容；未命中且不含扩展名时回落至 SPA `index.html`。
-pub async fn serve_embedded(headers: HeaderMap, uri: Uri) -> Response {
+/// 将启动随机生成的会话令牌注入 `index.html`（不落盘、仅当前进程有效）。
+pub fn inject_session_token_into_html(html: &str, token: &str) -> String {
+    let snippet = format!("<script>window.__STUDIO_SESSION_TOKEN__=\"{token}\";</script>");
+    if let Some(pos) = html.find("</head>") {
+        let mut out = String::with_capacity(html.len() + snippet.len());
+        out.push_str(&html[..pos]);
+        out.push_str(&snippet);
+        out.push_str(&html[pos..]);
+        out
+    } else {
+        format!("{snippet}{html}")
+    }
+}
+
+/// Axum fallback 处理器：优先匹配精确静态文件，为 `index.html` 注入进程会话令牌，浏览器支持 gzip 时对其他静态资源零开销直出。
+pub async fn serve_embedded_with_token(headers: HeaderMap, uri: Uri, token: &str) -> Response {
     let accepts_gzip = headers
         .get(header::ACCEPT_ENCODING)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.contains("gzip"));
     let path = uri.path();
-    if let Some((mime, bytes, is_gz)) = lookup(path) {
+    let trimmed = path.trim_start_matches('/');
+    let is_index_req = trimmed.is_empty() || trimmed == "index.html";
+    if !is_index_req
+        && let Some((mime, bytes, is_gz)) = lookup(path)
+    {
         return build_asset_response(mime, bytes, is_gz, accepts_gzip);
     }
-    // 含文件扩展名但未找到的静态资源直接 404，避免把缺失 JS/WASM 误返 HTML
     let last_seg = path.rsplit('/').next().unwrap_or("");
-    if !last_seg.is_empty() && last_seg.contains('.') {
+    if !is_index_req && !last_seg.is_empty() && last_seg.contains('.') {
         return (StatusCode::NOT_FOUND, "embedded asset not found").into_response();
     }
-    if let Some((mime, bytes, is_gz)) = lookup("index.html") {
-        return build_asset_response(mime, bytes, is_gz, accepts_gzip);
+    if let Some(plain) = raw_bytes("index.html") {
+        let html = String::from_utf8_lossy(&plain);
+        let injected = inject_session_token_into_html(&html, token);
+        let mut resp = (StatusCode::OK, injected).into_response();
+        resp.headers_mut().insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/html; charset=utf-8"),
+        );
+        return resp;
     }
     (
         StatusCode::NOT_FOUND,

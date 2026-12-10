@@ -165,7 +165,10 @@ pub(super) async fn search_symbol_pool(
 
     // 若已配置 SparkData API Key 且输入了查询词，实时联查 CompanyBasicInfo 覆盖全市场 5000+ 只 A 股
     if !q.is_empty() && q.chars().count() <= 30 && state.config.market_key.is_some() {
-        let body = json!({ "parameters": { "stockObject": [q], "pageNo": 1, "pageSize": 8 } });
+        let body = crate::sparkdata_v1_wire::equity_operation_body(
+            std::slice::from_ref(&q),
+            &[("pageNo", json!(1)), ("pageSize", json!(8))],
+        );
         if let Ok(resp) = crate::data_gateway::request(
             &state.config,
             "/v1/data/operations/CompanyBasicInfo",
@@ -569,7 +572,7 @@ pub(super) async fn run_data_hub_sync_core(
     let (_, pub_res) = tokio::join!(
         tokio::time::timeout(
             step_timeout,
-            crate::agent_skills::refresh_live_modules_fast(state)
+            crate::catalog_sync::refresh_live_modules_fast(state)
         ),
         tokio::time::timeout(
             step_timeout,
@@ -1294,7 +1297,8 @@ pub(super) async fn enrich_bars_with_live_pit_factors(
 
     let dot_sym = crate::market::exchange_dot_symbol(sym);
     if modules.iter().any(|m| m == "valuation") {
-        let body = json!({ "parameters": { "stockObject": [dot_sym.clone()] } });
+        let body =
+            crate::sparkdata_v1_wire::equity_operation_body(std::slice::from_ref(&dot_sym), &[]);
         if let Ok(resp) = crate::data_gateway::request(
             &state.config,
             "/v1/data/operations/StockValueAnalysis",
@@ -1307,7 +1311,7 @@ pub(super) async fn enrich_bars_with_live_pit_factors(
         }
     }
     if modules.iter().any(|m| m == "financial") {
-        let body = json!({ "parameters": { "stockObject": [dot_sym] } });
+        let body = crate::sparkdata_v1_wire::equity_operation_body(&[dot_sym], &[]);
         if let Ok(resp) = crate::data_gateway::request(
             &state.config,
             "/v1/data/operations/FinancialStatement",

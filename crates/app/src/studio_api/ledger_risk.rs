@@ -2016,7 +2016,10 @@ pub(super) async fn post_research_sync(
 
     if market_cfg {
         if !is_etf_or_idx {
-            let body = json!({ "parameters": { "stockObject": [dot_sym.clone()], "pageNo": 1, "pageSize": 2 } });
+            let body = crate::sparkdata_v1_wire::equity_operation_body(
+                std::slice::from_ref(&dot_sym),
+                &[("pageNo", json!(1)), ("pageSize", json!(2))],
+            );
             if let Ok(resp) = crate::data_gateway::request(
                 &state.config,
                 "/v1/data/operations/CompanyBasicInfo",
@@ -2067,7 +2070,10 @@ pub(super) async fn post_research_sync(
         }
 
         if enabled_mods.iter().any(|m| m == "index_sector") && !is_etf_or_idx {
-            let body = json!({ "parameters": { "stockObject": [dot_sym.clone()] } });
+            let body = crate::sparkdata_v1_wire::equity_operation_body(
+                std::slice::from_ref(&dot_sym),
+                &[],
+            );
             match crate::data_gateway::request(
                 &state.config,
                 "/v1/data/operations/StockBelongIndustry",
@@ -2118,13 +2124,10 @@ pub(super) async fn post_research_sync(
         }
 
         if enabled_mods.iter().any(|m| m == "financial") {
-            let body = json!({
-                "parameters": {
-                    "stockObject": [dot_sym.clone()],
-                    "pageNo": 1,
-                    "pageSize": 80
-                }
-            });
+            let body = crate::sparkdata_v1_wire::equity_operation_body(
+                std::slice::from_ref(&dot_sym),
+                &[("pageNo", json!(1)), ("pageSize", json!(80))],
+            );
             match crate::data_gateway::request(
                 &state.config,
                 "/v1/data/operations/FinancialStatement",
@@ -2173,13 +2176,10 @@ pub(super) async fn post_research_sync(
         }
 
         if enabled_mods.iter().any(|m| m == "valuation") {
-            let body = json!({
-                "parameters": {
-                    "stockObject": [dot_sym.clone()],
-                    "pageNo": 1,
-                    "pageSize": 250
-                }
-            });
+            let body = crate::sparkdata_v1_wire::equity_operation_body(
+                std::slice::from_ref(&dot_sym),
+                &[("pageNo", json!(1)), ("pageSize", json!(250))],
+            );
             match crate::data_gateway::request(
                 &state.config,
                 "/v1/data/operations/StockValueAnalysis",
@@ -2221,13 +2221,10 @@ pub(super) async fn post_research_sync(
         }
 
         if enabled_mods.iter().any(|m| m == "capital") && !is_etf_or_idx {
-            let body = json!({
-                "parameters": {
-                    "stockObject": [dot_sym.clone()],
-                    "pageNo": 1,
-                    "pageSize": 15
-                }
-            });
+            let body = crate::sparkdata_v1_wire::equity_operation_body(
+                std::slice::from_ref(&dot_sym),
+                &[("pageNo", json!(1)), ("pageSize", json!(15))],
+            );
             match crate::data_gateway::request(
                 &state.config,
                 "/v1/data/operations/AStockCashFlow",
@@ -2262,13 +2259,10 @@ pub(super) async fn post_research_sync(
         }
 
         if enabled_mods.iter().any(|m| m == "research") && !is_etf_or_idx {
-            let body = json!({
-                "parameters": {
-                    "stockObject": [dot_sym.clone()],
-                    "pageNo": 1,
-                    "pageSize": 12
-                }
-            });
+            let body = crate::sparkdata_v1_wire::equity_operation_body(
+                std::slice::from_ref(&dot_sym),
+                &[("pageNo", json!(1)), ("pageSize", json!(12))],
+            );
             match crate::data_gateway::request(
                 &state.config,
                 "/v1/data/operations/ConsensusExpectation",

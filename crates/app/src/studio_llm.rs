@@ -1,4 +1,4 @@
-//! SparkData Studio 多模型网关真凭据存储（0o600 隔离）、统一 LLM 调用、行级代码 Diff 与中性合规输出净化。
+//! SparkData Studio 多模型网关凭据保护（Windows DPAPI 加密 / Unix 0o600 隔离）、统一 LLM 调用、行级代码 Diff 与中性合规输出净化。
 use crate::{
     config::{self, Config, is_loopback_url},
     error::AppError,
@@ -42,9 +42,13 @@ fn load_provider_keys_unlocked(config_dir: &Path) -> HashMap<String, String> {
                 .filter_map(|(k, v)| {
                     let s = v.as_str()?.trim();
                     if s.is_empty() {
+                        return None;
+                    }
+                    let plain = crate::secret_vault::open_secret(s).ok()?;
+                    if plain.is_empty() {
                         None
                     } else {
-                        Some((k.clone(), s.to_owned()))
+                        Some((k.clone(), plain))
                     }
                 })
                 .collect()
@@ -79,7 +83,13 @@ pub fn save_provider_key(
             map.remove(provider_id);
         }
     }
-    let val = serde_json::to_value(&map)
+    let mut sealed_map = HashMap::with_capacity(map.len());
+    for (k, plain) in &map {
+        let sealed = crate::secret_vault::seal_secret(plain)
+            .map_err(|_| AppError::unavailable("storage_failed", "无法封装本机模型凭据"))?;
+        sealed_map.insert(k.clone(), sealed);
+    }
+    let val = serde_json::to_value(&sealed_map)
         .map_err(|_| AppError::unavailable("storage_failed", "无法序列化模型凭据配置"))?;
     storage::write_json(&provider_keys_path(config_dir), &val)
 }
@@ -88,7 +98,7 @@ pub fn save_provider_key(
 pub fn mask_api_key(key: &str) -> String {
     let chars: Vec<char> = key.chars().collect();
     if chars.len() <= 8 {
-        return "••••已加密落盘".into();
+        return "••••已本机保护".into();
     }
     let prefix: String = chars.iter().take(3).collect();
     let suffix: String = chars.iter().rev().take(4).rev().collect();
