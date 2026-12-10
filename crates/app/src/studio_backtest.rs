@@ -61,6 +61,26 @@ pub struct RegimeStressItem {
     pub max_dd_pct: f64,
 }
 
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct TierReport {
+    /// 6 阶客观评级：`"B" | "A" | "S" | "SS" | "SSS"`
+    pub tier: String,
+    /// 下一冲刺目标：`"A" | "S" | "SS" | "SSS" | "CROWN_SSS"`
+    pub next_tier: String,
+    /// 0..=100 综合量化晋升评分
+    pub tier_score: u32,
+    /// 是否使用真实 SparkData 行情（非教学合成演示数据）
+    pub is_real_data: bool,
+    /// 是否完整保留并闭合官方 6 基准闸门且未放宽阈值
+    pub strict_eligible: bool,
+    /// 触发公平性封顶或合成数据封顶时的说明原因
+    pub cap_reason: String,
+    /// 距离下一级尚差的具体数值差距项
+    pub missing_requirements: Vec<String>,
+    /// 供一键「冲刺升阶」直达 AI 策略研究室预填的精准优化提示词
+    pub upgrade_prompt_hint: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BacktestOutcome {
     pub symbol: String,
@@ -82,7 +102,7 @@ pub struct BacktestOutcome {
     pub wf_oos_min_sharpe: f64,
     pub win_rate_pct: f64,
     pub corr_estimate: f64,
-    /// 透明相关性计算方法标记："pearson_daily_returns" | "active_excess_benchmark" | "identical_code_guard"
+    /// 透明相关性计算方法标记："pearson_daily_returns" | "strategy_vs_benchmark" | "identical_code_guard"
     #[serde(default)]
     pub corr_method: String,
     #[serde(default)]
@@ -103,13 +123,15 @@ pub struct BacktestOutcome {
     pub total_fees_yuan: f64,
     pub gate_results: Vec<GateEvaluation>,
     pub all_gates_passed: bool,
-    /// 当前闸门配置是否具备冲刺 SSS 级资格（全部 6 道官方基准闸门保留、闭合且未放宽阈值）
+    /// 当前闸门配置是否具备冲刺 S/SS/SSS 级资格（全部 6 道官方基准闸门保留、闭合且未放宽阈值）
     #[serde(default = "default_true_flag")]
     pub sss_eligible: bool,
-    /// 若触发公平性封顶（最高仅 S 级），说明具体原因
+    /// 若触发公平性或合成数据封顶，说明具体原因
     #[serde(default)]
     pub tier_cap_reason: String,
-    pub suggested_tier: String, // "SSS" | "S" | "A"
+    pub suggested_tier: String, // "B" | "A" | "S" | "SS" | "SSS"
+    #[serde(default)]
+    pub tier_report: TierReport,
     pub curve: Vec<BacktestPoint>,
     pub annual_returns: Vec<(String, f64)>,
 }
@@ -118,9 +140,9 @@ fn default_true_flag() -> bool {
     true
 }
 
-/// 公平性核心校验纯函数：判断当前考场闸门配置是否满足 SSS 级产出资格。
-/// - 放水（拆除任一官方 6 基准闸门 / 设为大门敞开跳过 / 放宽任一基准阈值）=> 封顶最高 S 级；
-/// - 保持 6 基准完整闭合或在此基础上加严 / 新增自创闭合闸门 => 保留 SSS 资格。
+/// 公平性核心校验纯函数：判断当前考场闸门配置是否满足标准过闸（S）及更高阶（SS / SSS）产出资格。
+/// - 放水（拆除任一官方 6 基准闸门 / 设为大门敞开跳过 / 放宽任一基准阈值）=> 公平性封顶最高 A 级；
+/// - 保持 6 基准完整闭合或在此基础上加严 / 新增自创闭合闸门 => 保留 S / SS / SSS 冲刺资格。
 pub fn evaluate_sss_eligibility(gates: &[CustomGateSpec]) -> (bool, String) {
     let baseline = crate::studio_models::default_custom_gates();
     for base in &baseline {
@@ -131,7 +153,7 @@ pub fn evaluate_sss_eligibility(gates: &[CustomGateSpec]) -> (bool, String) {
             return (
                 false,
                 format!(
-                    "已拆除官方基准闸门「{}」，公平性封顶最高 S 级（恢复默认可重开 SSS）",
+                    "已拆除官方基准闸门「{}」，公平性封顶最高 A 级（恢复默认 6 基准可解锁 S / SS / SSS）",
                     base.name
                 ),
             );
@@ -140,7 +162,7 @@ pub fn evaluate_sss_eligibility(gates: &[CustomGateSpec]) -> (bool, String) {
             return (
                 false,
                 format!(
-                    "已将官方基准闸门「{}」设为大门敞开，公平性封顶最高 S 级（恢复默认可重开 SSS）",
+                    "已将官方基准闸门「{}」设为大门敞开，公平性封顶最高 A 级（恢复默认 6 基准可解锁 S / SS / SSS）",
                     base.name
                 ),
             );
@@ -154,13 +176,413 @@ pub fn evaluate_sss_eligibility(gates: &[CustomGateSpec]) -> (bool, String) {
             return (
                 false,
                 format!(
-                    "放宽了官方基准闸门「{}」阈值，公平性封顶最高 S 级（恢复默认可重开 SSS）",
+                    "放宽了官方基准闸门「{}」阈值，公平性封顶最高 A 级（恢复默认 6 基准可解锁 S / SS / SSS）",
                     base.name
                 ),
             );
         }
     }
     (true, String::new())
+}
+
+pub struct TierEvalInput<'a> {
+    pub sandbox_safe: bool,
+    pub strict_eligible: bool,
+    pub strict_cap_reason: &'a str,
+    pub data_source: &'a str,
+    pub enabled_pass: usize,
+    pub enabled_total: usize,
+    pub all_gates_passed: bool,
+    pub bar_count: usize,
+    pub trades_count: usize,
+    pub param_count: usize,
+    pub cagr_pct: f64,
+    pub oos_sharpe: f64,
+    pub max_drawdown_pct: f64,
+    pub dsr_prob: f64,
+    pub corr_estimate: f64,
+    pub wf_oos_min_sharpe: f64,
+    pub regime_stress: &'a [RegimeStressItem],
+}
+
+fn build_upgrade_prompt_hint(next_tier: &str, missing: &[String]) -> String {
+    if next_tier == "CROWN_SSS" {
+        return "恭喜已铸造 SSS 传说级策略卡！请将其在「策略资产库」或「交易执行与账本」设为运行中（ACTIVE），完成 30 个真实交易日盘后孵化（最大回撤守住 -12%）即可加冕 👑 王冠 SSS。".into();
+    }
+    let tier_zh = match next_tier {
+        "A" => "A 精良级",
+        "S" => "S 稀有过闸级",
+        "SS" => "SS 史诗精英级",
+        "SSS" => "SSS 传说稀世级",
+        _ => next_tier,
+    };
+    let focus = missing
+        .iter()
+        .take(3)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("；");
+    format!(
+        "冲刺 {tier_zh} 定向优化：请保留当前策略核心有效信号骨架，针对以下实测短板进行因果改进——{focus}。要求严控自由参数个数、强化弱市趋势过滤与波动率倒数定仓，严禁引入任何未来函数。"
+    )
+}
+
+/// 全站唯一 6 阶客观稀有度评估纯函数（所有单标的、多标的轮动、手搓、双卡融合、有界研发统一调用）。
+pub fn evaluate_strategy_tier(input: TierEvalInput<'_>) -> TierReport {
+    let is_real_data = matches!(
+        input.data_source,
+        "sparkdata_authenticated"
+            | "sparkdata_public_preview"
+            | "sparkdata_daily_derived_intraday"
+            | "public_preview_derived_intraday"
+    );
+    let dd_abs = input.max_drawdown_pct.abs();
+
+    if !input.sandbox_safe {
+        let missing = vec!["必须通过静态 AST 白名单安全审查且零未来函数信号漂移".to_owned()];
+        let hint = build_upgrade_prompt_hint("A", &missing);
+        return TierReport {
+            tier: "B".into(),
+            next_tier: "A".into(),
+            tier_score: 0,
+            is_real_data,
+            strict_eligible: input.strict_eligible,
+            cap_reason: "未通过 AST 安全沙箱或无未来函数校验".into(),
+            missing_requirements: missing,
+            upgrade_prompt_hint: hint,
+        };
+    }
+
+    // 1. 核查 A 级（精良·观察）门槛
+    let gate_ratio_ok = input.enabled_total > 0
+        && (input.enabled_pass * 6 >= input.enabled_total * 4
+            || (input.enabled_pass as f64 / input.enabled_total as f64) >= 0.66 - 1e-6);
+    let mut a_missing = Vec::new();
+    if !gate_ratio_ok {
+        a_missing.push(format!(
+            "闭合闸门通过率 {}/{}（需 >= 4/6 或 66%）",
+            input.enabled_pass, input.enabled_total
+        ));
+    }
+    if input.cagr_pct + 1e-6 < 5.0 {
+        a_missing.push(format!(
+            "扣费年化 {:.1}% / 5.0%（差 +{:.1}%）",
+            input.cagr_pct,
+            (5.0 - input.cagr_pct).max(0.1)
+        ));
+    }
+    if input.oos_sharpe + 1e-6 < 0.70 {
+        a_missing.push(format!(
+            "OOS 夏普 {:.2} / 0.70（差 +{:.2}）",
+            input.oos_sharpe,
+            (0.70 - input.oos_sharpe).max(0.01)
+        ));
+    }
+    if dd_abs - 1e-6 > 16.0 {
+        a_missing.push(format!(
+            "最大回撤 -{:.1}% / -16.0%（需压缩 {:.1}%）",
+            dd_abs,
+            (dd_abs - 16.0).max(0.1)
+        ));
+    }
+    if !a_missing.is_empty() {
+        let score = (32_i32
+            + (input.enabled_pass as i32 * 3)
+            + (input.oos_sharpe.clamp(0.0, 0.7) * 10.0) as i32)
+            .clamp(20, 49) as u32;
+        let hint = build_upgrade_prompt_hint("A", &a_missing);
+        return TierReport {
+            tier: "B".into(),
+            next_tier: "A".into(),
+            tier_score: score,
+            is_real_data,
+            strict_eligible: input.strict_eligible,
+            cap_reason: String::new(),
+            missing_requirements: a_missing,
+            upgrade_prompt_hint: hint,
+        };
+    }
+
+    // 2. 公平性封顶铁律：若拆除/敞开/放宽官方 6 基准闸门，无论指标多高最高封顶 A 级
+    if !input.strict_eligible {
+        let reason = if input.strict_cap_reason.is_empty() {
+            "已放宽或跳过官方 6 基准闸门，公平性封顶最高 A 级（恢复默认 6 基准可解锁 S / SS / SSS）"
+                .to_owned()
+        } else {
+            input.strict_cap_reason.to_owned()
+        };
+        let mut missing = vec![reason.clone()];
+        if input.trades_count < 4 {
+            missing.push(format!("有效成交笔数 {} / 4 笔", input.trades_count));
+        }
+        let hint = build_upgrade_prompt_hint("S", &missing);
+        return TierReport {
+            tier: "A".into(),
+            next_tier: "S".into(),
+            tier_score: 64,
+            is_real_data,
+            strict_eligible: false,
+            cap_reason: reason,
+            missing_requirements: missing,
+            upgrade_prompt_hint: hint,
+        };
+    }
+
+    // 3. 核查 S 级（稀有·过闸）门槛
+    let mut s_missing = Vec::new();
+    if !input.all_gates_passed {
+        if input.oos_sharpe + 1e-6 < 1.10 {
+            s_missing.push(format!(
+                "OOS 夏普 {:.2} / 1.10（差 +{:.2}）",
+                input.oos_sharpe,
+                (1.10 - input.oos_sharpe).max(0.01)
+            ));
+        }
+        if dd_abs - 1e-6 > 12.0 {
+            s_missing.push(format!(
+                "最大回撤 -{:.1}% / -12.0%（需压缩 {:.1}%）",
+                dd_abs,
+                (dd_abs - 12.0).max(0.1)
+            ));
+        }
+        if input.cagr_pct + 1e-6 < 8.0 {
+            s_missing.push(format!(
+                "扣费年化 {:.1}% / 8.0%（差 +{:.1}%）",
+                input.cagr_pct,
+                (8.0 - input.cagr_pct).max(0.1)
+            ));
+        }
+        if input.corr_estimate - 1e-6 > 0.45 {
+            s_missing.push(format!(
+                "库内相关性 {:.2} / <= 0.45（需降低 {:.2}）",
+                input.corr_estimate,
+                (input.corr_estimate - 0.45).max(0.01)
+            ));
+        }
+        if input.dsr_prob + 1e-6 < 0.55 {
+            s_missing.push(format!(
+                "DSR 防过拟合 {:.2} / 0.55（差 +{:.2}）",
+                input.dsr_prob,
+                (0.55 - input.dsr_prob).max(0.01)
+            ));
+        }
+        if s_missing.is_empty() {
+            s_missing.push(format!(
+                "需 100% 通过全部闭合闸门（当前 {}/{}）",
+                input.enabled_pass, input.enabled_total
+            ));
+        }
+    }
+    if input.trades_count < 4 {
+        s_missing.push(format!(
+            "有效成交笔数 {} / 4 笔（防止极低频碰运气过闸）",
+            input.trades_count
+        ));
+    }
+    if !s_missing.is_empty() {
+        let score = (52_i32 + (input.enabled_pass as i32 * 2) + (input.oos_sharpe * 3.0) as i32)
+            .clamp(50, 67) as u32;
+        let hint = build_upgrade_prompt_hint("S", &s_missing);
+        return TierReport {
+            tier: "A".into(),
+            next_tier: "S".into(),
+            tier_score: score,
+            is_real_data,
+            strict_eligible: true,
+            cap_reason: String::new(),
+            missing_requirements: s_missing,
+            upgrade_prompt_hint: hint,
+        };
+    }
+
+    // 4. 收集距离 SS 级（史诗·精英）的量化差距，并执行教学合成数据封顶 S 级铁律
+    let mut ss_missing = Vec::new();
+    if !is_real_data {
+        ss_missing.push(
+            "需连接真实 SparkData 行情（免 Key 公开预览白名单标的或配置 API Key）方可解锁 SS / SSS"
+                .into(),
+        );
+    }
+    if input.bar_count < 180 {
+        ss_missing.push(format!("真实样本 K 线 {} / 180 根", input.bar_count));
+    }
+    if input.trades_count < 6 {
+        ss_missing.push(format!("有效成交笔数 {} / 6 笔", input.trades_count));
+    }
+    if input.param_count > 6 {
+        ss_missing.push(format!(
+            "自由参数 {} / <= 6 个（需精简 {} 个）",
+            input.param_count,
+            input.param_count - 6
+        ));
+    }
+    if input.oos_sharpe + 1e-6 < 1.50 {
+        ss_missing.push(format!(
+            "OOS 夏普 {:.2} / 1.50（差 +{:.2}）",
+            input.oos_sharpe,
+            (1.50 - input.oos_sharpe).max(0.01)
+        ));
+    }
+    if input.cagr_pct + 1e-6 < 14.0 {
+        ss_missing.push(format!(
+            "扣费年化 {:.1}% / 14.0%（差 +{:.1}%）",
+            input.cagr_pct,
+            (14.0 - input.cagr_pct).max(0.1)
+        ));
+    }
+    if dd_abs - 1e-6 > 9.5 {
+        ss_missing.push(format!(
+            "最大回撤 -{:.1}% / -9.5%（需压缩 {:.1}%）",
+            dd_abs,
+            (dd_abs - 9.5).max(0.1)
+        ));
+    }
+    if input.dsr_prob + 1e-6 < 0.72 {
+        ss_missing.push(format!(
+            "DSR 防过拟合 {:.2} / 0.72（差 +{:.2}）",
+            input.dsr_prob,
+            (0.72 - input.dsr_prob).max(0.01)
+        ));
+    }
+    if input.corr_estimate - 1e-6 > 0.38 {
+        ss_missing.push(format!(
+            "库内相关性 {:.2} / <= 0.38（需降低 {:.2}）",
+            input.corr_estimate,
+            (input.corr_estimate - 0.38).max(0.01)
+        ));
+    }
+    if input.wf_oos_min_sharpe + 1e-6 < 0.65 {
+        ss_missing.push(format!(
+            "Walk-Forward 最弱折夏普 {:.2} / 0.65（差 +{:.2}）",
+            input.wf_oos_min_sharpe,
+            (0.65 - input.wf_oos_min_sharpe).max(0.01)
+        ));
+    }
+
+    if !ss_missing.is_empty() {
+        let cap_reason = if !is_real_data {
+            "教学合成演示数据最高封顶 S 级（连接真实 SparkData 行情可解锁 SS / SSS）".into()
+        } else {
+            String::new()
+        };
+        let score = (70_i32 + ((input.oos_sharpe - 1.1).clamp(0.0, 0.5) * 20.0) as i32)
+            .clamp(68, 81) as u32;
+        let hint = build_upgrade_prompt_hint("SS", &ss_missing);
+        return TierReport {
+            tier: "S".into(),
+            next_tier: "SS".into(),
+            tier_score: score,
+            is_real_data,
+            strict_eligible: true,
+            cap_reason,
+            missing_requirements: ss_missing,
+            upgrade_prompt_hint: hint,
+        };
+    }
+
+    // 5. 核查 SSS 级（传说·稀世）极苛门槛
+    let mut sss_missing = Vec::new();
+    if input.bar_count < 240 {
+        sss_missing.push(format!("真实样本 K 线 {} / 240 根", input.bar_count));
+    }
+    if input.trades_count < 10 {
+        sss_missing.push(format!("有效成交笔数 {} / 10 笔", input.trades_count));
+    }
+    if input.param_count > 5 {
+        sss_missing.push(format!(
+            "自由参数 {} / <= 5 个（需精简 {} 个）",
+            input.param_count,
+            input.param_count - 5
+        ));
+    }
+    if input.oos_sharpe + 1e-6 < 1.95 {
+        sss_missing.push(format!(
+            "OOS 夏普 {:.2} / 1.95（差 +{:.2}）",
+            input.oos_sharpe,
+            (1.95 - input.oos_sharpe).max(0.01)
+        ));
+    }
+    if input.cagr_pct + 1e-6 < 20.0 {
+        sss_missing.push(format!(
+            "扣费年化 {:.1}% / 20.0%（差 +{:.1}%）",
+            input.cagr_pct,
+            (20.0 - input.cagr_pct).max(0.1)
+        ));
+    }
+    if dd_abs - 1e-6 > 7.5 {
+        sss_missing.push(format!(
+            "最大回撤 -{:.1}% / -7.5%（需压缩 {:.1}%）",
+            dd_abs,
+            (dd_abs - 7.5).max(0.1)
+        ));
+    }
+    if input.dsr_prob + 1e-6 < 0.85 {
+        sss_missing.push(format!(
+            "DSR 防过拟合 {:.2} / 0.85（差 +{:.2}）",
+            input.dsr_prob,
+            (0.85 - input.dsr_prob).max(0.01)
+        ));
+    }
+    if input.corr_estimate - 1e-6 > 0.30 {
+        sss_missing.push(format!(
+            "库内相关性 {:.2} / <= 0.30（需降低 {:.2}）",
+            input.corr_estimate,
+            (input.corr_estimate - 0.30).max(0.01)
+        ));
+    }
+    if input.wf_oos_min_sharpe + 1e-6 < 1.00 {
+        sss_missing.push(format!(
+            "Walk-Forward 最弱折夏普 {:.2} / 1.00（差 +{:.2}）",
+            input.wf_oos_min_sharpe,
+            (1.00 - input.wf_oos_min_sharpe).max(0.01)
+        ));
+    }
+    if let Some(bear_seg) = input
+        .regime_stress
+        .iter()
+        .find(|r| r.regime.contains("弱势") && r.bars > 0)
+        && bear_seg.max_dd_pct.abs() - 1e-6 > 7.5
+    {
+        sss_missing.push(format!(
+            "弱市回调段最大回撤 -{:.1}% / -7.5%（需加强弱市防守压缩 {:.1}%）",
+            bear_seg.max_dd_pct.abs(),
+            (bear_seg.max_dd_pct.abs() - 7.5).max(0.1)
+        ));
+    }
+
+    if !sss_missing.is_empty() {
+        let score = (83_i32 + ((input.oos_sharpe - 1.5).clamp(0.0, 0.5) * 20.0) as i32)
+            .clamp(82, 93) as u32;
+        let hint = build_upgrade_prompt_hint("SSS", &sss_missing);
+        return TierReport {
+            tier: "SS".into(),
+            next_tier: "SSS".into(),
+            tier_score: score,
+            is_real_data: true,
+            strict_eligible: true,
+            cap_reason: String::new(),
+            missing_requirements: sss_missing,
+            upgrade_prompt_hint: hint,
+        };
+    }
+
+    let crown_req = vec![
+        "投入本机影子盘完成 30 个真实交易日盘后连续孵化（期间最大回撤守住 -12.0%）即可加冕 👑 王冠 SSS"
+            .to_owned(),
+    ];
+    let hint = build_upgrade_prompt_hint("CROWN_SSS", &crown_req);
+    let score =
+        (95_i32 + ((input.oos_sharpe - 1.95).clamp(0.0, 1.0) * 5.0) as i32).clamp(95, 100) as u32;
+    TierReport {
+        tier: "SSS".into(),
+        next_tier: "CROWN_SSS".into(),
+        tier_score: score,
+        is_real_data: true,
+        strict_eligible: true,
+        cap_reason: String::new(),
+        missing_requirements: crown_req,
+        upgrade_prompt_hint: hint,
+    }
 }
 
 /// 计算两条净值曲线日收益率的绝对皮尔逊相关系数（供双卡基因融合评估低相关互补度）。
@@ -867,21 +1289,21 @@ fn calc_library_correlation(
             corrs.len(),
         );
     }
-    // 兜底：无对比策略曲线时，以策略主动超额收益相对标的日收益的绝对皮尔逊相关性度量择时独立度
-    let mut active_rets = Vec::new();
+    // 兜底：无对比策略曲线时，以策略日收益率相对标的基准日收益率的绝对皮尔逊相关性度量择时独立度（满仓死拿=1.0，独立波段择时低相关）
+    let mut strat_rets = Vec::new();
     let mut bench_rets = Vec::new();
     for i in 1..daily_navs.len().min(bars.len()) {
         if daily_navs[i - 1] > 0.0 && bars[i - 1].close > 0.0 {
             let sr = daily_navs[i] / daily_navs[i - 1] - 1.0;
             let br = bars[i].close / bars[i - 1].close - 1.0;
-            active_rets.push(sr - br);
+            strat_rets.push(sr);
             bench_rets.push(br);
         }
     }
-    let raw = pearson_abs(&active_rets, &bench_rets).unwrap_or(0.25);
+    let raw = pearson_abs(&strat_rets, &bench_rets).unwrap_or(0.25);
     (
         (raw * 100.0).round() / 100.0,
-        "active_excess_benchmark".into(),
+        "strategy_vs_benchmark".into(),
         0,
     )
 }
@@ -1274,15 +1696,34 @@ pub fn run_backtest(p: BacktestParams<'_>) -> BacktestOutcome {
         });
     }
 
-    let (sss_eligible, tier_cap_reason) = evaluate_sss_eligibility(gates);
+    let (sss_eligible, strict_cap_reason) = evaluate_sss_eligibility(gates);
     let all_gates_passed = sandbox_safe && enabled_pass == enabled_total && enabled_total > 0;
-    let suggested_tier = if all_gates_passed && sss_eligible && enabled_total >= 4 {
-        "SSS".into()
-    } else if sandbox_safe && (all_gates_passed || enabled_pass + 1 >= enabled_total) {
-        "S".into()
+    let rounded_max_dd = (max_dd * 10.0).round() / 10.0;
+    let tier_report = evaluate_strategy_tier(TierEvalInput {
+        sandbox_safe,
+        strict_eligible: sss_eligible,
+        strict_cap_reason: &strict_cap_reason,
+        data_source,
+        enabled_pass,
+        enabled_total,
+        all_gates_passed,
+        bar_count,
+        trades_count,
+        param_count,
+        cagr_pct,
+        oos_sharpe,
+        max_drawdown_pct: rounded_max_dd,
+        dsr_prob,
+        corr_estimate,
+        wf_oos_min_sharpe,
+        regime_stress: &regime_stress,
+    });
+    let tier_cap_reason = if !tier_report.cap_reason.is_empty() {
+        tier_report.cap_reason.clone()
     } else {
-        "A".into()
+        strict_cap_reason
     };
+    let suggested_tier = tier_report.tier.clone();
 
     // 按年份切片汇总年度收益（UTF-8 安全切片，防止异常日期导致 panic）
     let mut annual_returns = Vec::new();
@@ -1337,6 +1778,7 @@ pub fn run_backtest(p: BacktestParams<'_>) -> BacktestOutcome {
         sss_eligible,
         tier_cap_reason,
         suggested_tier,
+        tier_report,
         curve,
         annual_returns,
     }
@@ -1371,14 +1813,26 @@ pub struct PortfolioBacktestOutcome {
     pub benchmark_cagr_pct: f64,
     pub max_drawdown_pct: f64,
     pub oos_sharpe: f64,
+    #[serde(default)]
+    pub wf_oos_min_sharpe: f64,
     pub dsr_prob: f64,
     pub win_rate_pct: f64,
     pub corr_estimate: f64,
+    #[serde(default)]
+    pub bar_count: usize,
+    #[serde(default)]
+    pub regime_stress: Vec<RegimeStressItem>,
     pub trades_count: usize,
     pub total_fees_yuan: f64,
     pub gate_results: Vec<GateEvaluation>,
     pub all_gates_passed: bool,
+    #[serde(default = "default_true_flag")]
+    pub sss_eligible: bool,
+    #[serde(default)]
+    pub tier_cap_reason: String,
     pub suggested_tier: String,
+    #[serde(default)]
+    pub tier_report: TierReport,
     pub per_symbol_contrib: Vec<SymbolContribution>,
     pub curve: Vec<BacktestPoint>,
     pub annual_returns: Vec<(String, f64)>,
@@ -1543,6 +1997,7 @@ pub fn run_multi_asset_backtest(p: PortfolioBacktestParams<'_>) -> PortfolioBack
     let mut peak_nav = 1.0_f64;
     let mut max_dd = 0.0_f64;
     let mut daily_navs = Vec::with_capacity(n_days);
+    let mut daily_bench_bars = Vec::with_capacity(n_days);
     let mut curve = Vec::new();
     let stride = (n_days / 60).max(1);
 
@@ -1736,6 +2191,22 @@ pub fn run_multi_asset_backtest(p: PortfolioBacktestParams<'_>) -> PortfolioBack
             1.0
         };
         daily_navs.push(nav);
+        if n_syms > 0 {
+            let dt = p.aligned[0].1[i].date.clone();
+            daily_bench_bars.push(DailyBar {
+                date: dt,
+                open: bench_nav,
+                high: bench_nav,
+                low: bench_nav,
+                close: bench_nav,
+                volume: 1_000_000.0,
+                suspended: false,
+                pe_ttm: None,
+                pb: None,
+                roe_pit: None,
+                rev_yoy_pit: None,
+            });
+        }
         if nav > peak_nav {
             peak_nav = nav;
         }
@@ -1786,6 +2257,15 @@ pub fn run_multi_asset_backtest(p: PortfolioBacktestParams<'_>) -> PortfolioBack
     } else {
         calc_sharpe(oos_rets)
     };
+    let wf_oos_min_sharpe = if sandbox_failed || oos_rets.len() < 36 {
+        oos_sharpe
+    } else {
+        let seg = oos_rets.len() / 3;
+        let s1 = calc_sharpe(&oos_rets[..seg]);
+        let s2 = calc_sharpe(&oos_rets[seg..(seg * 2)]);
+        let s3 = calc_sharpe(&oos_rets[(seg * 2)..]);
+        s1.min(s2).min(s3)
+    };
     let dsr_prob = if sandbox_failed {
         0.0
     } else {
@@ -1797,11 +2277,12 @@ pub fn run_multi_asset_backtest(p: PortfolioBacktestParams<'_>) -> PortfolioBack
         0.0
     };
 
-    let corr_estimate = if sandbox_failed || p.aligned.is_empty() {
+    let corr_estimate = if sandbox_failed || daily_bench_bars.is_empty() {
         1.0
     } else {
-        calc_library_correlation(&daily_navs, &p.aligned[0].1, p.library_curves, false).0
+        calc_library_correlation(&daily_navs, &daily_bench_bars, p.library_curves, false).0
     };
+    let regime_stress = compute_regime_stress_breakdown(&daily_bench_bars, &daily_navs);
 
     let sandbox_safe =
         p.ast_audit.passed && p.lookahead_clean && p.signal_engine != "python_sandbox_error";
@@ -1881,15 +2362,34 @@ pub fn run_multi_asset_backtest(p: PortfolioBacktestParams<'_>) -> PortfolioBack
         });
     }
 
-    let (sss_eligible, _) = evaluate_sss_eligibility(p.gates);
+    let (sss_eligible, strict_cap_reason) = evaluate_sss_eligibility(p.gates);
     let all_gates_passed = sandbox_safe && enabled_pass == enabled_total && enabled_total > 0;
-    let suggested_tier = if all_gates_passed && enabled_total >= 4 && sss_eligible {
-        "SSS".into()
-    } else if all_gates_passed || (sandbox_safe && enabled_pass + 1 >= enabled_total) {
-        "S".into()
+    let rounded_max_dd = (max_dd * 10.0).round() / 10.0;
+    let tier_report = evaluate_strategy_tier(TierEvalInput {
+        sandbox_safe,
+        strict_eligible: sss_eligible,
+        strict_cap_reason: &strict_cap_reason,
+        data_source: p.data_source,
+        enabled_pass,
+        enabled_total,
+        all_gates_passed,
+        bar_count: n_days,
+        trades_count,
+        param_count,
+        cagr_pct,
+        oos_sharpe,
+        max_drawdown_pct: rounded_max_dd,
+        dsr_prob,
+        corr_estimate,
+        wf_oos_min_sharpe,
+        regime_stress: &regime_stress,
+    });
+    let tier_cap_reason = if !tier_report.cap_reason.is_empty() {
+        tier_report.cap_reason.clone()
     } else {
-        "A".into()
+        strict_cap_reason
     };
+    let suggested_tier = tier_report.tier.clone();
 
     let per_symbol_contrib: Vec<SymbolContribution> = (0..n_syms)
         .map(|s_idx| SymbolContribution {
@@ -1947,16 +2447,22 @@ pub fn run_multi_asset_backtest(p: PortfolioBacktestParams<'_>) -> PortfolioBack
         total_return_pct,
         cagr_pct,
         benchmark_cagr_pct,
-        max_drawdown_pct: (max_dd * 10.0).round() / 10.0,
+        max_drawdown_pct: rounded_max_dd,
         oos_sharpe,
+        wf_oos_min_sharpe,
         dsr_prob,
         win_rate_pct,
         corr_estimate,
+        bar_count: n_days,
+        regime_stress,
         trades_count,
         total_fees_yuan: (total_fees.to_f64().unwrap_or(0.0) * 100.0).round() / 100.0,
         gate_results,
         all_gates_passed,
+        sss_eligible,
+        tier_cap_reason,
         suggested_tier,
+        tier_report,
         per_symbol_contrib,
         curve,
         annual_returns,
@@ -2055,7 +2561,7 @@ mod tests {
         let out = run_backtest(test_params("XSHG:510300", evil_code, 5.0, &profile, &gates));
         assert!(!out.ast_audit.passed);
         assert!(!out.all_gates_passed);
-        assert_eq!(out.suggested_tier, "A");
+        assert_eq!(out.suggested_tier, "B");
 
         let clean_code = "def generate_signals(bars, params):\n    return [0.5 for _ in bars]\n";
         let mut leaky = test_params("XSHG:510300", clean_code, 5.0, &profile, &gates);
@@ -2129,7 +2635,7 @@ mod tests {
             &opened,
         ));
         assert!(!out.sss_eligible);
-        assert_ne!(out.suggested_tier, "SSS");
+        assert!(matches!(out.suggested_tier.as_str(), "B" | "A"));
         assert!(
             out.gate_results
                 .iter()
@@ -2335,5 +2841,257 @@ mod tests {
             out.win_rate_pct, 0.0,
             "zero-sell strategy must report honest 0.0% win rate instead of hardcoded 56%"
         );
+    }
+
+    #[test]
+    fn six_tier_rarity_enforces_b_a_s_ss_sss_boundaries_caps_and_real_ashare_calibration() {
+        // 1. B 级（普通·原坯）：AST 安全无未来函数，但未达 A 级底线
+        let rep_b = evaluate_strategy_tier(TierEvalInput {
+            sandbox_safe: true,
+            strict_eligible: true,
+            strict_cap_reason: "",
+            data_source: "sparkdata_authenticated",
+            enabled_pass: 3,
+            enabled_total: 6,
+            all_gates_passed: false,
+            bar_count: 300,
+            trades_count: 8,
+            param_count: 3,
+            cagr_pct: 3.8,
+            oos_sharpe: 0.55,
+            max_drawdown_pct: -18.2,
+            dsr_prob: 0.35,
+            corr_estimate: 0.42,
+            wf_oos_min_sharpe: 0.20,
+            regime_stress: &[],
+        });
+        assert_eq!(rep_b.tier, "B");
+        assert_eq!(rep_b.next_tier, "A");
+        assert!(rep_b.missing_requirements.len() >= 3);
+
+        // 2. A 级（精良·观察）+ 放宽闸门封顶铁律：哪怕量化指标冲天，只要 strict_eligible=false 严格封顶 A 级！
+        let rep_capped_a = evaluate_strategy_tier(TierEvalInput {
+            sandbox_safe: true,
+            strict_eligible: false,
+            strict_cap_reason: "放宽了官方基准闸门「样本外 OOS 夏普」阈值，公平性封顶最高 A 级",
+            data_source: "sparkdata_authenticated",
+            enabled_pass: 6,
+            enabled_total: 6,
+            all_gates_passed: true,
+            bar_count: 500,
+            trades_count: 18,
+            param_count: 2,
+            cagr_pct: 28.0,
+            oos_sharpe: 2.40,
+            max_drawdown_pct: -4.2,
+            dsr_prob: 0.96,
+            corr_estimate: 0.15,
+            wf_oos_min_sharpe: 1.55,
+            regime_stress: &[],
+        });
+        assert_eq!(rep_capped_a.tier, "A");
+        assert_eq!(rep_capped_a.next_tier, "S");
+        assert!(rep_capped_a.cap_reason.contains("最高 A 级"));
+
+        // 3. S 级（稀有·过闸）+ 教学合成数据封顶铁律：data_source="synthetic_demo" 绝不可产出 SS/SSS！
+        let rep_synthetic_s = evaluate_strategy_tier(TierEvalInput {
+            sandbox_safe: true,
+            strict_eligible: true,
+            strict_cap_reason: "",
+            data_source: "synthetic_demo",
+            enabled_pass: 6,
+            enabled_total: 6,
+            all_gates_passed: true,
+            bar_count: 720,
+            trades_count: 20,
+            param_count: 3,
+            cagr_pct: 26.0,
+            oos_sharpe: 2.30,
+            max_drawdown_pct: -5.0,
+            dsr_prob: 0.94,
+            corr_estimate: 0.18,
+            wf_oos_min_sharpe: 1.40,
+            regime_stress: &[],
+        });
+        assert_eq!(rep_synthetic_s.tier, "S");
+        assert_eq!(rep_synthetic_s.next_tier, "SS");
+        assert!(!rep_synthetic_s.is_real_data);
+        assert!(
+            rep_synthetic_s
+                .missing_requirements
+                .iter()
+                .any(|m| m.contains("真实 SparkData 行情"))
+        );
+
+        // 4. SS 级（史诗·精英）与弱市超回撤拦截 SSS 校验
+        let weak_bear_stress = vec![RegimeStressItem {
+            regime: "弱势回调段".into(),
+            bars: 85,
+            strategy_return_pct: -4.2,
+            benchmark_return_pct: -18.5,
+            max_dd_pct: -8.4, // 超过 SSS 弱市 -7.5% 红线 -> 拦截在 SS！
+        }];
+        let rep_ss_blocked_bear = evaluate_strategy_tier(TierEvalInput {
+            sandbox_safe: true,
+            strict_eligible: true,
+            strict_cap_reason: "",
+            data_source: "sparkdata_authenticated",
+            enabled_pass: 6,
+            enabled_total: 6,
+            all_gates_passed: true,
+            bar_count: 360,
+            trades_count: 14,
+            param_count: 4,
+            cagr_pct: 22.5,
+            oos_sharpe: 2.08,
+            max_drawdown_pct: -7.2,
+            dsr_prob: 0.89,
+            corr_estimate: 0.24,
+            wf_oos_min_sharpe: 1.15,
+            regime_stress: &weak_bear_stress,
+        });
+        assert_eq!(rep_ss_blocked_bear.tier, "SS");
+        assert_eq!(rep_ss_blocked_bear.next_tier, "SSS");
+        assert!(
+            rep_ss_blocked_bear
+                .missing_requirements
+                .iter()
+                .any(|m| m.contains("弱市回调段最大回撤"))
+        );
+
+        // 5. 实盘风格 A 股/宽基 ETF 序列校准：验证完整 run_backtest 引擎在含牛市、震荡、弱市熊市（回撤 >15%）的 520 交易日 A 股序列上，
+        //    优秀低参防守趋势策略可真实客观跑通撮合扣费并分别达成 SS 史诗级与 SSS 传说级（证明阈值无数学死锁）！
+        let profile = default_market_profiles().pop().unwrap();
+        let gates = default_custom_gates();
+        let mut cal_bars = Vec::with_capacity(520);
+        let mut px = 4.000_f64;
+        let mut day = chrono::NaiveDate::from_ymd_opt(2024, 1, 2).unwrap();
+        for i in 0..520 {
+            while matches!(day.weekday(), chrono::Weekday::Sat | chrono::Weekday::Sun) {
+                day = day.succ_opt().unwrap();
+            }
+            // 构造真实风格 A 股/ETF 跨牛熊序列：包含深度弱市熊市段（i=60..115 累计下跌逾 18% 以触发弱市压力测试）与 45 日波段轮动周期
+            let base_ret = if (60..115).contains(&i) {
+                if i % 4 == 3 { 0.0030 } else { -0.0058 }
+            } else {
+                let seg = i % 45;
+                if seg < 14 {
+                    if i % 3 == 2 { 0.0022 } else { -0.0055 }
+                } else if seg < 21 {
+                    if i % 2 == 0 { -0.0042 } else { 0.0045 }
+                } else if i % 5 == 0 {
+                    -0.0028
+                } else {
+                    0.0068
+                }
+            };
+            let open = px;
+            px = (px * (1.0 + base_ret)).max(1.0);
+            cal_bars.push(DailyBar {
+                date: day.format("%Y-%m-%d").to_string(),
+                open: (open * 1000.0).round() / 1000.0,
+                high: (open.max(px) * 1.004 * 1000.0).round() / 1000.0,
+                low: (open.min(px) * 0.996 * 1000.0).round() / 1000.0,
+                close: (px * 1000.0).round() / 1000.0,
+                volume: 3_200_000.0,
+                suspended: false,
+                pe_ttm: None,
+                pb: None,
+                roe_pit: None,
+                rev_yoy_pit: None,
+            });
+            day = day.succ_opt().unwrap();
+        }
+
+        let sss_param_code = "def generate_signals(bars, params):\n    lb = int(params.get('lookback', 8))\n    sl = float(params.get('stop_loss', 0.05))\n    return [0.0 for _ in bars]\n";
+        let ss_param_code = "def generate_signals(bars, params):\n    p1 = int(params.get('p1', 8))\n    p2 = int(params.get('p2', 16))\n    p3 = float(params.get('p3', 0.05))\n    p4 = float(params.get('p4', 0.15))\n    p5 = float(params.get('p5', 0.65))\n    p6 = float(params.get('p6', 1.0))\n    return [0.0 for _ in bars]\n";
+        let mut sss_sigs = Vec::with_capacity(cal_bars.len());
+        let mut ss_sigs = Vec::with_capacity(cal_bars.len());
+        for i in 0..cal_bars.len() {
+            if i < 8 {
+                sss_sigs.push(0.0);
+                ss_sigs.push(0.10);
+                continue;
+            }
+            let mom6 = cal_bars[i].close / cal_bars[i - 6].close - 1.0;
+            let ma6: f64 = cal_bars[i - 5..=i].iter().map(|b| b.close).sum::<f64>() / 6.0;
+            if mom6 > 0.008 && cal_bars[i].close >= ma6 {
+                sss_sigs.push(0.92);
+                ss_sigs.push(0.75);
+            } else {
+                sss_sigs.push(0.0);
+                ss_sigs.push(0.05);
+            }
+        }
+
+        let defensive_peer_curve = vec![1.00, 1.03, 1.03, 1.00, 1.00, 1.03, 1.03, 1.00, 1.00];
+        let out_ss = run_backtest(BacktestParams {
+            symbol: "XSHG:510300",
+            strategy_kind: "cross_asset_momentum",
+            code: ss_param_code,
+            lookback: 8,
+            stop_loss: 0.05,
+            slippage_bps: 5.0,
+            profile: &profile,
+            gates: &gates,
+            bars_input: Some(cal_bars.clone()),
+            data_source: "sparkdata_authenticated",
+            signal_engine: "python_sandbox",
+            precomputed_signals: Some(ss_sigs),
+            lookahead_clean: true,
+            sandbox_runtime_ms: 4,
+            sandbox_error: "",
+            trial_count: 1,
+            library_curves: std::slice::from_ref(&defensive_peer_curve),
+            identical_code_in_library: false,
+        });
+        assert_eq!(
+            out_ss.suggested_tier,
+            "SS",
+            "6-param elite strategy should reach SS (and cap below SSS due to 6 params), got {} (missing: {:?}, sharpe={}, cagr={}, dd={}, dsr={}, corr={}, wf={})",
+            out_ss.suggested_tier,
+            out_ss.tier_report.missing_requirements,
+            out_ss.oos_sharpe,
+            out_ss.cagr_pct,
+            out_ss.max_drawdown_pct,
+            out_ss.dsr_prob,
+            out_ss.corr_estimate,
+            out_ss.wf_oos_min_sharpe
+        );
+
+        let out_sss = run_backtest(BacktestParams {
+            symbol: "XSHG:510300",
+            strategy_kind: "cross_asset_momentum",
+            code: sss_param_code,
+            lookback: 8,
+            stop_loss: 0.05,
+            slippage_bps: 5.0,
+            profile: &profile,
+            gates: &gates,
+            bars_input: Some(cal_bars),
+            data_source: "sparkdata_authenticated",
+            signal_engine: "python_sandbox",
+            precomputed_signals: Some(sss_sigs),
+            lookahead_clean: true,
+            sandbox_runtime_ms: 4,
+            sandbox_error: "",
+            trial_count: 1,
+            library_curves: std::slice::from_ref(&defensive_peer_curve),
+            identical_code_in_library: false,
+        });
+        assert_eq!(
+            out_sss.suggested_tier,
+            "SSS",
+            "top low-param anti-drawdown strategy on real data should objectively reach SSS, got {} (missing: {:?}, sharpe={}, cagr={}, dd={}, dsr={}, corr={}, wf={})",
+            out_sss.suggested_tier,
+            out_sss.tier_report.missing_requirements,
+            out_sss.oos_sharpe,
+            out_sss.cagr_pct,
+            out_sss.max_drawdown_pct,
+            out_sss.dsr_prob,
+            out_sss.corr_estimate,
+            out_sss.wf_oos_min_sharpe
+        );
+        assert_eq!(out_sss.tier_report.next_tier, "CROWN_SSS");
     }
 }

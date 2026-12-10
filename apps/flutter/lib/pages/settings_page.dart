@@ -93,8 +93,24 @@ class _SettingsPageState extends State<SettingsPage> {
     final p = widget.p;
     final routes = s.roleRoutes;
     final forbidSame = routes['forbid_same_family'] != false;
-    final onExperts = s.researchExperts.where((e) => e['awake'] == true).length;
+    final readyExperts = s.readyLiveExpertsCount;
     final modules = objects(s.dataHub['modules']);
+    final ds = s.datasourceHealth;
+    final dsTone = s.datasourceTone;
+
+    int passedModels = 0;
+    int untestedModels = 0;
+    int failedModels = 0;
+    for (final pr in s.providers) {
+      final st = s.resolveProviderStatus(pr).status;
+      if (st == 'passed') {
+        passedModels++;
+      } else if (st == 'failed') {
+        failedModels++;
+      } else {
+        untestedModels++;
+      }
+    }
 
     return SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(22, 16, 22, 24),
@@ -104,6 +120,78 @@ class _SettingsPageState extends State<SettingsPage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              // ==================== 顶部通栏：连通性体检与状态总览（一键并发自检仪表） ====================
+              Container(
+                margin: const EdgeInsets.only(bottom: 14),
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [
+                      passedModels > 0 && dsTone == 'green' && failedModels == 0
+                          ? p.emeraldSoft.withValues(alpha: p.isDark ? 0.45 : 0.72)
+                          : (failedModels > 0 || dsTone == 'red'
+                              ? p.coralSoft.withValues(alpha: p.isDark ? 0.35 : 0.62)
+                              : p.amberSoft.withValues(alpha: p.isDark ? 0.35 : 0.65)),
+                      p.surface,
+                    ],
+                    stops: const [0.0, 0.72],
+                  ),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(
+                    color: passedModels > 0 && dsTone == 'green' && failedModels == 0
+                        ? p.emeraldLine
+                        : (failedModels > 0 || dsTone == 'red' ? p.coralLine : p.amberLine),
+                  ),
+                ),
+                child: Wrap(
+                  spacing: 14,
+                  runSpacing: 10,
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 5,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            Text(
+                              '连通性体检与状态总览',
+                              style: TextStyle(fontSize: 14.2, fontWeight: FontWeight.w800, color: p.textPrimary),
+                            ),
+                            MiniTag.tone(p, '● 通过 $passedModels', passedModels > 0 ? 'green' : 'muted'),
+                            MiniTag.tone(p, '● 待测 $untestedModels', untestedModels > 0 ? 'amber' : 'muted'),
+                            MiniTag.tone(p, '● 未通 $failedModels', failedModels > 0 ? 'red' : 'muted'),
+                            MiniTag.tone(
+                              p,
+                              s.hubTransferring ? '⚡ 数据源核验中…' : '数据源 · ${ds['label']}',
+                              s.hubTransferring ? 'cyan' : dsTone,
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          '严格实测三态（绿=连通通过 / 黄=待测试或局部权限 / 红=测试未通过）；点击右侧按钮并发自检全部模型网关与 SparkData 数据源，谁先返回谁立即翻灯。',
+                          style: TextStyle(fontSize: 11.3, color: p.textSecondary),
+                        ),
+                      ],
+                    ),
+                    StudioBtn(
+                      p: p,
+                      label: s.testingAllConnectivity
+                          ? '⚡ 并发体检中 (${s.testAllCompletedCount}/${s.testAllTotalCount})…'
+                          : '⚡ 一键测试模型与数据源',
+                      variant: 'cta',
+                      padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 9),
+                      onTap: s.testingAllConnectivity ? null : () => s.runConcurrentConnectivityCheck(),
+                    ),
+                  ],
+                ),
+              ),
               Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -181,19 +269,36 @@ class _SettingsPageState extends State<SettingsPage> {
                                 ),
                                 itemBuilder: (context, idx) {
                                   final pr = s.providers[idx];
+                                  final pid = '${pr['id'] ?? ''}';
                                   final isLocal = pr['is_local'] == true;
                                   final keyReady = isLocal || pr['key_configured'] == true;
                                   final keyMask = '${pr['key_mask'] ?? (isLocal ? '本机免 Key' : '未配置（点击配置 Key）')}';
-                                  return Container(
+                                  final st = s.resolveProviderStatus(pr);
+                                  final isPinging = s.pingingProviderIds.contains(pid);
+
+                                  final cardBorder = isPinging
+                                      ? p.brandAccent
+                                      : (st.status == 'passed'
+                                          ? p.emeraldLine
+                                          : (st.status == 'failed' ? p.coralLine : p.amberLine));
+                                  final dotColor = st.status == 'passed'
+                                      ? p.emerald
+                                      : (st.status == 'failed' ? p.coral : p.amber);
+                                  final statusLine = isPinging
+                                      ? '正在实测网关连通与响应耗时…'
+                                      : (st.status == 'passed'
+                                          ? '凭据：$keyMask · 实测 ${st.latencyMs}ms 连通通过'
+                                          : (st.status == 'failed'
+                                              ? '未通过：${st.message}（凭据：$keyMask）'
+                                              : '凭据：$keyMask · 未经测试（${pr['role_hint'] ?? '点击测连通核验'}）'));
+
+                                  return AnimatedContainer(
+                                    duration: const Duration(milliseconds: 200),
                                     padding: const EdgeInsets.all(11),
                                     decoration: BoxDecoration(
                                       color: p.elevated,
                                       borderRadius: BorderRadius.circular(11),
-                                      border: Border.all(
-                                        color: isLocal
-                                            ? p.cyanLine
-                                            : (keyReady ? p.emeraldLine : p.borderStrong),
-                                      ),
+                                      border: Border.all(color: cardBorder, width: isPinging || st.status != 'untested' ? 1.25 : 1.0),
                                     ),
                                     child: Column(
                                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -205,12 +310,14 @@ class _SettingsPageState extends State<SettingsPage> {
                                             Expanded(
                                               child: Row(
                                                 children: [
-                                                  StudioDot(
-                                                    color: isLocal
-                                                        ? p.cyan
-                                                        : (keyReady ? p.emerald : p.amber),
-                                                    size: 7,
-                                                  ),
+                                                  if (isPinging)
+                                                    SizedBox(
+                                                      width: 11,
+                                                      height: 11,
+                                                      child: CircularProgressIndicator(strokeWidth: 1.8, color: p.brandAccent),
+                                                    )
+                                                  else
+                                                    StudioDot(color: dotColor, size: 7.5),
                                                   const SizedBox(width: 6),
                                                   Expanded(
                                                     child: Text(
@@ -225,20 +332,24 @@ class _SettingsPageState extends State<SettingsPage> {
                                             const SizedBox(width: 6),
                                             MiniTag.tone(
                                               p,
-                                              isLocal
-                                                  ? '本机 · ¥0'
-                                                  : (keyReady ? '✓ 已配 Key · ${pr['latency_ms']}ms' : '待配 Key'),
-                                              isLocal ? 'cyan' : (keyReady ? 'green' : 'amber'),
+                                              isPinging ? '⚡ 检测中…' : st.badgeText,
+                                              isPinging ? 'cyan' : st.tone,
                                             ),
                                           ],
                                         ),
                                         Text('${pr['base_url']} · ${pr['model_id']}', style: TextStyle(fontSize: 10.6, color: p.textMuted), overflow: TextOverflow.ellipsis),
                                         Text(
-                                          '凭据：$keyMask · ${pr['role_hint'] ?? ''}',
+                                          statusLine,
                                           maxLines: 2,
                                           softWrap: true,
                                           overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(fontSize: 10.5, color: keyReady ? p.textSecondary : p.amber, height: 1.32),
+                                          style: TextStyle(
+                                            fontSize: 10.5,
+                                            color: st.status == 'failed'
+                                                ? p.coral
+                                                : (st.status == 'passed' ? p.textSecondary : p.amber),
+                                            height: 1.32,
+                                          ),
                                         ),
                                         Wrap(
                                           spacing: 5,
@@ -297,9 +408,9 @@ class _SettingsPageState extends State<SettingsPage> {
                                             ),
                                             StudioBtn(
                                               p: p,
-                                              label: '⚡ 测连通',
+                                              label: isPinging ? '检测中…' : '⚡ 测连通',
                                               padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
-                                              onTap: () => s.pingProvider('${pr['id']}'),
+                                              onTap: isPinging ? null : () => s.pingProvider(pid),
                                             ),
                                           ],
                                         ),
@@ -378,7 +489,11 @@ class _SettingsPageState extends State<SettingsPage> {
                                           crossAxisAlignment: WrapCrossAlignment.center,
                                           children: [
                                             Text('投研部成员', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: p.textPrimary)),
-                                            MiniTag.tone(p, '$onExperts/${s.researchExperts.length} 已唤醒 · 与投研部同步', 'cyan'),
+                                            MiniTag.tone(
+                                              p,
+                                              '$readyExperts/${s.researchExperts.length} 真模型就绪 · 与投研部同步',
+                                              readyExperts > 0 ? 'green' : 'amber',
+                                            ),
                                           ],
                                         ),
                                         StudioBtn(
@@ -404,23 +519,39 @@ class _SettingsPageState extends State<SettingsPage> {
                                       ),
                                       itemBuilder: (context, idx) {
                                         final exp = s.researchExperts[idx];
-                                        final on = exp['enabled'] == true;
-                                        final awake = exp['awake'] == true;
+                                        final est = s.resolveExpertStatus(exp);
+                                        final on = est.enabled;
                                         final modName = '${exp['module_name'] ?? '基础行情'}';
-                                        final modActive = exp['module_unlocked'] == true && exp['module_enabled'] == true;
                                         final isCustom = exp['is_custom'] == true;
                                         final choices = _dynamicModelChoices(s, includeDebate: true);
                                         final curMod = choices.contains(exp['model']) ? '${exp['model']}' : choices.first;
+                                        final borderCol = !on
+                                            ? p.borderSubtle
+                                            : (!est.moduleActive
+                                                ? p.amberLine
+                                                : (est.modelStatus == 'passed'
+                                                    ? p.emeraldLine
+                                                    : (est.modelStatus == 'failed' ? p.coralLine : p.amberLine)));
+                                        final tagLabel = !on
+                                            ? '已停用'
+                                            : (!est.moduleActive
+                                                ? '🔒 需原料'
+                                                : (est.modelStatus == 'passed'
+                                                    ? '✓ 已就绪'
+                                                    : (est.modelStatus == 'failed' ? '✕ 未通' : '● 待测')));
+                                        final tagTone = !on
+                                            ? 'muted'
+                                            : (!est.moduleActive
+                                                ? 'amber'
+                                                : (est.modelStatus == 'passed'
+                                                    ? 'green'
+                                                    : (est.modelStatus == 'failed' ? 'red' : 'amber')));
                                         return Container(
                                           padding: const EdgeInsets.all(9),
                                           decoration: BoxDecoration(
                                             color: p.surface,
                                             borderRadius: BorderRadius.circular(9),
-                                            border: Border.all(
-                                              color: awake
-                                                  ? p.cyanLine
-                                                  : (on && !modActive ? p.amberLine : p.borderSubtle),
-                                            ),
+                                            border: Border.all(color: borderCol),
                                           ),
                                           child: Column(
                                             crossAxisAlignment: CrossAxisAlignment.start,
@@ -434,7 +565,7 @@ class _SettingsPageState extends State<SettingsPage> {
                                                       crossAxisAlignment: CrossAxisAlignment.start,
                                                       children: [
                                                         Text('${exp['name']}', style: TextStyle(fontSize: 12.2, fontWeight: FontWeight.w700, color: on ? p.textPrimary : p.textMuted), overflow: TextOverflow.ellipsis),
-                                                        Text('原料：$modName · ${exp['role_desc'] ?? ''}', style: TextStyle(fontSize: 10.1, color: p.textMuted), overflow: TextOverflow.ellipsis),
+                                                        Text('原料：$modName · ${est.statusLine}', style: TextStyle(fontSize: 10.0, color: p.textMuted), overflow: TextOverflow.ellipsis),
                                                       ],
                                                     ),
                                                   ),
@@ -451,15 +582,34 @@ class _SettingsPageState extends State<SettingsPage> {
                                                     child: SizedBox(
                                                       height: 28,
                                                       child: DropdownButtonFormField<String>(
+                                                        key: ValueKey('exp_${exp['id']}_${curMod}_${s.configRevision}'),
                                                         initialValue: curMod,
                                                         isDense: true,
+                                                        isExpanded: true,
                                                         decoration: InputDecoration(
                                                           contentPadding: const EdgeInsets.symmetric(horizontal: 7, vertical: 0),
                                                           filled: true,
                                                           fillColor: p.input,
                                                           border: OutlineInputBorder(borderRadius: BorderRadius.circular(6)),
                                                         ),
-                                                        items: choices.map((m) => DropdownMenuItem(value: m, child: Text(m, style: const TextStyle(fontSize: 11)))).toList(),
+                                                        items: choices.map((m) {
+                                                          final mst = s.resolveModelNameStatus(m);
+                                                          final dotC = mst.status == 'passed'
+                                                              ? p.emerald
+                                                              : (mst.status == 'failed' ? p.coral : p.amber);
+                                                          return DropdownMenuItem(
+                                                            value: m,
+                                                            child: Row(
+                                                              children: [
+                                                                StudioDot(color: dotC, size: 6),
+                                                                const SizedBox(width: 5),
+                                                                Expanded(
+                                                                  child: Text(m, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11)),
+                                                                ),
+                                                              ],
+                                                            ),
+                                                          );
+                                                        }).toList(),
                                                         onChanged: (v) {
                                                           if (v != null) s.updateResearchExpertModel('${exp['id']}', v);
                                                         },
@@ -473,11 +623,7 @@ class _SettingsPageState extends State<SettingsPage> {
                                                       child: Icon(Icons.delete_outline, size: 16, color: p.coral),
                                                     )
                                                   else
-                                                    MiniTag.tone(
-                                                      p,
-                                                      awake ? '✓ 已唤醒' : (on ? '🔒 需原料卡' : '已停用'),
-                                                      awake ? 'cyan' : (on ? 'amber' : 'muted'),
-                                                    ),
+                                                    MiniTag.tone(p, tagLabel, tagTone),
                                                 ],
                                               ),
                                             ],
@@ -570,7 +716,9 @@ class _SettingsPageState extends State<SettingsPage> {
                       children: [
                         StudioPanel(
                           p: p,
-                          borderColor: p.cyanLine,
+                          borderColor: dsTone == 'green'
+                              ? p.emeraldLine
+                              : (dsTone == 'red' ? p.coralLine : p.amberLine),
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
@@ -585,13 +733,22 @@ class _SettingsPageState extends State<SettingsPage> {
                                     runSpacing: 4,
                                     crossAxisAlignment: WrapCrossAlignment.center,
                                     children: [
+                                      if (s.hubTransferring)
+                                        SizedBox(
+                                          width: 11,
+                                          height: 11,
+                                          child: CircularProgressIndicator(strokeWidth: 1.8, color: p.brandAccent),
+                                        )
+                                      else
+                                        StudioDot(
+                                          color: dsTone == 'green' ? p.emerald : (dsTone == 'red' ? p.coral : p.amber),
+                                          size: 7.5,
+                                        ),
                                       Text('SparkData 官方数据源连接', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: p.textPrimary)),
                                       MiniTag.tone(
                                         p,
-                                        s.marketConfigured
-                                            ? '✓ 已验证 · ${modules.where((m) => m['unlocked'] == true).length}/${modules.length} 模块已开通'
-                                            : '免 Key 公开池预览',
-                                        s.marketConfigured ? 'green' : 'amber',
+                                        s.hubTransferring ? '⚡ 正在核验数据源…' : '${ds['label']}',
+                                        s.hubTransferring ? 'cyan' : dsTone,
                                       ),
                                     ],
                                   ),
@@ -599,7 +756,10 @@ class _SettingsPageState extends State<SettingsPage> {
                                 ],
                               ),
                               const SizedBox(height: 5),
-                              Text('填入 SPARKDATA_API_KEY 即可解锁现网 8 大模块 / 197 结构化接口（密钥仅加密存于本机 0o600 文件）', style: TextStyle(fontSize: 11.4, color: p.textMuted)),
+                              Text(
+                                '${ds['detail']} · 填入 SPARKDATA_API_KEY 即可解锁现网 8 大模块 / 197 结构化接口（密钥仅加密存于本机 0o600 文件）',
+                                style: TextStyle(fontSize: 11.4, color: dsTone == 'red' ? p.coral : p.textMuted),
+                              ),
                               const SizedBox(height: 10),
                               Row(
                                 children: [
@@ -923,13 +1083,14 @@ class _SettingsPageState extends State<SettingsPage> {
   Widget _routeRow(StudioPalette p, StudioStore s, String label, String desc, String value, ValueChanged<String> onChanged) {
     final choices = _dynamicModelChoices(s);
     final cur = choices.contains(value) ? value : choices.first;
+    final curSt = s.resolveModelNameStatus(cur);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
       decoration: BoxDecoration(color: p.elevated, borderRadius: BorderRadius.circular(10), border: Border.all(color: p.borderSubtle)),
       child: Row(
         children: [
           SizedBox(
-            width: 152,
+            width: 144,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -940,21 +1101,37 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
           Expanded(
             child: DropdownButtonFormField<String>(
-              key: ValueKey('route_$label-$cur-${choices.length}'),
+              key: ValueKey('route_$label-$cur-${choices.length}-${s.configRevision}'),
               initialValue: cur,
               isDense: true,
+              isExpanded: true,
               decoration: InputDecoration(
                 filled: true,
                 fillColor: p.input,
                 contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
                 border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
               ),
-              items: choices.map((m) => DropdownMenuItem(value: m, child: Text(m, style: const TextStyle(fontSize: 12)))).toList(),
+              items: choices.map((m) {
+                final mst = s.resolveModelNameStatus(m);
+                final dotC = mst.status == 'passed' ? p.emerald : (mst.status == 'failed' ? p.coral : p.amber);
+                return DropdownMenuItem(
+                  value: m,
+                  child: Row(
+                    children: [
+                      StudioDot(color: dotC, size: 6.5),
+                      const SizedBox(width: 6),
+                      Expanded(child: Text(m, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12))),
+                    ],
+                  ),
+                );
+              }).toList(),
               onChanged: (v) {
                 if (v != null) onChanged(v);
               },
             ),
           ),
+          const SizedBox(width: 8),
+          MiniTag.tone(p, curSt.shortTag, curSt.tone),
         ],
       ),
     );

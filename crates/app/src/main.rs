@@ -1,3 +1,8 @@
+#![cfg_attr(
+    all(feature = "desktop-window", target_os = "windows"),
+    windows_subsystem = "windows"
+)]
+
 mod agent;
 mod agent_app_tools;
 mod agent_documents;
@@ -11,6 +16,8 @@ mod board_watch;
 mod config;
 mod data_gateway;
 mod data_store;
+#[cfg(feature = "desktop-window")]
+mod desktop_window;
 mod embedded_web;
 mod error;
 mod financial_metrics;
@@ -49,9 +56,111 @@ mod workflows;
 
 use std::{env, fs, path::PathBuf, process::ExitCode};
 
-#[tokio::main]
-async fn main() -> ExitCode {
+#[cfg(all(feature = "desktop-window", target_os = "windows"))]
+fn attach_parent_console_for_cli() {
+    unsafe extern "system" {
+        fn AttachConsole(dw_process_id: u32) -> i32;
+    }
+    const ATTACH_PARENT_PROCESS: u32 = 0xFFFF_FFFF;
+    // 从终端传入 CLI 参数时附加父控制台输出；双击桌面图标时无父控制台、零黑色 CMD 框弹出。
+    unsafe {
+        let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+    }
+}
+
+fn resolve_web_root() -> Option<PathBuf> {
+    let explicit_web = env::var("APP_WEB_ROOT")
+        .or_else(|_| env::var("SPARKDATA_WEB_DIR"))
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    if explicit_web.is_some() {
+        explicit_web
+    } else if embedded_web::has_embedded_assets() {
+        None
+    } else {
+        Some(PathBuf::from("apps/flutter/build/web"))
+    }
+}
+
+#[cfg(feature = "desktop-window")]
+fn desktop_window_requested(args: &[String]) -> Option<String> {
+    if !cfg!(feature = "desktop-window") {
+        return None;
+    }
+    let no_browser_env = env::var("SPARKDATA_NO_BROWSER")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    if no_browser_env {
+        return None;
+    }
+    match args {
+        [] => Some("127.0.0.1:8787".into()),
+        [flag] if flag == "--window" => Some("127.0.0.1:8787".into()),
+        [cmd, rest @ ..] if cmd == "serve" => {
+            let mut addr = "127.0.0.1:8787".to_owned();
+            let mut want_window = false;
+            let mut i = 0;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--bind" if i + 1 < rest.len() => {
+                        addr = rest[i + 1].clone();
+                        i += 2;
+                    }
+                    "--window" => {
+                        want_window = true;
+                        i += 1;
+                    }
+                    "--open" | "--browser" | "--no-browser" => {
+                        want_window = false;
+                        i += 1;
+                    }
+                    _ => return None,
+                }
+            }
+            if want_window { Some(addr) } else { None }
+        }
+        _ => None,
+    }
+}
+
+fn main() -> ExitCode {
     let args: Vec<_> = env::args().skip(1).collect();
+    #[cfg(all(feature = "desktop-window", target_os = "windows"))]
+    if !args.is_empty() {
+        attach_parent_console_for_cli();
+    }
+
+    #[cfg(feature = "desktop-window")]
+    if let Some(addr_str) = desktop_window_requested(&args) {
+        let res = addr_str
+            .parse()
+            .map_err(|_| "invalid bind address".to_owned())
+            .and_then(|addr| {
+                let cfg = config::Config::load()?;
+                desktop_window::run_desktop(cfg, addr, resolve_web_root())
+            });
+        return match res {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(code) => {
+                eprintln!("{code}");
+                ExitCode::from(1)
+            }
+        };
+    }
+
+    let Ok(rt) = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    else {
+        eprintln!("runtime_init_failed");
+        return ExitCode::from(1);
+    };
+    rt.block_on(async_main(args))
+}
+
+async fn async_main(args: Vec<String>) -> ExitCode {
     let result = match args.as_slice() {
         [command,format,path] if command=="document-read"=>fs::read(path).map_err(|_|"document_read".to_owned()).and_then(|b|agent_documents::parse(format,&b).map(|v|println!("{v}")).map_err(|e|e.code)),
         [command,input,output] if command=="document-create"=>storage::read_json(&PathBuf::from(input)).and_then(|v|serde_json::from_value::<agent_documents::Export>(v).map_err(|_|error::AppError::bad("document_arguments","参数无效"))).and_then(|q|agent_documents::generate(&q)).and_then(|b|fs::write(output,b).map_err(|_|error::AppError::bad("document_write","无法写入测试文件"))).map_err(|e|e.code),
@@ -468,6 +577,7 @@ async fn main() -> ExitCode {
             }
         }
         [] => run("127.0.0.1:8787", true).await,
+        [flag] if flag == "--browser" || flag == "--window" => run("127.0.0.1:8787", true).await,
         [command, rest @ ..] if command == "serve" => {
             let mut address = "127.0.0.1:8787".to_owned();
             let mut open_browser = false;
@@ -479,7 +589,7 @@ async fn main() -> ExitCode {
                         address = rest[i + 1].clone();
                         i += 2;
                     }
-                    "--open" => {
+                    "--open" | "--browser" | "--window" => {
                         open_browser = true;
                         i += 1;
                     }
@@ -497,14 +607,14 @@ async fn main() -> ExitCode {
                 run(&address, open_browser).await
             } else {
                 eprintln!(
-                    "usage: sparkdata-studio [--version | serve [--bind 127.0.0.1:8787] [--open|--no-browser]]"
+                    "usage: sparkdata-studio [--version | --window | --browser | serve [--bind 127.0.0.1:8787] [--window|--open|--browser|--no-browser]]"
                 );
                 return ExitCode::from(2);
             }
         }
         _ => {
             eprintln!(
-                "usage: sparkdata-studio [--version | analyze INPUT.json | serve [--bind 127.0.0.1:8787] [--open|--no-browser]]"
+                "usage: sparkdata-studio [--version | --window | --browser | analyze INPUT.json | serve [--bind 127.0.0.1:8787] [--window|--open|--browser|--no-browser]]"
             );
             return ExitCode::from(2);
         }
@@ -520,18 +630,5 @@ async fn main() -> ExitCode {
 async fn run(address: &str, open_browser: bool) -> Result<(), String> {
     let address = address.parse().map_err(|_| "invalid bind address")?;
     let config = config::Config::load()?;
-    let explicit_web = env::var("APP_WEB_ROOT")
-        .or_else(|_| env::var("SPARKDATA_WEB_DIR"))
-        .ok()
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from);
-    let web_root = if explicit_web.is_some() {
-        explicit_web
-    } else if embedded_web::has_embedded_assets() {
-        None
-    } else {
-        Some(PathBuf::from("apps/flutter/build/web"))
-    };
-    server::serve(config, address, web_root, open_browser).await
+    server::serve(config, address, resolve_web_root(), open_browser).await
 }

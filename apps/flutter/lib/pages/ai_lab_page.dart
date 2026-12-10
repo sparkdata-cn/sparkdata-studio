@@ -352,8 +352,45 @@ def generate_weights(universe_bars, params):
     );
   }
 
+  // 外部从投研部 / 策略资产库跳入时携带的自定义研究标的缓存
+  final Map<String, String> _extraLabSymbols = {};
+
   void _consumePendingLabTransfer() {
     final s = widget.store;
+    if (s.pendingLabSymbol != null && s.pendingLabSymbol!.trim().isNotEmpty) {
+      final sym = s.pendingLabSymbol!.trim();
+      _selectedSymbol = sym;
+      final repSym = '${s.currentReport['symbol'] ?? ''}';
+      final repName = '${s.currentReport['name'] ?? ''}';
+      if (repSym == sym && repName.isNotEmpty) {
+        _extraLabSymbols[sym] = repName;
+      } else {
+        _extraLabSymbols.putIfAbsent(sym, () => sym);
+      }
+      s.pendingLabSymbol = null;
+    }
+    if (s.pendingLabModules != null && s.pendingLabModules!.isNotEmpty) {
+      final mods = _hubModules();
+      final usableCodes = mods
+          .where((m) => m['unlocked'] == true && m['enabled'] == true)
+          .map((m) => '${m['code']}')
+          .toSet();
+      final merged = <String>{'basic'};
+      for (final c in s.pendingLabModules!) {
+        final code = c.trim();
+        if (code.isNotEmpty && (usableCodes.isEmpty || usableCodes.contains(code))) {
+          merged.add(code);
+        }
+      }
+      _currentDna.dataTags = merged.toList();
+      s.pendingLabModules = null;
+    }
+    if (s.pendingLabStrategyName != null && s.pendingLabStrategyName!.trim().isNotEmpty) {
+      final nm = s.pendingLabStrategyName!.trim();
+      _nameCtrl.text = nm;
+      _hcNameCtrl.text = nm;
+      s.pendingLabStrategyName = null;
+    }
     if (s.pendingLabHint != null && s.pendingLabHint!.isNotEmpty) {
       _chatCtrl.text = s.pendingLabHint!;
       s.pendingLabHint = null;
@@ -366,7 +403,8 @@ def generate_weights(universe_bars, params):
       s.pendingLabCode = null;
     }
     if (s.pendingLabMode != null && s.pendingLabMode!.isNotEmpty) {
-      _dnaMode = s.pendingLabMode!;
+      final rawMode = s.pendingLabMode!;
+      _dnaMode = (rawMode == 'ai' || rawMode == 'lego') ? 'lego' : rawMode;
       s.pendingLabMode = null;
     }
   }
@@ -755,13 +793,14 @@ def generate_weights(universe_bars, params):
         .map((m) => '${m['code']}')
         .toSet();
 
-    // 动态同步交易标的池供回测下拉选择
+    // 动态同步交易标的池 + 外部跳入自定义标的供回测下拉选择
     final symbolOptions = <String, String>{};
     for (final item in s.symbolPool) {
       final sym = '${item['symbol'] ?? ''}';
       final nm = '${item['name'] ?? sym}';
       if (sym.isNotEmpty) symbolOptions[sym] = nm;
     }
+    _extraLabSymbols.forEach((sym, nm) => symbolOptions.putIfAbsent(sym, () => nm));
     if (symbolOptions.isEmpty) {
       symbolOptions.addAll(const {
         'XSHG:510300': '沪深300ETF',
@@ -1120,15 +1159,15 @@ def generate_weights(universe_bars, params):
                             Text('策略闯关', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: p.textPrimary)),
                             Tooltip(
                               message: fair.sssEligible
-                                  ? '保留并闭合全部 6 道官方基准闸门（新增闭合自创闸门属加严考场），全过闸可评定 SSS 级'
+                                  ? '保留并闭合全部 6 道官方基准闸门（新增闭合自创闸门属加严考场），全过闸保底定 S 级，高夏普低回撤可直晋 SS / SSS 级'
                                   : fair.reason,
                               child: MiniTag.tone(
                                 p,
                                 fair.sssEligible
                                     ? (displayGates.length > 6
-                                        ? '🏅 加严考场 · 可冲刺 SSS ($closedGateCnt/${displayGates.length})'
-                                        : '🏅 标准考场 · 可冲刺 SSS ($closedGateCnt/${displayGates.length})')
-                                    : '⚖ 降级考场 · 最高 S 级 ($closedGateCnt 闭合${openGateCnt > 0 ? ' / $openGateCnt 敞开' : ''})',
+                                        ? '🏅 加严考场 · 过闸定 S · 可冲刺 SS / SSS ($closedGateCnt/${displayGates.length})'
+                                        : '🏅 标准考场 · 过闸定 S · 可冲刺 SS / SSS ($closedGateCnt/${displayGates.length})')
+                                    : '⚖ 降级考场 · 最高 A 级 ($closedGateCnt 闭合${openGateCnt > 0 ? ' / $openGateCnt 敞开' : ''})',
                                 fair.sssEligible ? 'gold' : 'amber',
                               ),
                             ),
@@ -1229,7 +1268,7 @@ def generate_weights(universe_bars, params):
                             ),
 
                             Tooltip(
-                              message: '一键还原全部 6 道官方标准闭合闸门，防止误删并重开 SSS 冲刺资格',
+                              message: '一键还原全部 6 道官方标准闭合闸门，防止误删并重开 S / SS / SSS 冲刺资格',
                               child: StudioBtn(
                                 p: p,
                                 label: '↺ 恢复默认闸门',
@@ -1281,7 +1320,7 @@ def generate_weights(universe_bars, params):
                             InkWell(
                               onTap: _boundedRunning ? null : () => s.resetDefaultGates(),
                               child: Text(
-                                '↺ 一键恢复默认重开 SSS',
+                                '↺ 一键恢复默认重开 S / SS / SSS 资格',
                                 style: TextStyle(fontSize: 11.4, fontWeight: FontWeight.w800, color: p.amber),
                               ),
                             ),
@@ -1347,7 +1386,7 @@ def generate_weights(universe_bars, params):
                           children: [
                             Expanded(
                               child: Text(
-                                '🏆 破闸胜利！「$_lastPromotedName」评定「$_lastPromotedTier 级」${_lastRunSssCapped ? '（自定义放宽考场封顶 S 级）' : ''}已自动铸卡入库策略资产库！',
+                                '🏆 破闸胜利！「$_lastPromotedName」评定「${StrategyTierSpec.shortLabel(_lastPromotedTier)}」${_lastRunSssCapped ? '（自定义放宽考场公平性封顶最高 A 级）' : ''}已自动铸卡入库策略资产库！',
                                 style: TextStyle(fontSize: 12.8, fontWeight: FontWeight.w900, color: p.textPrimary),
                               ),
                             ),
@@ -1432,7 +1471,7 @@ def generate_weights(universe_bars, params):
                       maxDd: maxDd,
                       tier: _celebratingPass
                           ? _lastPromotedTier
-                          : '${bt?['suggested_tier'] ?? (fair.sssEligible ? 'SSS' : 'S')}',
+                          : '${bt?['suggested_tier'] ?? (fair.sssEligible ? 'S' : 'A')}',
                     ),
                   ],
                 ),
@@ -1677,6 +1716,48 @@ def generate_weights(universe_bars, params):
                       ],
                     ),
                     const SizedBox(height: 16),
+                    if (bt != null) ...[
+                      Builder(
+                        builder: (_) {
+                          final btTierReport = bt['tier_report'] is JsonMap
+                              ? bt['tier_report'] as JsonMap
+                              : StrategyTierSpec.resolveTierReport({
+                                  ...bt,
+                                  'tier': bt['suggested_tier'] ?? (allPassed ? (fair.sssEligible ? 'S' : 'A') : 'B'),
+                                  'cagr': bt['cagr_pct'],
+                                  'max_dd': bt['max_drawdown_pct'],
+                                });
+                          return Padding(
+                            padding: const EdgeInsets.only(bottom: 14),
+                            child: TierPromotionRadar(
+                              p: p,
+                              compact: true,
+                              tierReport: btTierReport,
+                              onSprintUpgrade: () {
+                                final nextTier = '${btTierReport['next_tier'] ?? ''}'.trim();
+                                if (nextTier == '👑 王冠 SSS') {
+                                  s.showToast('当前回测已达 SSS 传说上限！前往策略资产库启动满 30 交易日孵化即可加冕王冠 SSS');
+                                  return;
+                                }
+                                final hint = '${btTierReport['upgrade_prompt_hint'] ?? ''}'.trim();
+                                final missing = (btTierReport['missing_requirements'] as List?)
+                                        ?.map((e) => '$e')
+                                        .join('；') ??
+                                    '';
+                                setState(() {
+                                  _dnaMode = 'lego';
+                                  _chatCtrl.text = hint.isNotEmpty
+                                      ? hint
+                                      : '请基于当前策略源码定向攻克晋升 $nextTier 级的差值短板：$missing。严禁引入未来函数，自由参数 ≤ 5 个。';
+                                });
+                                _scrollToStep(_stepKey2);
+                                s.showToast('🔥 已自动填入冲刺 $nextTier 级的定向优化指令，点击「▶ 送入闯关」即可冲刺升阶');
+                              },
+                            ),
+                          );
+                        },
+                      ),
+                    ],
                     if (hasRun && curve.length >= 2) ...[
                       Builder(
                         builder: (_) {
@@ -2458,7 +2539,7 @@ def generate_weights(universe_bars, params):
     return switch (source) {
       'sparkdata_authenticated' => MiniTag.tone(p, '✓ SparkData 鉴权前复权行情', 'green'),
       'sparkdata_public_preview' => MiniTag.tone(p, '✓ SparkData 公开预览真实日线', 'cyan'),
-      'synthetic_demo' => MiniTag.tone(p, '⚙ 教学演示基准序列（填 Key 解锁真日线）', 'amber'),
+      'synthetic_demo' => MiniTag.tone(p, '⚙ 教学演示合成序列（过闸最高封顶 S 级 · 填 Key 解锁真日线冲刺 SS/SSS）', 'amber'),
       _ => MiniTag.tone(p, 'Rust rust_decimal 确定性撮合 · T+1 / 滑点', 'muted'),
     };
   }
@@ -2496,11 +2577,42 @@ def generate_weights(universe_bars, params):
 
   Widget _agentChip(StudioPalette p, StudioStore s, String role, String model, Color dotCol, Color borderCol, ValueChanged<String> onPick) {
     final models = s.availableModelNames;
+    final curSt = s.resolveModelNameStatus(model);
+    final statusDotCol = curSt.status == 'passed'
+        ? p.emerald
+        : (curSt.status == 'failed' ? p.coral : p.amber);
     return PopupMenuButton<String>(
+      tooltip: '$role · ${curSt.message.isNotEmpty ? curSt.message : curSt.shortTag}',
+      color: p.surface,
       onSelected: onPick,
-      itemBuilder: (_) => models.map((m) => PopupMenuItem(value: m, child: Text(m))).toList(),
+      itemBuilder: (_) => models.map((m) {
+        final mst = s.resolveModelNameStatus(m);
+        final dCol = mst.status == 'passed'
+            ? p.emerald
+            : (mst.status == 'failed' ? p.coral : p.amber);
+        return PopupMenuItem(
+          value: m,
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Flexible(
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    StudioDot(color: dCol, size: 7),
+                    const SizedBox(width: 7),
+                    Flexible(child: Text(m, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12.2, color: p.textPrimary))),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 10),
+              MiniTag.tone(p, mst.shortTag, mst.tone),
+            ],
+          ),
+        );
+      }).toList(),
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
         decoration: BoxDecoration(
           color: p.elevated,
           borderRadius: BorderRadius.circular(10),
@@ -2510,9 +2622,9 @@ def generate_weights(universe_bars, params):
           mainAxisSize: MainAxisSize.min,
           children: [
             StudioDot(color: dotCol, size: 7.5),
-            const SizedBox(width: 7),
+            const SizedBox(width: 6),
             Text(role, style: TextStyle(fontSize: 12.2, fontWeight: FontWeight.w700, color: p.textPrimary)),
-            const SizedBox(width: 8),
+            const SizedBox(width: 7),
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
               decoration: BoxDecoration(
@@ -2520,7 +2632,24 @@ def generate_weights(universe_bars, params):
                 borderRadius: BorderRadius.circular(6),
                 border: Border.all(color: p.borderSubtle),
               ),
-              child: Text('$model ▾', style: TextStyle(fontSize: 11.2, color: p.textSecondary)),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  StudioDot(color: statusDotCol, size: 6.2),
+                  const SizedBox(width: 5),
+                  Text('$model ▾', style: TextStyle(fontSize: 11.2, fontWeight: FontWeight.w600, color: p.textPrimary)),
+                  const SizedBox(width: 5),
+                  Text(
+                    curSt.shortTag,
+                    style: TextStyle(
+                      fontSize: 10.2,
+                      fontWeight: FontWeight.w800,
+                      color: statusDotCol,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ],
+              ),
             ),
           ],
         ),

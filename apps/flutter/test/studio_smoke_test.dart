@@ -306,30 +306,30 @@ void main() {
     expect(find.text('🔒 终极过关卡'), findsOneWidget);
     expect(find.text('↙ 反向衔接'), findsOneWidget);
     expect(find.text('↺ 恢复默认闸门'), findsOneWidget);
-    expect(find.text('🏅 标准考场 · 可冲刺 SSS (6/6)'), findsOneWidget);
+    expect(find.text('🏅 标准考场 · 过闸定 S · 可冲刺 SS / SSS (6/6)'), findsOneWidget);
 
-    // 验证「大门敞开」+ SSS 公平性封顶 S 级 + 「一键恢复默认闸门」
+    // 验证「大门敞开」+ 公平性封顶最高 A 级 + 「一键恢复默认闸门」
     final openGateBtn = find.text('🔓 敞开').first;
     await tester.ensureVisible(openGateBtn);
     await tester.tap(openGateBtn);
     await tester.pump(const Duration(milliseconds: 250));
     expect(find.text('🔓 大门敞开 · 跳过'), findsOneWidget);
-    expect(find.textContaining('降级考场 · 最高 S 级'), findsOneWidget);
+    expect(find.textContaining('降级考场 · 最高 A 级'), findsOneWidget);
     expect(find.textContaining('公平性规则：'), findsOneWidget);
 
     await tester.ensureVisible(find.text('↺ 恢复默认闸门'));
     await tester.tap(find.text('↺ 恢复默认闸门'));
     await tester.pump(const Duration(milliseconds: 250));
-    expect(find.text('🏅 标准考场 · 可冲刺 SSS (6/6)'), findsOneWidget);
+    expect(find.text('🏅 标准考场 · 过闸定 S · 可冲刺 SS / SSS (6/6)'), findsOneWidget);
     expect(find.text('🔓 大门敞开 · 跳过'), findsNothing);
 
-    // 验证新增自创闸门在蛇形赛道中 0 溢出且保持加严考场 SSS 资格
+    // 验证新增自创闸门在蛇形赛道中 0 溢出且保持加严考场 S / SS / SSS 资格
     await tester.ensureVisible(find.text('＋ 自创闸门 (6/10)'));
     await tester.tap(find.text('＋ 自创闸门 (6/10)'));
     await tester.pump(const Duration(milliseconds: 250));
     await tester.tap(find.text('添加闸门'));
     await tester.pump(const Duration(milliseconds: 250));
-    expect(find.text('🏅 加严考场 · 可冲刺 SSS (7/7)'), findsOneWidget);
+    expect(find.text('🏅 加严考场 · 过闸定 S · 可冲刺 SS / SSS (7/7)'), findsOneWidget);
     expect(find.text('胜率底线校验'), findsOneWidget);
     await tester.ensureVisible(find.text('↺ 恢复默认闸门'));
     await tester.tap(find.text('↺ 恢复默认闸门'));
@@ -585,9 +585,314 @@ void main() {
         expect(find.text('📥 导入 .sdcard 文件'), findsOneWidget);
       }
       if (nav == 7) {
+        expect(find.text('连通性体检与状态总览'), findsOneWidget);
+        expect(find.text('⚡ 一键测试模型与数据源'), findsOneWidget);
         expect(find.textContaining('○ 待验收'), findsWidgets);
         expect(find.text('L1 本机 Webhook 信号推送（0o600 隔离存储）'), findsOneWidget);
       }
     }
+  });
+
+  test('3-state provider/datasource truth, zero fake latency, theme-preserving sync, and skip-today boundary', () async {
+    final store = StudioStore();
+
+    // 1. 未测试模型严禁展示旧假延迟，必须为 yellow / untested / 0ms
+    final untestedPr = {
+      'id': 'deepseek',
+      'name': 'DeepSeek-R1',
+      'is_local': false,
+      'key_configured': true,
+      'latency_ms': 420, // 旧残留数字，未测时必须清零
+    };
+    final stUntested = store.resolveProviderStatus(untestedPr);
+    expect(stUntested.status, 'untested');
+    expect(stUntested.tone, 'amber');
+    expect(stUntested.latencyMs, 0);
+
+    final failedPr = {
+      'id': 'gemini',
+      'name': 'Gemini 2.5 Pro',
+      'is_local': false,
+      'key_configured': false,
+      'test_status': 'failed',
+      'last_test_message': '未配置 API Key',
+    };
+    final stFailed = store.resolveProviderStatus(failedPr);
+    expect(stFailed.status, 'failed');
+    expect(stFailed.tone, 'red');
+    expect(stFailed.message, contains('未配置 API Key'));
+
+    final passedPr = {
+      'id': 'qwen',
+      'name': 'Qwen-Max',
+      'is_local': false,
+      'key_configured': true,
+      'test_status': 'passed',
+      'latency_ms': 64,
+    };
+    final stPassed = store.resolveProviderStatus(passedPr);
+    expect(stPassed.status, 'passed');
+    expect(stPassed.tone, 'green');
+    expect(stPassed.latencyMs, 64);
+
+    // 2. 数据源权威三态：免 Key 公开预览 1/8 为 yellow，故障为 red，8/8 全通为 green
+    store.marketConfigured = false;
+    store.dataHub = {
+      'modules': [
+        {'code': 'basic', 'name': '基础行情', 'unlocked': true, 'enabled': true},
+        {'code': 'financial', 'name': '财务与基本面', 'unlocked': false, 'enabled': false},
+      ],
+    };
+    expect(store.datasourceStatus, 'yellow');
+    expect(store.datasourceTone, 'amber');
+
+    store.setDataHubRuntime('fault', error: '401 鉴权失败');
+    expect(store.datasourceStatus, 'red');
+    expect(store.datasourceTone, 'red');
+
+    store.setDataHubRuntime('idle');
+    store.marketConfigured = true;
+    store.dataHub = {
+      'datasource_health': {
+        'status': 'green',
+        'tested': true,
+        'mode': 'authenticated',
+        'unlocked_count': 8,
+        'total_modules': 8,
+        'label': '✓ 全量 8/8 权限已开通',
+        'detail': '鉴权核验通过',
+      },
+      'modules': List.generate(
+        8,
+        (i) => {'code': 'm$i', 'name': '模块$i', 'unlocked': true, 'enabled': true},
+      ),
+    };
+    expect(store.datasourceStatus, 'green');
+    expect(store.datasourceTone, 'green');
+
+    // 3. 投研前置弹窗今日静默安全边界：全绿可静默，一旦模型未测或配置改动立即强制恢复弹窗
+    store.providers = [passedPr];
+    store.researchExperts = [
+      {
+        'id': 'e_tech',
+        'name': '量价分析师',
+        'model': 'Qwen-Max',
+        'enabled': true,
+        'module_unlocked': true,
+        'module_enabled': true,
+      },
+    ];
+    store.setSkipResearchConfirmToday(true);
+    expect(store.canSilentSkipResearchConfirm(), isTrue);
+
+    // 修改模型为未测网关后，哪怕勾选了今日不再弹窗也必须回落 false 强制拦截提醒
+    store.providers = [untestedPr];
+    store.researchExperts = [
+      {
+        'id': 'e_tech',
+        'name': '量价分析师',
+        'model': 'DeepSeek-R1',
+        'enabled': true,
+        'module_unlocked': true,
+        'module_enabled': true,
+      },
+    ];
+    expect(store.canSilentSkipResearchConfirm(), isFalse);
+
+    // 4. syncAllStatePreservingUi 严格锁定深浅主题、红绿偏好、当前导航与在读非默认研报
+    store.isDark = true;
+    store.pnlIntl = true;
+    store.activeNav = 6;
+    store.currentResearchSymbol = 'XSHE:300750';
+    store.currentReport = {
+      'symbol': 'XSHE:300750',
+      'name': '宁德时代',
+      'price': '265.80',
+      'chg': '+2.15%',
+    };
+    await store.syncAllStatePreservingUi(preserveActiveReport: true);
+    expect(store.isDark, isTrue);
+    expect(store.pnlIntl, isTrue);
+    expect(store.activeNav, 6);
+    expect(store.currentResearchSymbol, 'XSHE:300750');
+    expect(store.currentReport['symbol'], 'XSHE:300750');
+    expect(store.currentReport['price'], '265.80');
+  });
+
+  testWidgets('6-tier codex, promotion radar sprint-to-lab, research pre-check modal & unpooled anchor, and shutdown dialog', (tester) async {
+    tester.view.physicalSize = const Size(1600, 960);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final store = StudioStore();
+    store.loading = false;
+    store.symbolPool = [
+      {'symbol': 'XSHG:510300', 'name': '沪深300ETF', 'category': 'ETF主仓', 'source': 'preset', 'price': '3.982', 'chg': '+0.40%', 'is_neg': false},
+    ];
+    store.strategies = [
+      {
+        'id': 'card_s',
+        'tier': 'S',
+        'proven_30d': true,
+        'incubation_days': 31,
+        'name': '翡翠过闸趋势 v1',
+        'status': 'READY',
+        'gates_label': '6/6 严苛过闸',
+        'prompt_dna': '均线突破与波动率控仓',
+        'cagr': 13.5,
+        'oos_sharpe': 1.18,
+        'max_dd': -11.2,
+        'corr': 0.35,
+        'params_count': 4,
+        'required_modules': ['basic', 'valuation'],
+        'code': 'def generate_signals(bars, params):\n    return [0.6 for _ in bars]\n',
+        'tier_report': {
+          'tier': 'S',
+          'next_tier': 'SS',
+          'tier_score': 74,
+          'is_real_data': true,
+          'strict_eligible': true,
+          'missing_requirements': ['样本外 OOS 夏普需 ≥ 1.35（当前 1.18，差 +0.17）'],
+          'upgrade_prompt_hint': '请压缩回撤并提升 OOS 夏普至 1.35 以上以晋升 SS 史诗级',
+        },
+      },
+      {
+        'id': 'card_ss',
+        'tier': 'SS',
+        'name': '星云多因子轮动 v2',
+        'status': 'ACTIVE',
+        'quota': 25,
+        'cagr': 16.8,
+        'oos_sharpe': 1.42,
+        'max_dd': -8.4,
+      },
+      {
+        'id': 'card_crown',
+        'tier': 'SSS',
+        'crown_verified': true,
+        'incubation_days': 35,
+        'name': '王冠全息防守 v3',
+        'status': 'ACTIVE',
+        'quota': 30,
+        'cagr': 21.4,
+        'oos_sharpe': 1.72,
+        'max_dd': -6.5,
+      },
+    ];
+    store.providers = [
+      {'id': 'deepseek', 'name': 'DeepSeek-R1', 'base_url': 'https://api.deepseek.com/v1', 'model_id': 'deepseek-reasoner', 'is_local': false, 'key_configured': true, 'test_status': 'untested', 'latency_ms': 0},
+    ];
+    store.researchExperts = [
+      {'id': 'e_tech', 'name': '量价与技术分析师', 'model': 'DeepSeek-R1', 'enabled': true, 'required_module': 'basic', 'module_name': '基础行情', 'module_unlocked': true, 'module_enabled': true},
+    ];
+    // 设置一个未在标的池中的当前研究标的 + 6 章节深度研报
+    store.currentResearchSymbol = 'XSHG:600036';
+    store.currentReport = {
+      'symbol': 'XSHG:600036',
+      'name': '招商银行',
+      'price': '38.65',
+      'chg': '+1.85%',
+      'is_neg': false,
+      'market_session': 'post_close',
+      'price_basis_label': '当日收盘 · 12-10',
+      'word_count': 2480,
+      'lab_hypothesis_prompt': '当 PB 处于近3年 30% 分位以下且站上 MA60 时分批建仓，跌破 7% 追踪止损',
+      'data_modules_used': ['basic'],
+      'report_sections': List.generate(
+        6,
+        (i) => {
+          'id': 'sec_${i + 1}',
+          'title': '0${i + 1}. 深度投研章节标题 ${i + 1}',
+          'module_tag': '基础行情',
+          'expert': '量价与技术分析师',
+          'key_metrics': [
+            {'label': '核心观测', 'value': '达标'},
+          ],
+          'paragraphs': ['章节 ${i + 1} 客观事实正文内容，严格基于真实切片不构成投资建议。'],
+          'bullets': ['结构化要点 ${i + 1}'],
+        },
+      ),
+    };
+    store.researchHistory = [
+      {'id': 'rep_2', 'symbol': 'XSHG:600036', 'synced_at': '2026-12-10 15:20', 'price_basis_label': '当日收盘', 'price': '38.65', 'chg': '+1.85%', 'word_count': 2480},
+      {'id': 'rep_1', 'symbol': 'XSHG:600036', 'synced_at': '2026-12-09 15:18', 'price_basis_label': '当日收盘', 'price': '37.95', 'chg': '+0.62%', 'word_count': 2360},
+    ];
+
+    await tester.pumpWidget(SparkDataStudioApp(store: store));
+    await tester.pump();
+
+    // 1. 策略资产库：验证 6 阶典藏图鉴进度条、30日实证勋章、稀有度晋升雷达与「🔥 冲刺升阶」闭环跳转 AI 研究室
+    store.selectNav(3);
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('🏆 6 阶典藏图鉴进度'), findsOneWidget);
+    expect(find.text('已点亮 4 / 6 阶'), findsOneWidget);
+    expect(find.text('🏅 30日实证'), findsOneWidget);
+    expect(find.text('🏆 稀有度晋升雷达'), findsOneWidget);
+    expect(find.textContaining('🔥 冲刺升阶 → 攻克短板'), findsOneWidget);
+
+    await tester.ensureVisible(find.textContaining('🔥 冲刺升阶 → 攻克短板'));
+    await tester.tap(find.textContaining('🔥 冲刺升阶 → 攻克短板'));
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(store.activeNav, 2); // 自动携源码与短板指令跳入 AI 策略研究室
+
+    // 2. 投研部：验证未入池标的置顶强高亮锚点卡、最新采回价格优先、6 章节深度研报、历史下拉与启动前置确认弹窗
+    store.selectNav(6);
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('当前研究（未入池）'), findsOneWidget);
+    expect(find.text('＋ 加入标的池'), findsOneWidget);
+    expect(find.textContaining('38.65'), findsWidgets);
+
+    // 切换到「4. 研报档案」验证 6 章节完整版与历史时间轴下拉
+    await tester.tap(find.text('4. 研报档案'));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('深度结构化投研档案（6 章节完整版）'), findsOneWidget);
+    expect(find.text('01. 深度投研章节标题 1'), findsOneWidget);
+    expect(find.text('06. 深度投研章节标题 6'), findsOneWidget);
+    expect(find.text('🕒 历史档案（2 份）▾'), findsOneWidget);
+
+    // 点击「⚡ 重采并启动辩论」触发前置连通性确认弹窗
+    await tester.tap(find.text('⚡ 重采并启动辩论'));
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(find.text('启动投研前 · 模型与数据源连通确认'), findsOneWidget);
+    expect(find.text('⚡ 就地一键测试'), findsOneWidget);
+    expect(find.text('今日连通全绿时不再重复弹窗'), findsOneWidget);
+    await tester.tap(find.text('取消'));
+    await tester.pump(const Duration(milliseconds: 200));
+
+    // 3. 左下角「完全关闭系统」按钮（单一电源矢量图标，无重复符号）二次确认弹窗
+    expect(find.text('完全关闭系统'), findsOneWidget);
+    expect(find.text('⏻ 完全关闭系统'), findsNothing);
+    await tester.tap(find.text('完全关闭系统'));
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(find.text('确认完全关闭 SparkData Studio？'), findsOneWidget);
+    expect(find.text('确认完全关闭'), findsOneWidget);
+    await tester.tap(find.text('取消'));
+    await tester.pump(const Duration(milliseconds: 200));
+
+    // 4. 验证 SS 级 + 30日实证在 5:7 典藏分享海报上的渲染
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: CollectibleSharePoster(
+              card: {
+                'name': '星云史诗实证 v5',
+                'tier': 'SS',
+                'proven_30d': true,
+                'incubation_days': 30,
+                'cagr': 17.6,
+                'oos_sharpe': 1.46,
+                'max_dd': -7.8,
+              },
+              checksumSha256: '1234567890abcdef1234567890abcdef',
+              requiredModuleNames: ['基础行情'],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('◆ SS 史诗'), findsOneWidget);
+    expect(find.text('🏅 30日实证'), findsOneWidget);
   });
 }

@@ -281,17 +281,20 @@ class _CommunityCardsPageState extends State<CommunityCardsPage> {
   Widget _buildCommunityCard(StudioPalette p, JsonMap item, int serial, JsonMap? selected) {
     final cid = '${item['community_id']}';
     final isSelected = selected != null && '${selected['community_id']}' == cid;
-    final refTier = '${item['reference_tier'] ?? 'S'}';
+    final refTier = StrategyTierSpec.normalize('${item['reference_tier'] ?? 'S'}');
     final isSss = refTier == 'SSS';
+    final isSs = refTier == 'SS';
     final isS = refTier == 'S';
+    final isA = refTier == 'A';
     final imported = item['already_imported'] == true;
     final missing = objects(item['missing_modules']);
     final reqNames = (item['required_module_names'] as List?)?.map((e) => '$e').toList() ?? const ['基础行情'];
     final sparkRaw = (item['spark_points'] as List?)?.map((e) => (e as num).toDouble()).toList() ??
         const [1.0, 1.03, 1.06, 1.10, 1.15];
-    final sparkCol = isSss ? const Color(0xFFFACC15) : const Color(0xFF34D399);
+    final sparkCol = StrategyTierSpec.cardSparkColor(refTier);
 
     return HoloStrategyCardFrame(
+      tier: refTier,
       isSss: isSss,
       isS: isS,
       isArch: false,
@@ -305,7 +308,7 @@ class _CommunityCardsPageState extends State<CommunityCardsPage> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          // 顶行：流派参考徽标 + 私藏库联动状态
+          // 顶行：6 阶流派参考徽标 + 私藏库联动状态
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
@@ -314,17 +317,35 @@ class _CommunityCardsPageState extends State<CommunityCardsPage> {
                 decoration: BoxDecoration(
                   gradient: isSss
                       ? const LinearGradient(colors: [Color(0xFFFEF9C3), Color(0xFFFACC15), Color(0xFFCA8A04)])
-                      : null,
-                  color: isSss ? null : const Color(0x2410B981),
+                      : (isSs
+                          ? const LinearGradient(colors: [Color(0xFF7C3AED), Color(0xFFA855F7), Color(0xFF06B6D4)])
+                          : null),
+                  color: (isSss || isSs)
+                      ? null
+                      : (isS
+                          ? const Color(0x2810B981)
+                          : (isA ? const Color(0x2638BDF8) : const Color(0x1694A3B8))),
                   borderRadius: BorderRadius.circular(99),
-                  border: isSss ? null : Border.all(color: const Color(0x5C10B981)),
+                  border: (isSss || isSs)
+                      ? null
+                      : Border.all(
+                          color: isS
+                              ? const Color(0x6610B981)
+                              : (isA ? const Color(0x6638BDF8) : const Color(0x4094A3B8)),
+                        ),
                 ),
                 child: Text(
-                  isSss ? '✦ 参考 SSS' : '参考 $refTier 级',
+                  '参考 ${StrategyTierSpec.shortLabel(refTier)}',
                   style: TextStyle(
                     fontSize: 9.8,
                     fontWeight: FontWeight.w900,
-                    color: isSss ? const Color(0xFF1A1102) : const Color(0xFF6EE7B7),
+                    color: isSss
+                        ? const Color(0xFF1A1102)
+                        : (isSs
+                            ? Colors.white
+                            : (isS
+                                ? const Color(0xFF6EE7B7)
+                                : (isA ? const Color(0xFFBAE6FD) : const Color(0xFFCBD5E1)))),
                   ),
                 ),
               ),
@@ -350,7 +371,15 @@ class _CommunityCardsPageState extends State<CommunityCardsPage> {
               decoration: BoxDecoration(
                 color: StrategyCardTheme.artFrameDark,
                 borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: isSss ? const Color(0x52EAB308) : const Color(0x3D10B981)),
+                border: Border.all(
+                  color: isSss
+                      ? const Color(0x52EAB308)
+                      : (isSs
+                          ? const Color(0x52A855F7)
+                          : (isS
+                              ? const Color(0x3D10B981)
+                              : (isA ? const Color(0x3838BDF8) : const Color(0x2694A3B8)))),
+                ),
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -395,7 +424,9 @@ class _CommunityCardsPageState extends State<CommunityCardsPage> {
                 style: TextStyle(
                   fontSize: 13.2,
                   fontWeight: FontWeight.w700,
-                  color: isSss ? StrategyCardTheme.sssTitle : StrategyCardTheme.textPrimary,
+                  color: isSss
+                      ? StrategyCardTheme.sssTitle
+                      : (isSs ? StrategyCardTheme.ssTitle : StrategyCardTheme.textPrimary),
                 ),
               ),
               const SizedBox(height: 2),
@@ -456,14 +487,22 @@ class _CommunityCardsPageState extends State<CommunityCardsPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               Wrap(
                 spacing: 6,
+                runSpacing: 5,
                 children: [
                   MiniTag.tone(p, '${item['category'] ?? '开源研究'}', 'cyan'),
-                  MiniTag.tone(p, '参考 ${item['reference_tier'] ?? 'S'} 级（须本机复验）', item['reference_tier'] == 'SSS' ? 'gold' : 'green'),
+                  MiniTag.tone(
+                    p,
+                    '参考 ${StrategyTierSpec.shortLabel('${item['reference_tier'] ?? 'S'}')} · 克隆初定 B 原坯',
+                    StrategyTierSpec.miniTagTone('${item['reference_tier'] ?? 'S'}'),
+                  ),
                 ],
               ),
               MiniTag.tone(p, imported ? '✓ 已入私藏库' : '未收藏', imported ? 'green' : 'muted'),
@@ -594,16 +633,21 @@ class _CommunityCardsPageState extends State<CommunityCardsPage> {
                       }
                     });
                   },
-            child: Text(
-              _importing
-                  ? '🛡 本机 AST 沙箱安审与安全导入中…'
-                  : (imported
-                      ? '🏆 已在我的策略库 · 立即前往查看 →'
-                      : '⬇ 一键安全导入至我的策略库（待启动 · 0% 配额）'),
-              style: TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.w900,
-                color: (imported && p.isDark) ? const Color(0xFF1A1200) : Colors.white,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              child: Text(
+                _importing
+                    ? '🛡 本机 AST 沙箱安审与安全导入中…'
+                    : (imported
+                        ? '🏆 已在我的策略库 · 立即前往查看 →'
+                        : '⬇ 安全导入（初始 B 原坯 · 待启动 0%）'),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12.6,
+                  fontWeight: FontWeight.w900,
+                  color: (imported && p.isDark) ? const Color(0xFF1A1200) : Colors.white,
+                ),
               ),
             ),
           ),
@@ -649,7 +693,7 @@ class _CommunityCardsPageState extends State<CommunityCardsPage> {
               border: Border.all(color: p.borderSubtle),
             ),
             child: Text(
-              '🔒 安全入库铁律：所有社区配方导入本机前强制重跑 AST 白名单审查，入库默认锁定「待启动 / 配额 0% / 孵化与王冠归零」，绝不自动执行外部代码。',
+              '🔒 安全入库铁律：所有社区配方导入本机前强制重跑 AST 白名单审查，导入后初始定级为「B 级原坯 · 待启动 / 配额 0% / 孵化与王冠归零」，经本机实测验真后按真实量化表现客观晋升，绝不自动执行外部代码。',
               style: TextStyle(fontSize: 10.6, color: p.textSecondary, height: 1.45),
             ),
           ),
@@ -753,7 +797,16 @@ class _CommunityCardsPageState extends State<CommunityCardsPage> {
                             border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
                           ),
                           items: eligible
-                              .map((c) => DropdownMenuItem(value: '${c['id']}', child: Text('[${c['tier']}] ${c['name']}', overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12))))
+                              .map(
+                                (c) => DropdownMenuItem(
+                                  value: '${c['id']}',
+                                  child: Text(
+                                    '[${StrategyTierSpec.shortLabel('${c['tier']}', isCrown: c['crown_verified'] == true)}] ${c['name']}',
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(fontSize: 12),
+                                  ),
+                                ),
+                              )
                               .toList(),
                           onChanged: (v) {
                             if (v != null) setModal(() => selectedCardId = v);

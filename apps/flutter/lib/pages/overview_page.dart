@@ -91,7 +91,11 @@ class _OverviewPageState extends State<OverviewPage> {
     final modules = objects(s.dataHub['modules']);
     final litCount = modules.isEmpty ? 1 : modules.where((m) => m['enabled'] == true).length;
     final totalMod = modules.isEmpty ? 8 : modules.length;
-    final sssCnt = s.strategies.where((e) => e['tier'] == 'SSS').length;
+    final sssCnt = s.sssCount;
+    final ssCnt = s.ssCount;
+    final sCnt = s.sCount;
+    final crownCnt = s.crownCount;
+    final passedCnt = s.passedCount;
     final activeStrats = s.strategies.where((e) => e['status'] == 'ACTIVE').length;
     final activeRiskCnt = (s.risk['modules'] as List?)?.where((e) => e is Map && e['enabled'] == true).length ?? 0;
     final netExpPct = (s.risk['net_exposure_pct'] as num? ?? ov['net_exposure_pct'] as num? ?? 0).toInt();
@@ -118,12 +122,19 @@ class _OverviewPageState extends State<OverviewPage> {
         ? ((eq.last - bench.last) * 100.0)
         : 0.0;
     final benchRetPct = bench.length >= 2 ? ((bench.last - 1.0) * 100.0) : 0.0;
-    final hubSync = s.dataHub['sync'] is JsonMap ? s.dataHub['sync'] as JsonMap : <String, dynamic>{};
-    final hubLatency = (hubSync['latency_ms'] as num?)?.toInt() ?? 0;
-    final hubFault = s.dataHubState == 'fault';
-    final hubRunning = s.dataHubState == 'running';
-    final hubBadgeText = hubFault ? '故障' : (hubRunning ? '运行' : (hubLatency > 0 ? '静默 · ${hubLatency}ms' : '静默'));
-    final hubTone = hubFault ? 'red' : 'green';
+    final ds = s.datasourceHealth;
+    final dsTone = s.datasourceTone;
+    final dsCol = dsTone == 'green' ? p.emerald : (dsTone == 'red' ? p.coral : p.amber);
+    final dsLine = dsTone == 'green' ? p.emeraldLine : (dsTone == 'red' ? p.coralLine : p.amberLine);
+    final unlockedCnt = (ds['unlocked_count'] as num?)?.toInt() ?? litCount;
+    final hubFault = s.dataHubState == 'fault' || dsTone == 'red';
+    final hubRunning = s.dataHubState == 'running' || s.hubTransferring;
+    final hubBadgeText = hubRunning
+        ? '同步中'
+        : (hubFault
+            ? '数据源异常'
+            : (dsTone == 'green' ? '✓ $unlockedCnt/$totalMod 全通' : '局部 $unlockedCnt/$totalMod'));
+    final hubTone = hubRunning ? 'cyan' : dsTone;
     final upCol = p.pnlUp(s.pnlIntl);
     final dnCol = p.pnlDown(s.pnlIntl);
     final upSoft = upCol.withValues(alpha: p.isDark ? 0.16 : 0.11);
@@ -175,12 +186,20 @@ class _OverviewPageState extends State<OverviewPage> {
                   Expanded(
                     child: _kpiCard(
                       p,
-                      title: '策略资产库',
-                      badge: MiniTag.tone(p, 'SSS 策略', 'gold'),
-                      mainText: '$sssCnt',
-                      mainSuffix: ' 张过闸策略卡',
+                      title: '策略资产库 · 6 阶图鉴',
+                      badge: MiniTag.tone(
+                        p,
+                        crownCnt > 0
+                            ? '👑 $crownCnt 王冠'
+                            : (sssCnt > 0 ? '✦ $sssCnt SSS' : (ssCnt > 0 ? '◆ $ssCnt SS' : '6 阶图鉴')),
+                        sssCnt > 0 || crownCnt > 0 ? 'gold' : (ssCnt > 0 ? 'violet' : 'green'),
+                      ),
+                      mainText: '$passedCnt',
+                      mainSuffix: ' 张过闸卡 (S+)',
                       mainColor: p.isDark ? const Color(0xFFFDE047) : p.gold,
-                      sub: '运行中 $activeStrats 套 · 累计入库 ${s.strategies.length} 套',
+                      sub: sssCnt > 0
+                          ? '✦ $sssCnt SSS · ◆ $ssCnt SS · ◈ $sCnt S · 运行 $activeStrats 套'
+                          : '◆ $ssCnt SS · ◈ $sCnt S · 冲刺首张 SSS 传说卡',
                       goldTint: true,
                     ),
                   ),
@@ -220,15 +239,19 @@ class _OverviewPageState extends State<OverviewPage> {
                           child: _topoNode(
                             p,
                             title: '1. 标的与数据',
-                            main: hubFault ? 'SparkData 故障' : (hubRunning ? 'SparkData 运行中' : 'SparkData 静默'),
+                            main: hubFault
+                                ? 'SparkData 异常'
+                                : (hubRunning
+                                    ? 'SparkData 同步中'
+                                    : (dsTone == 'green' ? 'SparkData 全通' : '公开预览 / 局部')),
                             mainColor: hubFault ? p.coral : p.textPrimary,
-                            meta: '$litCount/$totalMod 原料卡已点亮\n前复权 & PIT 洗净',
-                            dotColor: hubFault ? p.coral : p.emerald,
-                            borderColor: hubFault ? p.coralLine : p.emeraldLine,
+                            meta: '$litCount/$totalMod 原料卡已点亮\n${ds['label']}',
+                            dotColor: dsCol,
+                            borderColor: dsLine,
                             onTap: () => s.selectNav(1),
                           ),
                         ),
-                        FlowingBeamSegment(color: hubFault ? p.coral : p.emerald, trackColor: p.borderSubtle, width: 18),
+                        FlowingBeamSegment(color: dsCol, trackColor: p.borderSubtle, width: 18),
                         Expanded(
                           child: _topoNode(
                             p,
@@ -257,9 +280,11 @@ class _OverviewPageState extends State<OverviewPage> {
                           child: _topoNode(
                             p,
                             title: '4. 策略资产库',
-                            main: '✦ $sssCnt 张 SSS 卡',
+                            main: sssCnt > 0
+                                ? '✦ $sssCnt SSS · ◆ $ssCnt SS'
+                                : (ssCnt > 0 ? '◆ $ssCnt SS · ◈ $sCnt S' : '◈ $passedCnt 过闸 · 冲刺SSS'),
                             mainColor: p.isDark ? const Color(0xFFFDE047) : p.gold,
-                            meta: '$activeStrats 套组合运行中\n净敞口 $netExpPct%',
+                            meta: '$activeStrats 套组合运行中\n累计馆藏 ${s.strategies.length} 张',
                             dotColor: p.gold,
                             borderColor: p.goldLine,
                             goldTint: true,
@@ -403,24 +428,60 @@ class _OverviewPageState extends State<OverviewPage> {
                             Row(
                               mainAxisAlignment: MainAxisAlignment.spaceBetween,
                               children: [
+                                Flexible(
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Flexible(
+                                        child: Text(
+                                          '🎯 交易标的池',
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(fontSize: 13.4, fontWeight: FontWeight.w700, color: p.textPrimary),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 7),
+                                      MiniTag.tone(p, '${s.symbolPool.length} 只', 'green'),
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
                                 Row(
+                                  mainAxisSize: MainAxisSize.min,
                                   children: [
-                                    Text('🎯 交易标的池', style: TextStyle(fontSize: 13.4, fontWeight: FontWeight.w700, color: p.textPrimary)),
-                                    const SizedBox(width: 7),
-                                    MiniTag.tone(p, '${s.symbolPool.length} 只', 'green'),
+                                    if (_hasSearched) ...[
+                                      InkWell(
+                                        onTap: () {
+                                          _searchCtrl.clear();
+                                          setState(() {
+                                            _hasSearched = false;
+                                            _searchResults = [];
+                                          });
+                                        },
+                                        child: Text('返回池列表', style: TextStyle(fontSize: 11.2, fontWeight: FontWeight.w700, color: p.brandAccent)),
+                                      ),
+                                      const SizedBox(width: 8),
+                                    ],
+                                    Tooltip(
+                                      message: '按当前交易时段口径批量刷新全池最新价格与涨跌幅',
+                                      child: InkWell(
+                                        onTap: s.refreshingQuotes ? null : () => s.refreshSymbolPoolQuotes(),
+                                        borderRadius: BorderRadius.circular(6),
+                                        child: Container(
+                                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                                          decoration: BoxDecoration(
+                                            color: p.surface,
+                                            borderRadius: BorderRadius.circular(6),
+                                            border: Border.all(color: p.borderStrong),
+                                          ),
+                                          child: Text(
+                                            s.refreshingQuotes ? '刷价中…' : '↻ 刷新全池行情',
+                                            style: TextStyle(fontSize: 10.6, fontWeight: FontWeight.w700, color: p.brandAccent),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
                                   ],
                                 ),
-                                if (_hasSearched)
-                                  InkWell(
-                                    onTap: () {
-                                      _searchCtrl.clear();
-                                      setState(() {
-                                        _hasSearched = false;
-                                        _searchResults = [];
-                                      });
-                                    },
-                                    child: Text('返回池列表', style: TextStyle(fontSize: 11.2, fontWeight: FontWeight.w700, color: p.brandAccent)),
-                                  ),
                               ],
                             ),
                             const SizedBox(height: 8),
@@ -607,55 +668,94 @@ class _OverviewPageState extends State<OverviewPage> {
                                     final isManual = item['source'] == 'manual';
                                     final isWarn = sym.contains('600900');
                                     final tier = _tierOf(item);
-                                    return Container(
-                                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6.5),
-                                      decoration: BoxDecoration(
-                                        color: p.elevated,
-                                        borderRadius: BorderRadius.circular(8),
-                                        border: Border.all(color: isRes ? p.cyanLine : p.borderSubtle),
-                                      ),
-                                      child: Row(
-                                        children: [
-                                          StudioDot(color: isWarn ? p.amber : p.emerald, size: 6.5),
-                                          const SizedBox(width: 7),
-                                          Expanded(
-                                            child: Row(
-                                              children: [
-                                                Flexible(
-                                                  child: Text(
-                                                    '${item['name'] ?? sym}',
-                                                    overflow: TextOverflow.ellipsis,
-                                                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.textPrimary),
+                                    final rawPx = '${item['price'] ?? ''}'.trim();
+                                    final hasQuote = rawPx.isNotEmpty && rawPx != '—' && rawPx != '0' && rawPx != '0.00';
+                                    final chgStr = '${item['chg'] ?? ''}'.trim();
+                                    final chgNeg = item['is_neg'] == true || chgStr.startsWith('-');
+                                    return InkWell(
+                                      onTap: () {
+                                        s.loadResearch(sym);
+                                        s.selectNav(6);
+                                      },
+                                      borderRadius: BorderRadius.circular(8),
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6.5),
+                                        decoration: BoxDecoration(
+                                          color: p.elevated,
+                                          borderRadius: BorderRadius.circular(8),
+                                          border: Border.all(color: isRes ? p.cyanLine : p.borderSubtle),
+                                        ),
+                                        child: Row(
+                                          children: [
+                                            StudioDot(color: isWarn ? p.amber : p.emerald, size: 6.5),
+                                            const SizedBox(width: 7),
+                                            Expanded(
+                                              child: Text.rich(
+                                                TextSpan(
+                                                  children: [
+                                                    TextSpan(
+                                                      text: '${item['name'] ?? sym}',
+                                                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.textPrimary),
+                                                    ),
+                                                    TextSpan(
+                                                      text: ' $shortCode',
+                                                      style: TextStyle(fontSize: 10.5, color: p.textMuted),
+                                                    ),
+                                                  ],
+                                                ),
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                              ),
+                                            ),
+                                            const SizedBox(width: 4),
+                                            if (hasQuote) ...[
+                                              Text(
+                                                '¥$rawPx',
+                                                style: TextStyle(
+                                                  fontSize: 10.8,
+                                                  fontWeight: FontWeight.w700,
+                                                  color: p.textPrimary,
+                                                  fontFeatures: const [FontFeature.tabularFigures()],
+                                                ),
+                                              ),
+                                              if (chgStr.isNotEmpty && chgStr != '—') ...[
+                                                const SizedBox(width: 4),
+                                                Text(
+                                                  chgStr,
+                                                  style: TextStyle(
+                                                    fontSize: 10.4,
+                                                    fontWeight: FontWeight.w700,
+                                                    color: chgNeg ? dnCol : upCol,
+                                                    fontFeatures: const [FontFeature.tabularFigures()],
                                                   ),
                                                 ),
-                                                const SizedBox(width: 6),
-                                                Text(shortCode, style: TextStyle(fontSize: 10.6, color: p.textMuted)),
                                               ],
+                                              const SizedBox(width: 6),
+                                            ],
+                                            if (isWarn && !hasQuote) ...[
+                                              MiniTag.tone(p, '财报静默', 'amber'),
+                                              const SizedBox(width: 4),
+                                            ],
+                                            MiniTag.tone(
+                                              p,
+                                              isRes
+                                                  ? '🔬 投研送入'
+                                                  : isManual
+                                                      ? '手动'
+                                                      : tier == 'ETF'
+                                                          ? 'ETF主仓'
+                                                          : tier == 'HEDGE'
+                                                              ? '避险港'
+                                                              : '预设',
+                                              isRes ? 'cyan' : (isManual ? 'violet' : 'muted'),
                                             ),
-                                          ),
-                                          if (isWarn) ...[
-                                            MiniTag.tone(p, '财报静默', 'amber'),
-                                            const SizedBox(width: 4),
+                                            const SizedBox(width: 5),
+                                            InkWell(
+                                              onTap: () => s.removeSymbol(sym),
+                                              child: Icon(Icons.close, size: 13.5, color: p.textMuted),
+                                            ),
                                           ],
-                                          MiniTag.tone(
-                                            p,
-                                            isRes
-                                                ? '🔬 投研送入'
-                                                : isManual
-                                                    ? '手动'
-                                                    : tier == 'ETF'
-                                                        ? 'ETF主仓'
-                                                        : tier == 'HEDGE'
-                                                            ? '避险港'
-                                                            : '预设',
-                                            isRes ? 'cyan' : (isManual ? 'violet' : 'muted'),
-                                          ),
-                                          const SizedBox(width: 5),
-                                          InkWell(
-                                            onTap: () => s.removeSymbol(sym),
-                                            child: Icon(Icons.close, size: 13.5, color: p.textMuted),
-                                          ),
-                                        ],
+                                        ),
                                       ),
                                     );
                                   },
@@ -715,23 +815,26 @@ class _OverviewPageState extends State<OverviewPage> {
                                 itemBuilder: (context, idx) {
                                   final ev = events[idx];
                                   final kind = '${ev['kind'] ?? ''}';
-                                  final isSss = ev['sss'] == true || kind == 'sss' || '${ev['text'] ?? ''}'.contains('SSS');
+                                  final evText = '${ev['text'] ?? ev['detail'] ?? ''}';
+                                  final isSss = ev['sss'] == true || kind == 'sss' || evText.contains('SSS') || evText.contains('王冠');
+                                  final isSs = !isSss && (kind == 'ss' || evText.contains('SS 级') || evText.contains('◆ SS'));
                                   final tone = '${ev['tone'] ?? switch (kind) {
                                     'data' => 'cyan',
                                     'sss' => 'gold',
+                                    'ss' => 'violet',
                                     'res' => 'violet',
-                                    _ => 'green',
+                                    _ => isSs ? 'violet' : 'green',
                                   }}';
                                   final evTime = '${ev['time'] ?? ev['ts'] ?? '--:--'}';
                                   final dotCol = tone == 'cyan'
                                       ? p.cyan
-                                      : tone == 'violet'
+                                      : tone == 'violet' || isSs
                                           ? p.violet
                                           : tone == 'gold' || isSss
                                               ? p.gold
                                               : tone == 'amber'
                                                   ? p.amber
-                                                  : p.emerald;
+                                                  : (tone == 'red' ? p.coral : p.emerald);
                                   return Container(
                                     padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 8),
                                     decoration: BoxDecoration(
@@ -740,10 +843,15 @@ class _OverviewPageState extends State<OverviewPage> {
                                               colors: [p.goldSoft, p.elevated],
                                               stops: const [0.0, 0.72],
                                             )
-                                          : null,
-                                      color: isSss ? null : p.elevated,
+                                          : (isSs
+                                              ? LinearGradient(
+                                                  colors: [p.violetSoft, p.elevated],
+                                                  stops: const [0.0, 0.72],
+                                                )
+                                              : null),
+                                      color: (isSss || isSs) ? null : p.elevated,
                                       borderRadius: BorderRadius.circular(8),
-                                      border: Border.all(color: isSss ? p.goldLine : p.borderSubtle),
+                                      border: Border.all(color: isSss ? p.goldLine : (isSs ? p.violetLine : p.borderSubtle)),
                                     ),
                                     child: Row(
                                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -921,7 +1029,7 @@ class _OverviewPageState extends State<OverviewPage> {
                 style: TextStyle(fontSize: 12.6, fontWeight: FontWeight.w700, color: mainColor ?? p.textPrimary),
               ),
               const SizedBox(height: 4),
-              Text(meta, style: TextStyle(fontSize: 10.5, color: p.textMuted, height: 1.38)),
+              Text(meta, maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 10.5, color: p.textMuted, height: 1.38)),
             ],
           ),
         ),

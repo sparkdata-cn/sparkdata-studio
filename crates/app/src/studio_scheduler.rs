@@ -30,13 +30,27 @@ pub fn start(state: AppState) {
         return;
     }
     tokio::spawn(async move {
+        let shutdown = state.lifecycle.shutdown_notify.clone();
         // 错开冷启动后 8 秒再做首次检查，不抢占首屏启动耗时
-        tokio::time::sleep(Duration::from_secs(8)).await;
+        tokio::select! {
+            _ = shutdown.notified() => return,
+            _ = tokio::time::sleep(Duration::from_secs(8)) => {}
+        }
         let mut ticker = tokio::time::interval(Duration::from_secs(60));
         loop {
-            ticker.tick().await;
+            tokio::select! {
+                _ = shutdown.notified() => break,
+                _ = ticker.tick() => {}
+            }
+            // 一旦前端关窗或进入停机冻结态，立即跳过全部外部 API 调度，确保 0 后台偷跑消耗
+            if state.is_api_frozen() {
+                continue;
+            }
             if let Some(bj_date) = post_close_window_bj_date(Utc::now()) {
                 let current = state.current();
+                if current.is_api_frozen() {
+                    continue;
+                }
                 let _ =
                     crate::studio_api::run_auto_post_close_settlement(&current, &bj_date, false)
                         .await;

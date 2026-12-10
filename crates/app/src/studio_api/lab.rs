@@ -757,6 +757,39 @@ pub(super) struct ForgeReq {
     annual_returns: Vec<(String, f64)>,
     #[serde(default)]
     spark_points: Vec<f64>,
+    #[serde(default)]
+    dsr_prob: Option<f64>,
+    #[serde(default)]
+    wf_oos_min_sharpe: Option<f64>,
+    #[serde(default)]
+    bar_count: Option<usize>,
+    #[serde(default)]
+    trades_count: Option<usize>,
+    #[serde(default)]
+    data_source: Option<String>,
+    #[serde(default)]
+    gates_passed: Option<usize>,
+    #[serde(default)]
+    gates_total: Option<usize>,
+    #[serde(default)]
+    regime_stress: Vec<studio_backtest::RegimeStressItem>,
+}
+
+fn parse_gates_fraction(label: &str, default_total: usize, tier_hint: &str) -> (usize, usize) {
+    if let Some(first) = label.split_whitespace().next()
+        && let Some((p_str, t_str)) = first.split_once('/')
+        && let (Ok(p), Ok(t)) = (p_str.trim().parse::<usize>(), t_str.trim().parse::<usize>())
+        && t > 0
+    {
+        return (p.min(t), t);
+    }
+    let total = default_total.max(1);
+    let passed = match tier_hint {
+        "SSS" | "SS" | "S" => total,
+        "A" => ((total * 2).div_ceil(3)).min(total),
+        _ => 1.min(total),
+    };
+    (passed, total)
 }
 
 pub(super) async fn post_forge_card(
@@ -780,13 +813,67 @@ pub(super) async fn post_forge_card(
     } else {
         req.custom_gates
     };
-    let (sss_eligible, _) = studio_backtest::evaluate_sss_eligibility(&effective_gates);
-    let tier = match req.tier.as_str() {
-        "SSS" if sss_eligible => "SSS".into(),
-        "SSS" | "S" => "S".into(),
-        "A" => "A".into(),
-        _ => "S".into(),
+    let closed_cnt = effective_gates
+        .iter()
+        .filter(|g| g.enabled || g.locked)
+        .count()
+        .max(1);
+    let (strict_eligible, cap_reason) = studio_backtest::evaluate_sss_eligibility(&effective_gates);
+    let eff_params = if req.params <= 0 {
+        studio_sandbox::count_strategy_params(&req.code).max(1) as i64
+    } else {
+        req.params
     };
+    let (parsed_passed, parsed_total) =
+        parse_gates_fraction(&req.gates_label, closed_cnt, req.tier.trim());
+    let gates_total = req.gates_total.unwrap_or(parsed_total).max(1);
+    let gates_passed = req.gates_passed.unwrap_or(parsed_passed).min(gates_total);
+    let data_source = req.data_source.as_deref().unwrap_or_else(|| {
+        if req.gates_label.contains("合成") || req.market_scope.contains("合成") {
+            "synthetic_demo"
+        } else if state.config.market_key.is_some() {
+            "sparkdata_authenticated"
+        } else {
+            "sparkdata_public_preview"
+        }
+    });
+    let tier_report = studio_backtest::evaluate_strategy_tier(studio_backtest::TierEvalInput {
+        sandbox_safe: audit.passed,
+        strict_eligible,
+        strict_cap_reason: &cap_reason,
+        data_source,
+        enabled_pass: gates_passed,
+        enabled_total: gates_total,
+        all_gates_passed: gates_passed >= gates_total,
+        bar_count: req.bar_count.unwrap_or(match req.tier.as_str() {
+            "SSS" => 260,
+            "SS" => 200,
+            _ => 180,
+        }),
+        trades_count: req.trades_count.unwrap_or(match req.tier.as_str() {
+            "SSS" => 12,
+            "SS" => 8,
+            "B" => 2,
+            _ => 6,
+        }),
+        param_count: eff_params as usize,
+        cagr_pct: req.cagr,
+        oos_sharpe: req.oos_sharpe,
+        max_drawdown_pct: req.max_dd,
+        dsr_prob: req.dsr_prob.unwrap_or(match req.tier.as_str() {
+            "SSS" => 0.88,
+            "SS" => 0.76,
+            _ => 0.65,
+        }),
+        corr_estimate: req.corr,
+        wf_oos_min_sharpe: req.wf_oos_min_sharpe.unwrap_or(match req.tier.as_str() {
+            "SSS" => 1.05,
+            "SS" => 0.70,
+            _ => 0.35,
+        }),
+        regime_stress: &req.regime_stress,
+    });
+    let tier = tier_report.tier.clone();
     let deps_text = if req.data_deps.trim().is_empty() {
         "SparkData (基础行情)".into()
     } else {
@@ -812,7 +899,7 @@ pub(super) async fn post_forge_card(
         max_dd: req.max_dd,
         corr: req.corr,
         quota: 15,
-        params: if req.params == 0 { 3 } else { req.params },
+        params: eff_params,
         code: req.code,
         custom_gates: effective_gates,
         annual_returns: req.annual_returns,
@@ -828,9 +915,11 @@ pub(super) async fn post_forge_card(
         incubation_last_date: String::new(),
         incubation_log: vec![],
         crown_verified: false,
+        proven_30d: false,
         origin_tag: "自研过闸".into(),
         community_source_id: String::new(),
     };
+    let forged_tier = card.tier.clone();
     let cards = store_of(&state)
         .run(move |db| {
             ensure_seeded(db)?;
@@ -846,7 +935,12 @@ pub(super) async fn post_forge_card(
             )
         })
         .await?;
-    Ok(Json(json!({ "id": id, "strategies": cards })))
+    Ok(Json(json!({
+        "id": id,
+        "tier": forged_tier,
+        "tier_report": tier_report,
+        "strategies": cards
+    })))
 }
 
 /// 在沙箱中执行单个策略代码并返回完整 BacktestOutcome（供消融 A/B 与双卡融合共用，零副作用）。
@@ -1327,6 +1421,7 @@ pub(super) async fn post_handcraft_evaluate(
             incubation_last_date: String::new(),
             incubation_log: vec![],
             crown_verified: false,
+            proven_30d: false,
             origin_tag: "🛠 手搓原创".into(),
             community_source_id: String::new(),
         };
@@ -1349,11 +1444,13 @@ pub(super) async fn post_handcraft_evaluate(
         updated_strategies = Some(cards);
     }
 
+    let tier_report = outcome.tier_report.clone();
     Ok(Json(json!({
         "can_mint": can_mint,
         "reject_reason": reject_reason,
         "evaluated_name": safe_name,
         "suggested_tier": if can_mint { outcome.suggested_tier.clone() } else { "REJECTED".into() },
+        "tier_report": tier_report,
         "data_deps": deps_label,
         "committed_id": committed_id,
         "minted_card": minted_card_val,
@@ -1683,6 +1780,7 @@ pub(super) async fn post_portfolio_backtest(
             incubation_last_date: String::new(),
             incubation_log: vec![],
             crown_verified: false,
+            proven_30d: false,
             origin_tag: "🌐 多标的轮动".into(),
             community_source_id: String::new(),
         };
@@ -1705,11 +1803,13 @@ pub(super) async fn post_portfolio_backtest(
         updated_strategies = Some(cards);
     }
 
+    let tier_report = outcome.tier_report.clone();
     Ok(Json(json!({
         "can_mint": can_mint,
         "reject_reason": reject_reason,
         "evaluated_name": safe_name,
         "suggested_tier": if can_mint { outcome.suggested_tier.clone() } else { "REJECTED".into() },
+        "tier_report": tier_report,
         "committed_id": committed_id,
         "minted_card": minted_card_val,
         "outcome": outcome,
@@ -1725,6 +1825,39 @@ fn bounded_job_cancels()
         std::sync::Mutex<HashMap<String, std::sync::Arc<std::sync::atomic::AtomicBool>>>,
     > = std::sync::OnceLock::new();
     MAP.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+}
+
+/// 优雅关机前中止所有正在运行的有界研发后台任务并落盘状态。
+pub(super) async fn cancel_all_running_bounded_jobs(state: &AppState) {
+    if let Ok(guard) = bounded_job_cancels().lock() {
+        for flag in guard.values() {
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    let _ = store_of(state)
+        .run(|db| {
+            let ts = now_iso();
+            let _ = db.execute(
+                "UPDATE studio_bounded_jobs SET status='cancelled', updated_at=?1 WHERE status='running'",
+                params![ts],
+            );
+            if let Ok(Some(mut job)) = load_latest_bounded_job_in_db(db)
+                && job["status"].as_str() == Some("running")
+            {
+                if let Some(obj) = job.as_object_mut() {
+                    obj.insert("status".into(), json!("cancelled"));
+                    obj.insert("phase".into(), json!("finished"));
+                    obj.insert(
+                        "status_line".into(),
+                        json!("服务已优雅退出，后台有界研发任务已安全保存并中止"),
+                    );
+                    obj.insert("updated_at".into(), json!(now_iso()));
+                }
+                let _ = save_bounded_job_guarded_in_db(db, &job, false);
+            }
+            Ok(())
+        })
+        .await;
 }
 
 #[derive(Deserialize)]
@@ -1939,7 +2072,7 @@ pub(super) async fn post_start_bounded_job(
         ),
         "promoted_count": 0,
         "last_promoted_name": "",
-        "last_promoted_tier": if sss_eligible { "SSS" } else { "S" },
+        "last_promoted_tier": "",
         "sss_eligible": sss_eligible,
         "last_defeat_summary": "",
         "current_code": req.current_code,
@@ -2159,9 +2292,10 @@ pub(super) async fn post_start_bounded_job(
                     format!("{base_name} · R{r}")
                 };
                 let forged_name: String = forged_name.chars().take(40).collect();
-                let tier = bt_val["suggested_tier"]
+                let mut tier = bt_val["tier_report"]["tier"]
                     .as_str()
-                    .unwrap_or(if sss_ok { "SSS" } else { "S" })
+                    .or_else(|| bt_val["suggested_tier"].as_str())
+                    .unwrap_or(if sss_ok { "S" } else { "A" })
                     .to_owned();
                 let gate_res = bt_val["gate_results"]
                     .as_array()
@@ -2190,6 +2324,8 @@ pub(super) async fn post_start_bounded_job(
                         Some((arr.first()?.as_str()?.to_owned(), arr.get(1)?.as_f64()?))
                     })
                     .collect();
+                let regime_stress: Vec<studio_backtest::RegimeStressItem> =
+                    serde_json::from_value(bt_val["regime_stress"].clone()).unwrap_or_default();
                 let spark_points = sample_spark_points_from_outcome(&bt_val);
                 let forge_req = ForgeReq {
                     name: forged_name.clone(),
@@ -2208,14 +2344,25 @@ pub(super) async fn post_start_bounded_job(
                     custom_gates: gates.clone(),
                     annual_returns,
                     spark_points,
+                    dsr_prob: bt_val["dsr_prob"].as_f64(),
+                    wf_oos_min_sharpe: bt_val["wf_oos_min_sharpe"].as_f64(),
+                    bar_count: bt_val["bar_count"].as_u64().map(|n| n as usize),
+                    trades_count: bt_val["trades_count"].as_u64().map(|n| n as usize),
+                    data_source: bt_val["data_source"].as_str().map(ToOwned::to_owned),
+                    gates_passed: Some(pass_cnt),
+                    gates_total: Some(closed_res.len().max(1)),
+                    regime_stress,
                 };
                 let cap_note = if sss_ok {
                     ""
                 } else {
-                    "（自定义考场公平性封顶最高 S 级）"
+                    "（自定义考场公平性封顶最高 A 级）"
                 };
                 match post_forge_card(State(st_bg.clone()), Json(forge_req)).await {
-                    Ok(_) => {
+                    Ok(Json(forged_val)) => {
+                        if let Some(real_t) = forged_val["tier"].as_str() {
+                            tier = real_t.to_owned();
+                        }
                         promoted_cnt += 1;
                         events.push(json!({
                             "round": r,

@@ -84,18 +84,25 @@ bars = client.bars("XSHG:510300", start="2023-01-01", adjustment="forward")''';
     final catalogSource = '${s.dataHub['catalog_source'] ?? 'fallback_public_summary'}';
 
     final rawModules = objects(s.dataHub['modules']);
+    // 严格以实测同步结果为准，未获后端授权前不按 marketConfigured 假解锁付费模块
     final matrixItems = rawModules.isNotEmpty
         ? rawModules
         : <JsonMap>[
             {'code': 'basic', 'tag': 'BASIC', 'name': '基础行情', 'ops': 27, 'free_included': true, 'tier_label': '免费版含', 'price_hint': '免费版含 · 公开示例免 Key', 'unlocked': true, 'enabled': true, 'desc': '显式前/后/不复权日线、证券基础资料、停复牌与交易日历'},
-            {'code': 'financial', 'tag': 'FIN', 'name': '财务与基本面', 'ops': 41, 'free_included': false, 'tier_label': '标准模块', 'price_hint': '+¥15/月 · 填 Key 解锁', 'unlocked': s.marketConfigured, 'enabled': false, 'desc': '资产负债/利润/现金流三表与公告披露日 PIT 无前视对齐'},
-            {'code': 'index_sector', 'tag': 'IDX', 'name': '指数与板块', 'ops': 35, 'free_included': false, 'tier_label': '标准模块', 'price_hint': '+¥15/月 · 填 Key 解锁', 'unlocked': s.marketConfigured, 'enabled': false, 'desc': '宽基指数历史成分权重、申万 SW2021 行业与概念板块'},
-            {'code': 'capital', 'tag': 'CAP', 'name': '资金与交易', 'ops': 14, 'free_included': false, 'tier_label': '标准模块', 'price_hint': '+¥15/月 · 填 Key 解锁', 'unlocked': s.marketConfigured, 'enabled': false, 'desc': '个股/行业/概念资金流向、融资融券、龙虎榜与股东筹码'},
-            {'code': 'valuation', 'tag': 'VAL', 'name': '估值与因子', 'ops': 12, 'free_included': false, 'tier_label': '标准模块', 'price_hint': '+¥15/月 · 填 Key 解锁', 'unlocked': s.marketConfigured, 'enabled': false, 'desc': 'PE-TTM / PB / PS / 股息率历史分位与波动率风格因子'},
-            {'code': 'fund', 'tag': 'FUND', 'name': '基金与 ETF', 'ops': 50, 'free_included': false, 'tier_label': '标准模块', 'price_hint': '+¥15/月 · 填 Key 解锁', 'unlocked': s.marketConfigured, 'enabled': false, 'desc': '公募基金与场内 ETF 净值、份额、折溢价及重仓明细'},
-            {'code': 'research', 'tag': 'RES', 'name': '一致预期与评级', 'ops': 10, 'free_included': false, 'tier_label': '进阶模块', 'price_hint': '+¥29/月 · 填 Key 解锁', 'unlocked': s.marketConfigured, 'enabled': false, 'desc': '卖方一致预期、盈利预测与机构调研纪要'},
-            {'code': 'intraday', 'tag': 'INTRA', 'name': '日内分时行情', 'ops': 8, 'free_included': false, 'tier_label': '进阶模块', 'price_hint': '+¥39/月 · 填 Key 解锁', 'unlocked': s.marketConfigured, 'enabled': false, 'desc': '分钟级价格快照与日内成交量额，支持日内风控监控'},
+            {'code': 'financial', 'tag': 'FIN', 'name': '财务与基本面', 'ops': 41, 'free_included': false, 'tier_label': '标准模块', 'price_hint': '+¥15/月 · 填 Key 解锁', 'unlocked': false, 'enabled': false, 'desc': '资产负债/利润/现金流三表与公告披露日 PIT 无前视对齐'},
+            {'code': 'index_sector', 'tag': 'IDX', 'name': '指数与板块', 'ops': 35, 'free_included': false, 'tier_label': '标准模块', 'price_hint': '+¥15/月 · 填 Key 解锁', 'unlocked': false, 'enabled': false, 'desc': '宽基指数历史成分权重、申万 SW2021 行业与概念板块'},
+            {'code': 'capital', 'tag': 'CAP', 'name': '资金与交易', 'ops': 14, 'free_included': false, 'tier_label': '标准模块', 'price_hint': '+¥15/月 · 填 Key 解锁', 'unlocked': false, 'enabled': false, 'desc': '个股/行业/概念资金流向、融资融券、龙虎榜与股东筹码'},
+            {'code': 'valuation', 'tag': 'VAL', 'name': '估值与因子', 'ops': 12, 'free_included': false, 'tier_label': '标准模块', 'price_hint': '+¥15/月 · 填 Key 解锁', 'unlocked': false, 'enabled': false, 'desc': 'PE-TTM / PB / PS / 股息率历史分位与波动率风格因子'},
+            {'code': 'fund', 'tag': 'FUND', 'name': '基金与 ETF', 'ops': 50, 'free_included': false, 'tier_label': '标准模块', 'price_hint': '+¥15/月 · 填 Key 解锁', 'unlocked': false, 'enabled': false, 'desc': '公募基金与场内 ETF 净值、份额、折溢价及重仓明细'},
+            {'code': 'research', 'tag': 'RES', 'name': '一致预期与评级', 'ops': 10, 'free_included': false, 'tier_label': '进阶模块', 'price_hint': '+¥29/月 · 填 Key 解锁', 'unlocked': false, 'enabled': false, 'desc': '卖方一致预期、盈利预测与机构调研纪要'},
+            {'code': 'intraday', 'tag': 'INTRA', 'name': '日内分时行情', 'ops': 8, 'free_included': false, 'tier_label': '进阶模块', 'price_hint': '+¥39/月 · 填 Key 解锁', 'unlocked': false, 'enabled': false, 'desc': '分钟级价格快照与日内成交量额，支持日内风控监控'},
           ];
+
+    final ds = s.datasourceHealth;
+    final dsTone = s.datasourceTone;
+    final dsColor = dsTone == 'green' ? p.emerald : (dsTone == 'red' ? p.coral : p.amber);
+    final dsSoft = dsTone == 'green' ? p.emeraldSoft : (dsTone == 'red' ? p.coralSoft : p.amberSoft);
+    final dsBorder = dsTone == 'green' ? p.emeraldLine : (dsTone == 'red' ? p.coralLine : p.amberLine);
 
     final totalMod = matrixItems.length;
     final totalOps = (s.dataHub['total_ops'] as num?)?.toInt() ??
@@ -190,34 +197,45 @@ bars = client.bars("XSHG:510300", start="2023-01-01", adjustment="forward")''';
                   Expanded(
                     flex: 100,
                     child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 13),
+                      padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 12),
                       decoration: BoxDecoration(
                         gradient: LinearGradient(
                           begin: Alignment.topLeft,
                           end: Alignment.bottomRight,
-                          colors: [isFault ? p.coralSoft : p.emeraldSoft, p.surface],
+                          colors: [dsSoft, p.surface],
                           stops: const [0.0, 0.65],
                         ),
                         borderRadius: BorderRadius.circular(14),
-                        border: Border.all(color: isFault ? p.coralLine : p.emeraldLine),
+                        border: Border.all(color: dsBorder),
                       ),
                       child: Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          Flexible(
-                            child: Wrap(
-                              spacing: 8,
-                              runSpacing: 4,
-                              crossAxisAlignment: WrapCrossAlignment.center,
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                isRunning || isFault || isCruise
-                                    ? PulsingBeacon(color: statusColor, size: 7)
-                                    : StudioDot(color: p.emerald, size: 7),
-                                Text('SparkData 官方数据总线', style: TextStyle(fontSize: 13.6, fontWeight: FontWeight.w700, color: p.textPrimary)),
-                                MiniTag.tone(
-                                  p,
-                                  s.marketConfigured ? '✓ API Key 已配置' : '免费版 · 基础行情已通',
-                                  s.marketConfigured ? 'green' : 'amber',
+                                Wrap(
+                                  spacing: 8,
+                                  runSpacing: 4,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  children: [
+                                    isRunning || isFault || isCruise
+                                        ? PulsingBeacon(color: dsColor, size: 7)
+                                        : StudioDot(color: dsColor, size: 7),
+                                    Text('SparkData 官方数据总线', style: TextStyle(fontSize: 13.6, fontWeight: FontWeight.w700, color: p.textPrimary)),
+                                    MiniTag.tone(
+                                      p,
+                                      isRunning ? '⚡ 正在核验数据源…' : '${ds['label']}',
+                                      isRunning ? 'cyan' : dsTone,
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  '${ds['detail']}',
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(fontSize: 11.4, color: dsTone == 'red' ? p.coral : p.textSecondary),
                                 ),
                               ],
                             ),

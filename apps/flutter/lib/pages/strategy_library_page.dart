@@ -68,28 +68,45 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
     final selected = all.where((e) => '${e['id']}' == _selectedId).firstOrNull ?? all.first;
     _selectedId = '${selected['id']}';
 
-    final sssCnt = all.where((e) => e['tier'] == 'SSS').length;
-    final crownCnt = all.where((e) => e['tier'] == 'SSS' && e['crown_verified'] == true).length;
+    final crownCnt = s.crownCount;
+    final sssCnt = s.sssCount;
+    final ssCnt = s.ssCount;
+    final sCnt = s.sCount;
+    final aCnt = s.aCount;
+    final bCnt = s.bCount;
     final activeList = all.where((e) => e['status'] == 'ACTIVE').toList();
     final readyCnt = all.where((e) => e['status'] == 'READY').length;
     final pausedCnt = all.where((e) => e['status'] == 'PAUSED').length;
-    final archCnt = all.where((e) => e['status'] == 'ARCHIVED').length;
+    final archCnt = all.where((e) => e['status'] == 'ARCHIVED' || '${e['tier']}' == 'ARCH').length;
     final totalQuota = activeList.fold<int>(0, (acc, e) => acc + ((e['quota'] as num?)?.toInt() ?? 0)).clamp(0, 100);
 
     final visible = all.where((e) {
-      if (_filter == 'CROWN') return e['tier'] == 'SSS' && e['crown_verified'] == true;
-      if (_filter == 'SSS') return e['tier'] == 'SSS';
+      final isArchItem = e['status'] == 'ARCHIVED' || '${e['tier']}' == 'ARCH';
+      final t = StrategyTierSpec.normalize('${e['tier'] ?? 'B'}');
+      if (_filter == 'CROWN') return !isArchItem && t == 'SSS' && e['crown_verified'] == true;
+      if (_filter == 'SSS') return !isArchItem && t == 'SSS';
+      if (_filter == 'SS') return !isArchItem && t == 'SS';
+      if (_filter == 'S') return !isArchItem && t == 'S';
+      if (_filter == 'A') return !isArchItem && t == 'A';
+      if (_filter == 'B') return !isArchItem && t == 'B';
       if (_filter == 'ACTIVE') return e['status'] == 'ACTIVE';
       if (_filter == 'READY') return e['status'] == 'READY';
       if (_filter == 'PAUSED') return e['status'] == 'PAUSED';
-      if (_filter == 'ARCHIVED') return e['status'] == 'ARCHIVED';
+      if (_filter == 'ARCHIVED') return isArchItem;
       return true;
     }).toList();
 
-    final selIsSss = selected['tier'] == 'SSS';
+    final selArch = selected['status'] == 'ARCHIVED' || '${selected['tier']}' == 'ARCH';
+    final selTier = StrategyTierSpec.normalize('${selected['tier'] ?? 'B'}');
+    final selIsSss = !selArch && selTier == 'SSS';
+    final selIsSs = !selArch && selTier == 'SS';
     final selIsCrown = selIsSss && selected['crown_verified'] == true;
+    final selIncDays = (selected['incubation_days'] as num? ?? 0).toInt();
+    final selProven30d = !selIsCrown &&
+        (selected['proven_30d'] == true || ((selTier == 'S' || selTier == 'SS') && selIncDays >= 30));
     final selIsRunning = selected['status'] == 'ACTIVE';
-    final selIsArch = selected['status'] == 'ARCHIVED';
+    final selIsArch = selArch;
+    final selTierReport = StrategyTierSpec.resolveTierReport(selected);
     final upCol = p.pnlUp(s.pnlIntl);
     final dnCol = p.pnlDown(s.pnlIntl);
 
@@ -101,6 +118,19 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              // ==================== 顶部：🏆 6 阶典藏图鉴进度条 ====================
+              _buildSixTierCodexBar(
+                p,
+                s,
+                bCnt: bCnt,
+                aCnt: aCnt,
+                sCnt: sCnt,
+                ssCnt: ssCnt,
+                sssCnt: sssCnt,
+                crownCnt: crownCnt,
+              ),
+              const SizedBox(height: 10),
+
               // ==================== 顶部筛选与组合配额轻条 ====================
               StudioPanel(
                 p: p,
@@ -118,6 +148,10 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                         _filterBtn(p, 'ALL', '全部 (${all.length})'),
                         _filterBtn(p, 'CROWN', '👑 王冠 ($crownCnt)', gold: true),
                         _filterBtn(p, 'SSS', '✦ SSS ($sssCnt)', gold: true),
+                        _filterBtn(p, 'SS', '◆ SS ($ssCnt)', violet: true),
+                        _filterBtn(p, 'S', '◈ S ($sCnt)', emerald: true),
+                        _filterBtn(p, 'A', 'A 精良 ($aCnt)'),
+                        _filterBtn(p, 'B', 'B 原坯 ($bCnt)'),
                         _filterBtn(p, 'ACTIVE', '运行中 (${activeList.length})'),
                         _filterBtn(p, 'READY', '待启用 ($readyCnt)'),
                         if (pausedCnt > 0) _filterBtn(p, 'PAUSED', '已暂停 ($pausedCnt)'),
@@ -278,10 +312,18 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                                 radius: 1.0,
                                 colors: [p.goldSoft, p.surface],
                               )
-                            : null,
-                        color: selIsSss ? null : p.surface,
+                            : (selIsSs
+                                ? RadialGradient(
+                                    center: const Alignment(0.85, -0.9),
+                                    radius: 1.0,
+                                    colors: [p.violetSoft, p.surface],
+                                  )
+                                : null),
+                        color: (selIsSss || selIsSs) ? null : p.surface,
                         borderRadius: BorderRadius.circular(14),
-                        border: Border.all(color: selIsSss ? p.goldLine : p.borderSubtle),
+                        border: Border.all(
+                          color: selIsSss ? p.goldLine : (selIsSs ? p.violetLine : p.borderSubtle),
+                        ),
                         boxShadow: p.isDark
                             ? null
                             : const [BoxShadow(color: Color(0x0E16181D), blurRadius: 12, offset: Offset(0, 3))],
@@ -299,10 +341,16 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
                                     Wrap(
-                                      spacing: 7,
+                                      spacing: 6,
+                                      runSpacing: 5,
                                       crossAxisAlignment: WrapCrossAlignment.center,
                                       children: [
-                                        _detailCrest(p, '${selected['tier']}', isCrown: selIsCrown),
+                                        _detailCrest(
+                                          p,
+                                          selArch ? 'ARCH' : selTier,
+                                          isCrown: selIsCrown,
+                                          proven30d: selProven30d,
+                                        ),
                                         MiniTag.tone(
                                           p,
                                           selIsRunning ? '运行中' : (selIsArch ? '已归档' : '${selected['status_label'] ?? '待启动'}'),
@@ -317,7 +365,7 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                                   ],
                                 ),
                               ),
-                              Text('${selected['gates_label'] ?? '5/5 严苛过闸'}', style: TextStyle(fontSize: 11, color: p.textMuted)),
+                              Text('${selected['gates_label'] ?? '6/6 严苛过闸'}', style: TextStyle(fontSize: 11, color: p.textMuted)),
                             ],
                           ),
                           const SizedBox(height: 12),
@@ -482,15 +530,11 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                                           p: p,
                                           label: '🧬 复用基因',
                                           padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
-                                          onTap: () {
-                                            s.pendingLabHint = '基于「${selected['name']}」(${selected['prompt_dna']}) 继续优化波动率与回撤控制';
-                                            final srcCode = '${selected['code'] ?? ''}'.trim();
-                                            if (srcCode.isNotEmpty) {
-                                              s.pendingLabCode = srcCode;
-                                            }
-                                            s.selectNav(2);
-                                            s.showToast('已将策略基因与源码带入 AI 策略研究室');
-                                          },
+                                          onTap: () => _jumpCardToAiLab(
+                                            s,
+                                            selected,
+                                            hint: '基于「${selected['name']}」(${selected['prompt_dna'] ?? 'SparkData 策略基因'}) 继续优化波动率与回撤控制',
+                                          ),
                                         ),
                                         StudioBtn(
                                           p: p,
@@ -572,8 +616,19 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                           ),
                           const SizedBox(height: 9),
 
+                          // ★ 🏆 6 阶稀有度晋升雷达 + 一键冲刺升阶闭环 ★
+                          if (!selIsArch) ...[
+                            TierPromotionRadar(
+                              p: p,
+                              tierReport: selTierReport,
+                              isCrown: selIsCrown,
+                              onSprintUpgrade: () => _sprintUpgradeToAiLab(s, selected, selTierReport),
+                            ),
+                            const SizedBox(height: 9),
+                          ],
+
                           // 紧凑 30 日真实盘后孵化追踪条（~62px，保持右栏视觉平衡）
-                          _buildIncubationStrip(p, s, selected, selIsRunning, selIsCrown),
+                          _buildIncubationStrip(p, s, selected, selIsRunning, selIsCrown, selProven30d),
                           const SizedBox(height: 9),
 
                           // 4 核心指标 2×2（缺失字段诚实显示 --，绝不回填演示假数字）
@@ -677,33 +732,221 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
     );
   }
 
+  /// 顶部紧凑精致的「🏆 6 阶典藏图鉴进度条」（已解锁高亮计张数，未解锁暗金镂空待点亮）。
+  Widget _buildSixTierCodexBar(
+    StudioPalette p,
+    StudioStore s, {
+    required int bCnt,
+    required int aCnt,
+    required int sCnt,
+    required int ssCnt,
+    required int sssCnt,
+    required int crownCnt,
+  }) {
+    final slots = <({String key, String tier, bool crown, String label, int count, Color accent})>[
+      (key: 'B', tier: 'B', crown: false, label: 'B 原坯', count: bCnt, accent: StrategyTierSpec.accentColor(p, 'B')),
+      (key: 'A', tier: 'A', crown: false, label: 'A 精良', count: aCnt, accent: StrategyTierSpec.accentColor(p, 'A')),
+      (key: 'S', tier: 'S', crown: false, label: '◈ S 稀有', count: sCnt, accent: StrategyTierSpec.accentColor(p, 'S')),
+      (key: 'SS', tier: 'SS', crown: false, label: '◆ SS 史诗', count: ssCnt, accent: StrategyTierSpec.accentColor(p, 'SS')),
+      (key: 'SSS', tier: 'SSS', crown: false, label: '✦ SSS 传说', count: sssCnt, accent: StrategyTierSpec.accentColor(p, 'SSS')),
+      (key: 'CROWN', tier: 'SSS', crown: true, label: '👑 王冠 SSS', count: crownCnt, accent: StrategyTierSpec.accentColor(p, 'SSS', isCrown: true)),
+    ];
+    final litStages = slots.where((sl) => sl.count > 0).length;
+
+    return StudioPanel(
+      p: p,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Wrap(
+            spacing: 10,
+            runSpacing: 4,
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Wrap(
+                spacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text('🏆 6 阶典藏图鉴进度', style: TextStyle(fontSize: 12.6, fontWeight: FontWeight.w800, color: p.textPrimary)),
+                  MiniTag.tone(p, '已点亮 $litStages / 6 阶', litStages >= 5 ? 'gold' : (litStages >= 3 ? 'violet' : 'cyan')),
+                ],
+              ),
+              Text(
+                '点击已点亮阶位筛选馆藏 · 悬停未解锁槽位查看晋升门槛',
+                style: TextStyle(fontSize: 10.8, color: p.textMuted),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: List.generate(slots.length, (i) {
+              final sl = slots[i];
+              final unlocked = sl.count > 0;
+              final activeFilter = _filter == sl.key;
+              return Expanded(
+                child: Padding(
+                  padding: EdgeInsets.only(right: i == slots.length - 1 ? 0 : 7),
+                  child: Tooltip(
+                    message: unlocked
+                        ? '${sl.label}：已收藏 ${sl.count} 张（点击筛选）\n${StrategyTierSpec.unlockTooltip(sl.tier, isCrown: sl.crown)}'
+                        : '🔒 待点亮 · ${StrategyTierSpec.unlockTooltip(sl.tier, isCrown: sl.crown)}',
+                    child: InkWell(
+                      onTap: () {
+                        if (unlocked) {
+                          setState(() => _filter = _filter == sl.key ? 'ALL' : sl.key);
+                        } else if (sl.crown) {
+                          s.showToast('👑 王冠 SSS 需将 SSS 传说卡启动运行满 30 个真实收盘交易日且孵化回撤受控后自动加冕');
+                        } else {
+                          s.selectNav(2);
+                          s.showToast('前往 AI 策略研究室铸造并冲刺点亮「${sl.label}」典藏图鉴');
+                        }
+                      },
+                      borderRadius: BorderRadius.circular(9),
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 180),
+                        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6.5),
+                        decoration: BoxDecoration(
+                          gradient: unlocked
+                              ? LinearGradient(
+                                  begin: Alignment.topLeft,
+                                  end: Alignment.bottomRight,
+                                  colors: [
+                                    sl.accent.withValues(alpha: p.isDark ? 0.22 : 0.14),
+                                    p.elevated,
+                                  ],
+                                )
+                              : null,
+                          color: unlocked ? null : p.input.withValues(alpha: p.isDark ? 0.50 : 0.72),
+                          borderRadius: BorderRadius.circular(9),
+                          border: Border.all(
+                            color: activeFilter
+                                ? sl.accent
+                                : (unlocked
+                                    ? sl.accent.withValues(alpha: 0.55)
+                                    : p.goldLine.withValues(alpha: p.isDark ? 0.24 : 0.34)),
+                            width: activeFilter ? 1.6 : 1.0,
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Flexible(
+                              child: Text(
+                                sl.label,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 11.2,
+                                  fontWeight: unlocked ? FontWeight.w800 : FontWeight.w600,
+                                  color: unlocked ? (p.isDark ? Colors.white : p.textPrimary) : p.textMuted,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 4),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 5.5, vertical: 1.5),
+                              decoration: BoxDecoration(
+                                color: unlocked
+                                    ? sl.accent.withValues(alpha: p.isDark ? 0.28 : 0.18)
+                                    : Colors.transparent,
+                                borderRadius: BorderRadius.circular(99),
+                                border: unlocked
+                                    ? null
+                                    : Border.all(color: p.goldLine.withValues(alpha: 0.28)),
+                              ),
+                              child: Text(
+                                unlocked ? '×${sl.count}' : '待点亮',
+                                style: TextStyle(
+                                  fontSize: 9.8,
+                                  fontWeight: FontWeight.w800,
+                                  color: unlocked ? sl.accent : p.textMuted,
+                                  fontFeatures: const [FontFeature.tabularFigures()],
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            }),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _jumpCardToAiLab(StudioStore s, JsonMap card, {required String hint}) {
+    final reqMods = (card['required_modules'] as List?)?.map((e) => '$e').where((e) => e.isNotEmpty).toList();
+    final sym = '${card['symbol'] ?? ''}'.trim();
+    final srcCode = '${card['code'] ?? ''}'.trim();
+    s.jumpToLab(
+      symbol: sym.isNotEmpty ? sym : null,
+      dataModules: reqMods,
+      strategyName: '${card['name'] ?? ''}_升阶版',
+      code: srcCode.isNotEmpty ? srcCode : null,
+      hint: hint,
+      mode: 'ai',
+    );
+    s.showToast('✓ 已携「${card['name']}」源码与数据原料进入 AI 策略研究室定向优化');
+  }
+
+  void _sprintUpgradeToAiLab(StudioStore s, JsonMap card, JsonMap tierReport) {
+    final nextTier = '${tierReport['next_tier'] ?? ''}'.trim();
+    if (nextTier == '👑 王冠 SSS') {
+      s.showToast('该 SSS 传说卡已达回测定级上限！请点击上方「▶ 启动」运行满 30 个真实收盘交易日加冕王冠 SSS');
+      return;
+    }
+    final upgradeHint = '${tierReport['upgrade_prompt_hint'] ?? ''}'.trim();
+    final missing = (tierReport['missing_requirements'] as List?)?.map((e) => '$e').join('；') ?? '';
+    final prompt = upgradeHint.isNotEmpty
+        ? upgradeHint
+        : '请基于「${card['name']}」当前源码冲刺晋升 $nextTier 级，重点攻克差值短板：$missing。严禁引入未来函数，自由参数保持 ≤ 5 个。';
+    _jumpCardToAiLab(s, card, hint: prompt);
+  }
+
   /// 构建单张 5:7 典藏全息策略卡（严格保持深色典藏卡面，在浅色模式下与深色模式 100% 一致！）
   Widget _buildPortraitCard(StudioPalette p, StudioStore s, JsonMap item, int serial) {
-    final tier = '${item['tier'] ?? 'A'}';
-    final isSss = tier == 'SSS';
+    final rawTier = '${item['tier'] ?? 'B'}';
+    final isArch = rawTier == 'ARCH' || item['status'] == 'ARCHIVED';
+    final normTier = StrategyTierSpec.normalize(rawTier);
+    final isSss = !isArch && normTier == 'SSS';
     final isCrown = isSss && item['crown_verified'] == true;
-    final isS = tier == 'S';
-    final isArch = tier == 'ARCH' || item['status'] == 'ARCHIVED';
+    final isSs = !isArch && normTier == 'SS';
+    final isS = !isArch && normTier == 'S';
+    final isA = !isArch && normTier == 'A';
     final isRunning = item['status'] == 'ACTIVE';
     final isReady = item['status'] == 'READY';
     final incDays = (item['incubation_days'] as num? ?? 0).toInt();
+    final proven30d = !isCrown && (item['proven_30d'] == true || ((isS || isSs) && incDays >= 30));
     final selected = '${item['id']}' == _selectedId;
-    final sparkCol = isCrown
-        ? const Color(0xFFE879F9)
-        : (isSss
-            ? const Color(0xFFFACC15)
-            : isS
-                ? const Color(0xFF10B981)
-                : const Color(0xFFA1A1AA));
+    final sparkCol = isArch
+        ? StrategyCardTheme.bSteel
+        : StrategyTierSpec.cardSparkColor(normTier, isCrown: isCrown);
     final rawSpark = (item['spark_points'] as List?)?.map((e) => (e as num).toDouble()).toList() ??
         (item['spark'] as List?)?.map((e) => (e as num).toDouble()).toList() ??
         (isSss
             ? const [1.0, 1.04, 1.09, 1.07, 1.15, 1.22, 1.30]
-            : isS
-                ? const [1.0, 1.03, 1.05, 1.08, 1.12, 1.16]
-                : const [1.0, 1.02, 0.99, 1.04, 1.03, 1.06]);
+            : isSs
+                ? const [1.0, 1.03, 1.08, 1.06, 1.13, 1.20]
+                : isS
+                    ? const [1.0, 1.03, 1.05, 1.08, 1.12, 1.16]
+                    : const [1.0, 1.02, 0.99, 1.04, 1.03, 1.06]);
+
+    final frameBorderCol = isSss
+        ? const Color(0x52EAB308)
+        : (isSs
+            ? const Color(0x52A855F7)
+            : (isS
+                ? const Color(0x3D10B981)
+                : (isA ? const Color(0x3838BDF8) : const Color(0x2294A3B8))));
 
     return HoloStrategyCardFrame(
+      tier: isArch ? 'ARCH' : normTier,
       isSss: isSss,
       isS: isS,
       isArch: isArch,
@@ -714,11 +957,14 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          // 顶行：稀有度徽章 + 右侧运行呼吸闪烁灯
+          // 顶行：6 阶稀有度徽章（+ 30日实证勋章） + 右侧运行呼吸闪烁灯
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              _cardCrest(tier, isCrown: isCrown),
+              Flexible(
+                child: _cardCrest(isArch ? 'ARCH' : normTier, isCrown: isCrown, proven30d: proven30d),
+              ),
+              const SizedBox(width: 4),
               Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -730,7 +976,7 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                   Text(
                     isRunning ? '运行中' : (isReady ? '待启动' : '${item['status_label'] ?? (isArch ? '已归档' : '已暂停')}'),
                     style: TextStyle(
-                      fontSize: 10.8,
+                      fontSize: 10.6,
                       fontWeight: FontWeight.w700,
                       color: isRunning
                           ? StrategyCardTheme.emeraldBright
@@ -754,14 +1000,16 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                         end: Alignment.bottomRight,
                         colors: [Color(0xFF16130C), Color(0xFF0A0A0E)],
                       )
-                    : null,
-                color: isSss ? null : StrategyCardTheme.artFrameDark,
+                    : (isSs
+                        ? const LinearGradient(
+                            begin: Alignment.topLeft,
+                            end: Alignment.bottomRight,
+                            colors: [Color(0xFF150F28), Color(0xFF090D1A)],
+                          )
+                        : null),
+                color: (isSss || isSs) ? null : StrategyCardTheme.artFrameDark,
                 borderRadius: BorderRadius.circular(10),
-                border: Border.all(
-                  color: isSss
-                      ? const Color(0x52EAB308)
-                      : (isS ? const Color(0x3D10B981) : const Color(0x248AB4F8)),
-                ),
+                border: Border.all(color: frameBorderCol),
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -773,18 +1021,24 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                         child: Container(
                           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
                           decoration: BoxDecoration(
-                            color: isSss ? const Color(0x29EAB308) : const Color(0x14FFFFFF),
+                            color: isSss
+                                ? const Color(0x29EAB308)
+                                : (isSs ? const Color(0x26A855F7) : const Color(0x14FFFFFF)),
                             borderRadius: BorderRadius.circular(99),
-                            border: isSss ? Border.all(color: const Color(0x55EAB308)) : null,
+                            border: isSss
+                                ? Border.all(color: const Color(0x55EAB308))
+                                : (isSs ? Border.all(color: const Color(0x52A855F7)) : null),
                           ),
                           child: Text(
-                            '${item['gates_label'] ?? '5/5 过闸'}',
+                            '${item['gates_label'] ?? '6/6 过闸'}',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
                               fontSize: 9.5,
                               fontWeight: FontWeight.w600,
-                              color: isSss ? StrategyCardTheme.sssGold : StrategyCardTheme.textSecondary,
+                              color: isSss
+                                  ? StrategyCardTheme.sssGold
+                                  : (isSs ? const Color(0xFFD8B4FE) : StrategyCardTheme.textSecondary),
                             ),
                           ),
                         ),
@@ -821,7 +1075,9 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                 style: TextStyle(
                   fontSize: 13.4,
                   fontWeight: FontWeight.w700,
-                  color: isSss ? StrategyCardTheme.sssTitle : StrategyCardTheme.textPrimary,
+                  color: isSss
+                      ? StrategyCardTheme.sssTitle
+                      : (isSs ? StrategyCardTheme.ssTitle : StrategyCardTheme.textPrimary),
                 ),
               ),
               const SizedBox(height: 2),
@@ -831,7 +1087,9 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   fontSize: 10.4,
-                  color: isSss ? const Color(0xC7FEF08A) : StrategyCardTheme.textSecondary,
+                  color: isSss
+                      ? const Color(0xC7FEF08A)
+                      : (isSs ? const Color(0xCCA5F3FC) : StrategyCardTheme.textSecondary),
                 ),
               ),
             ],
@@ -841,9 +1099,9 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
           // 竖卡 2×2 清晰属性格
           Row(
             children: [
-              Expanded(child: _cardStatCell('OOS 夏普', item['oos_sharpe'] is num ? (item['oos_sharpe'] as num).toStringAsFixed(2) : '--', isSss)),
+              Expanded(child: _cardStatCell('OOS 夏普', item['oos_sharpe'] is num ? (item['oos_sharpe'] as num).toStringAsFixed(2) : '--', isSss, isSs: isSs)),
               const SizedBox(width: 6),
-              Expanded(child: _cardStatCell('最大回撤', item['max_dd'] is num ? '${(item['max_dd'] as num).toStringAsFixed(1)}%' : '--', isSss)),
+              Expanded(child: _cardStatCell('最大回撤', item['max_dd'] is num ? '${(item['max_dd'] as num).toStringAsFixed(1)}%' : '--', isSss, isSs: isSs)),
             ],
           ),
           const SizedBox(height: 8),
@@ -852,7 +1110,13 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
           Container(
             padding: const EdgeInsets.only(top: 6),
             decoration: BoxDecoration(
-              border: Border(top: BorderSide(color: isSss ? const Color(0x2EEAB308) : const Color(0x14FFFFFF))),
+              border: Border(
+                top: BorderSide(
+                  color: isSss
+                      ? const Color(0x2EEAB308)
+                      : (isSs ? const Color(0x2EA855F7) : const Color(0x14FFFFFF)),
+                ),
+              ),
             ),
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -860,7 +1124,7 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                 Expanded(
                   child: Text(
                     incDays > 0
-                        ? 'NO.${serial.toString().padLeft(3, '0')} · ${isCrown ? '👑 30d+' : (incDays >= 10 ? '🔥 $incDays/30d' : '🌱 $incDays/30d')}'
+                        ? 'NO.${serial.toString().padLeft(3, '0')} · ${isCrown ? '👑 30d+' : (proven30d ? '🏅 30d实证' : (incDays >= 10 ? '🔥 $incDays/30d' : '🌱 $incDays/30d'))}'
                         : 'NO.${serial.toString().padLeft(3, '0')} · 配额 ${item['quota'] ?? 0}%',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
@@ -869,12 +1133,22 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                       fontWeight: FontWeight.w600,
                       color: isCrown
                           ? const Color(0xFFF0ABFC)
-                          : (isSss ? StrategyCardTheme.sssGold : StrategyCardTheme.textSecondary),
+                          : (isSss
+                              ? StrategyCardTheme.sssGold
+                              : (isSs ? const Color(0xFFD8B4FE) : StrategyCardTheme.textSecondary)),
                       fontFeatures: const [FontFeature.tabularFigures()],
                     ),
                   ),
                 ),
-                Text('档案 ›', style: TextStyle(fontSize: 10.4, color: isSss ? StrategyCardTheme.sssGold : StrategyCardTheme.textSecondary)),
+                Text(
+                  '档案 ›',
+                  style: TextStyle(
+                    fontSize: 10.4,
+                    color: isSss
+                        ? StrategyCardTheme.sssGold
+                        : (isSs ? const Color(0xFFD8B4FE) : StrategyCardTheme.textSecondary),
+                  ),
+                ),
               ],
             ),
           ),
@@ -883,66 +1157,135 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
     );
   }
 
-  Widget _cardCrest(String tier, {bool isCrown = false}) {
-    if (tier == 'SSS' && isCrown) {
-      return Container(
+  Widget _cardCrest(String tier, {bool isCrown = false, bool proven30d = false}) {
+    Widget badge;
+    if (tier == 'ARCH') {
+      badge = Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+        decoration: BoxDecoration(
+          color: const Color(0x14FFFFFF),
+          borderRadius: BorderRadius.circular(99),
+          border: Border.all(color: const Color(0x3394A3B8)),
+        ),
+        child: const Text('已归档', style: TextStyle(fontSize: 10.0, fontWeight: FontWeight.w700, color: StrategyCardTheme.textMuted)),
+      );
+    } else if (tier == 'SSS' && isCrown) {
+      badge = Container(
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
         decoration: BoxDecoration(
           gradient: const LinearGradient(colors: [Color(0xFFFEF08A), Color(0xFFC084FC), Color(0xFFFACC15)]),
           borderRadius: BorderRadius.circular(99),
           boxShadow: const [BoxShadow(color: Color(0x99A855F7), blurRadius: 12)],
         ),
-        child: const Text('👑 王冠 SSS', style: TextStyle(fontSize: 10.2, fontWeight: FontWeight.w900, color: Color(0xFF1A1102))),
+        child: const Text('👑 王冠 SSS', style: TextStyle(fontSize: 10.1, fontWeight: FontWeight.w900, color: Color(0xFF1A1102))),
       );
-    }
-    if (tier == 'SSS') {
-      return Container(
+    } else if (tier == 'SSS') {
+      badge = Container(
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
         decoration: BoxDecoration(
           gradient: const LinearGradient(colors: [Color(0xFFFEF9C3), Color(0xFFFACC15), Color(0xFFCA8A04)]),
           borderRadius: BorderRadius.circular(99),
           boxShadow: const [BoxShadow(color: Color(0x73EAB308), blurRadius: 10)],
         ),
-        child: const Text('✦ SSS', style: TextStyle(fontSize: 10.6, fontWeight: FontWeight.w900, color: Color(0xFF1A1102))),
+        child: const Text('✦ SSS', style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w900, color: Color(0xFF1A1102))),
       );
-    }
-    if (tier == 'S') {
-      return Container(
+    } else if (tier == 'SS') {
+      badge = Container(
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
         decoration: BoxDecoration(
-          color: const Color(0x2410B981),
+          gradient: const LinearGradient(colors: [Color(0xFF7C3AED), Color(0xFFA855F7), Color(0xFF06B6D4)]),
           borderRadius: BorderRadius.circular(99),
-          border: Border.all(color: const Color(0x5C10B981)),
+          boxShadow: const [BoxShadow(color: Color(0x66A855F7), blurRadius: 9)],
         ),
-        child: const Text('S 级', style: TextStyle(fontSize: 10.4, fontWeight: FontWeight.w800, color: Color(0xFF6EE7B7))),
+        child: const Text('◆ SS', style: TextStyle(fontSize: 10.4, fontWeight: FontWeight.w900, color: Colors.white)),
+      );
+    } else if (tier == 'S') {
+      badge = Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+        decoration: BoxDecoration(
+          color: const Color(0x2810B981),
+          borderRadius: BorderRadius.circular(99),
+          border: Border.all(color: const Color(0x6E10B981)),
+        ),
+        child: const Text('◈ S', style: TextStyle(fontSize: 10.4, fontWeight: FontWeight.w800, color: Color(0xFF6EE7B7))),
+      );
+    } else if (tier == 'A') {
+      badge = Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+        decoration: BoxDecoration(
+          color: const Color(0x2638BDF8),
+          borderRadius: BorderRadius.circular(99),
+          border: Border.all(color: const Color(0x6638BDF8)),
+        ),
+        child: const Text('A 精良', style: TextStyle(fontSize: 10.2, fontWeight: FontWeight.w800, color: Color(0xFFBAE6FD))),
+      );
+    } else {
+      badge = Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+        decoration: BoxDecoration(
+          color: const Color(0x1694A3B8),
+          borderRadius: BorderRadius.circular(99),
+          border: Border.all(color: const Color(0x4094A3B8)),
+        ),
+        child: const Text('B 原坯', style: TextStyle(fontSize: 10.2, fontWeight: FontWeight.w700, color: Color(0xFFCBD5E1))),
       );
     }
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-      decoration: BoxDecoration(
-        color: const Color(0x14FFFFFF),
-        borderRadius: BorderRadius.circular(99),
-        border: Border.all(color: const Color(0x338AB4F8)),
-      ),
-      child: Text(
-        tier == 'A' ? 'A 基线' : '已归档',
-        style: const TextStyle(fontSize: 10.2, fontWeight: FontWeight.w700, color: StrategyCardTheme.textSecondary),
-      ),
+
+    if (!proven30d) return badge;
+    return Wrap(
+      spacing: 4,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        badge,
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 5.5, vertical: 1.8),
+          decoration: BoxDecoration(
+            color: const Color(0x2EEAB308),
+            borderRadius: BorderRadius.circular(99),
+            border: Border.all(color: const Color(0x73FACC15)),
+          ),
+          child: const Text('🏅30d', style: TextStyle(fontSize: 9.2, fontWeight: FontWeight.w900, color: Color(0xFFFEF08A))),
+        ),
+      ],
     );
   }
 
-  Widget _detailCrest(StudioPalette p, String tier, {bool isCrown = false}) {
-    if (tier == 'SSS') return _cardCrest('SSS', isCrown: isCrown);
-    return MiniTag.tone(p, tier == 'S' ? 'S 级自定过闸' : (tier == 'A' ? 'A 级基线模板' : '已归档策略'), tier == 'S' ? 'green' : 'muted');
+  Widget _detailCrest(StudioPalette p, String tier, {bool isCrown = false, bool proven30d = false}) {
+    Widget primary;
+    if (tier == 'ARCH') {
+      primary = MiniTag.tone(p, '已归档策略', 'muted');
+    } else if (tier == 'SSS' || tier == 'SS') {
+      primary = _cardCrest(tier, isCrown: isCrown);
+    } else if (tier == 'S') {
+      primary = MiniTag.tone(p, '◈ S 稀有 · 严苛过闸', 'green');
+    } else if (tier == 'A') {
+      primary = MiniTag.tone(p, 'A 精良 · 进阶达标', 'cyan');
+    } else {
+      primary = MiniTag.tone(p, 'B 原坯 · 基础初稿', 'muted');
+    }
+    if (!proven30d) return primary;
+    return Wrap(
+      spacing: 6,
+      runSpacing: 4,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        primary,
+        MiniTag.tone(p, '🏅 30日实证', 'gold'),
+      ],
+    );
   }
 
-  Widget _cardStatCell(String k, String v, bool isSss) {
+  Widget _cardStatCell(String k, String v, bool isSss, {bool isSs = false}) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
       decoration: BoxDecoration(
         color: const Color(0xA6070D19),
         borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: isSss ? const Color(0x38EAB308) : const Color(0x228AB4F8)),
+        border: Border.all(
+          color: isSss
+              ? const Color(0x38EAB308)
+              : (isSs ? const Color(0x38A855F7) : const Color(0x228AB4F8)),
+        ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1046,24 +1389,42 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
     );
   }
 
-  Widget _filterBtn(StudioPalette p, String key, String label, {bool gold = false}) {
+  Widget _filterBtn(
+    StudioPalette p,
+    String key,
+    String label, {
+    bool gold = false,
+    bool violet = false,
+    bool emerald = false,
+  }) {
     final on = _filter == key;
+    final activeBg = gold
+        ? p.goldSoft
+        : (violet ? p.violetSoft : (emerald ? p.emeraldSoft : p.elevated));
+    final activeBorder = gold
+        ? p.goldLine
+        : (violet ? p.violetLine : (emerald ? p.emeraldLine : p.borderStrong));
+    final activeText = gold
+        ? (p.isDark ? const Color(0xFFFEF08A) : p.gold)
+        : (violet
+            ? (p.isDark ? const Color(0xFFD8B4FE) : p.violet)
+            : (emerald ? p.emerald : p.textPrimary));
     return InkWell(
       onTap: () => setState(() => _filter = key),
       borderRadius: BorderRadius.circular(8),
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
+        padding: const EdgeInsets.symmetric(horizontal: 8.5, vertical: 4.5),
         decoration: BoxDecoration(
-          color: on ? (gold ? p.goldSoft : p.elevated) : Colors.transparent,
+          color: on ? activeBg : Colors.transparent,
           borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: on ? (gold ? p.goldLine : p.borderStrong) : Colors.transparent),
+          border: Border.all(color: on ? activeBorder : Colors.transparent),
         ),
         child: Text(
           label,
           style: TextStyle(
-            fontSize: 12,
+            fontSize: 11.4,
             fontWeight: FontWeight.w700,
-            color: on ? (gold ? (p.isDark ? const Color(0xFFFEF08A) : p.gold) : p.textPrimary) : p.textSecondary,
+            color: on ? activeText : p.textSecondary,
           ),
         ),
       ),
@@ -1206,7 +1567,14 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
   }
 
   /// 紧凑 30 日真实盘后孵化追踪条（~62px）。
-  Widget _buildIncubationStrip(StudioPalette p, StudioStore s, JsonMap selected, bool isRunning, bool isCrown) {
+  Widget _buildIncubationStrip(
+    StudioPalette p,
+    StudioStore s,
+    JsonMap selected,
+    bool isRunning,
+    bool isCrown,
+    bool proven30d,
+  ) {
     final days = (selected['incubation_days'] as num? ?? 0).toInt();
     final nav = (selected['incubation_nav'] as num? ?? 1.0).toDouble();
     final dd = (selected['incubation_max_dd'] as num? ?? 0.0).toDouble();
@@ -1215,8 +1583,10 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
     final progress = (days / 30.0).clamp(0.0, 1.0);
     final stageLabel = isCrown
         ? '👑 王冠 SSS 认证'
-        : (days >= 10 ? '🔥 实盘淬火' : (days >= 1 ? '🌱 萌芽试炼' : (isRunning ? '🥚 盘后待结算' : '未运行待孵化')));
-    final stageTone = isCrown ? 'gold' : (days >= 10 ? 'amber' : (days >= 1 ? 'cyan' : 'muted'));
+        : (proven30d
+            ? '🏅 30日实证达成'
+            : (days >= 10 ? '🔥 实盘淬火' : (days >= 1 ? '🌱 萌芽试炼' : (isRunning ? '🥚 盘后待结算' : '未运行待孵化'))));
+    final stageTone = isCrown || proven30d ? 'gold' : (days >= 10 ? 'amber' : (days >= 1 ? 'cyan' : 'muted'));
 
     return Container(
       padding: const EdgeInsets.fromLTRB(11, 8, 11, 8),
@@ -1768,7 +2138,7 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                                 const SizedBox(width: 7),
                                 Expanded(
                                   child: Text(
-                                    '我已核对外部策略卡来源与源码内容，知悉导入后将保持「待启动 0% 配额」并强制经 AST + 512MB 进程沙箱校验',
+                                    '我已核对外部策略卡来源与源码内容，知悉导入后初始定级为「B 级原坯 · 待启动 0% 配额」，经 AST 沙箱与本机实测验真后按真实表现客观晋升',
                                     style: TextStyle(fontSize: 11.2, fontWeight: FontWeight.w700, color: p.textPrimary),
                                   ),
                                 ),
@@ -2411,6 +2781,24 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                                 ),
                                 const SizedBox(height: 8),
                                 Text('${result!['fusion_note'] ?? ''}', style: TextStyle(fontSize: 11.2, color: p.textSecondary, height: 1.4)),
+                                const SizedBox(height: 8),
+                                TierPromotionRadar(
+                                  p: p,
+                                  compact: true,
+                                  tierReport: result!['tier_report'] is JsonMap
+                                      ? result!['tier_report'] as JsonMap
+                                      : StrategyTierSpec.resolveTierReport(mintedCard),
+                                  onSprintUpgrade: () {
+                                    Navigator.pop(ctx);
+                                    _sprintUpgradeToAiLab(
+                                      s,
+                                      mintedCard,
+                                      result!['tier_report'] is JsonMap
+                                          ? result!['tier_report'] as JsonMap
+                                          : StrategyTierSpec.resolveTierReport(mintedCard),
+                                    );
+                                  },
+                                ),
                               ],
                             ),
                           ),

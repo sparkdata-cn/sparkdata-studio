@@ -802,13 +802,9 @@ async fn run(
             }
         }
     }
-    // 卡片排序使用独立报价快照，不能把20日涨幅冒充当日涨跌。
-    let quotes = market::fetch(
-        &state.config,
-        "/v1/market-data/quotes/latest",
-        &[("symbols", page.join(","))],
-    )
-    .await;
+    // 卡片排序使用独立分时段报价快照，不能把20日涨幅冒充当日涨跌。
+    let quotes =
+        market::fetch_quotes_via_session_bars(&state.config, &page, Utc::now(), true, false).await;
     let quote_pairs = page
         .iter()
         .map(|s| {

@@ -11,14 +11,17 @@ use crate::{
 };
 use axum::{
     Json, Router,
+    body::{Body, Bytes},
     extract::{Path, Query, State},
+    http::{Response, StatusCode, header},
     routing::{delete, get, post, put},
 };
 use chrono::{Datelike, Utc};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::time::Instant;
+use std::collections::HashSet;
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 fn now_iso() -> String {
@@ -58,13 +61,14 @@ pub fn ensure_seeded(db: &mut Connection) -> Result<(), AppError> {
         .map_err(|_| failure())?;
     if seeded.is_some() {
         migrate_v5_experts_if_needed(db)?;
+        migrate_v6_seed_tiers_if_needed(db)?;
         return Ok(());
     }
 
     let ts = now_iso();
     for item in default_symbol_pool() {
         db.execute(
-            "INSERT OR IGNORE INTO symbol_pool(symbol,name,category,source,price,chg,is_neg,added_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+            "INSERT OR IGNORE INTO symbol_pool(symbol,name,category,source,price,chg,is_neg,added_at,price_basis,price_as_of) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
             params![
                 item.symbol,
                 item.name,
@@ -73,7 +77,9 @@ pub fn ensure_seeded(db: &mut Connection) -> Result<(), AppError> {
                 item.price,
                 item.chg,
                 i32::from(item.is_neg),
-                item.added_at
+                item.added_at,
+                item.price_basis,
+                item.price_as_of
             ],
         )
         .map_err(|_| failure())?;
@@ -182,6 +188,7 @@ pub fn ensure_seeded(db: &mut Connection) -> Result<(), AppError> {
         ),
         ("seeded_v4", json!(true).to_string()),
         ("seeded_v5_experts", json!(true).to_string()),
+        ("seeded_v6_tiers", json!(true).to_string()),
     ];
     for (k, v) in kv_defaults {
         db.execute(
@@ -230,6 +237,49 @@ fn migrate_v5_experts_if_needed(db: &mut Connection) -> Result<(), AppError> {
     Ok(())
 }
 
+/// 幂等平滑迁移旧本地库中开箱默认演示策略卡的虚高稀有度（仅校准未经历真实孵化的内置示例卡，100% 保留用户自研卡）。
+fn migrate_v6_seed_tiers_if_needed(db: &mut Connection) -> Result<(), AppError> {
+    let done: Option<String> = db
+        .query_row(
+            "SELECT value_json FROM studio_kv WHERE key='seeded_v6_tiers'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|_| failure())?;
+    if done.is_some() {
+        return Ok(());
+    }
+    let existing: Vec<StrategyCard> = load_json_rows(
+        db,
+        "SELECT body_json FROM strategy_cards ORDER BY created_at DESC, id ASC",
+    )?;
+    for mut card in existing {
+        if card.incubation_days > 0 || card.crown_verified {
+            continue;
+        }
+        let target_tier = match card.id.as_str() {
+            "rot_v2" => Some("S"),
+            "mr_v3" | "div_v1" => Some("A"),
+            "sec_v1" | "ma_base" | "hf_old" => Some("B"),
+            _ => None,
+        };
+        if let Some(nt) = target_tier
+            && card.tier != nt
+        {
+            card.tier = nt.to_owned();
+            if let Ok(raw) = serde_json::to_string(&card) {
+                let _ = db.execute(
+                    "UPDATE strategy_cards SET body_json=?2 WHERE id=?1",
+                    params![card.id, raw],
+                );
+            }
+        }
+    }
+    set_kv(db, "seeded_v6_tiers", &json!(true))?;
+    Ok(())
+}
+
 fn official_module_name(code: &str) -> &'static str {
     match code {
         "basic" => "基础行情",
@@ -244,8 +294,144 @@ fn official_module_name(code: &str) -> &'static str {
     }
 }
 
-/// 依据数据枢纽实时模块状态为每位专家注入真实唤醒标志（awake = enabled && module_unlocked && module_enabled）。
-fn annotate_experts_with_hub(experts: &[ResearchExpert], hub_payload: &Value) -> Vec<Value> {
+fn match_expert_model_status(
+    model_label: &str,
+    providers: &[LlmProvider],
+) -> (String, &'static str, String, String) {
+    let m = model_label.trim();
+    if m.is_empty() {
+        return (
+            String::new(),
+            "untested",
+            "未绑定模型".into(),
+            "尚未为该专家席位指定模型".into(),
+        );
+    }
+    if m == "异构双模型" || m.contains("异构") {
+        let mut passed_families: HashSet<&'static str> = HashSet::new();
+        let mut potential_families: HashSet<&'static str> = HashSet::new();
+        for p in providers.iter().filter(|p| p.enabled) {
+            let fam = studio_llm::model_family(&p.model_id);
+            if p.test_status == "passed" {
+                passed_families.insert(fam);
+                potential_families.insert(fam);
+            } else if p.test_status != "failed" {
+                potential_families.insert(fam);
+            }
+        }
+        if passed_families.len() >= 2 {
+            return (
+                "heterogeneous_dual".into(),
+                "passed",
+                format!("✓ 异构双模型已就绪 ({}家族)", passed_families.len()),
+                String::new(),
+            );
+        } else if potential_families.len() < 2 {
+            return (
+                "heterogeneous_dual".into(),
+                "failed",
+                "✗ 异构可用模型不足 2 个".into(),
+                "需至少 2 款不同模型家族测试通过方可启用异构双模型交叉质询".into(),
+            );
+        } else {
+            return (
+                "heterogeneous_dual".into(),
+                "untested",
+                "⏳ 待测试至少 2 款异构模型".into(),
+                "请前往设置页执行「一键测试全部连接」验证至少 2 款不同家族模型".into(),
+            );
+        }
+    }
+
+    let ml = m.to_lowercase();
+    let m_base = ml.split(['（', '(']).next().unwrap_or(ml.as_str()).trim();
+
+    let matched = providers
+        .iter()
+        .find(|p| {
+            p.id.eq_ignore_ascii_case(m)
+                || p.name.eq_ignore_ascii_case(m)
+                || p.model_id.eq_ignore_ascii_case(m)
+        })
+        .or_else(|| {
+            providers.iter().find(|p| {
+                let p_low = p.name.to_lowercase();
+                let p_base = p_low
+                    .split(['（', '('])
+                    .next()
+                    .unwrap_or(p_low.as_str())
+                    .trim();
+                let mid_low = p.model_id.to_lowercase();
+                (!m_base.is_empty() && p_base == m_base)
+                    || (!m_base.is_empty() && p_low.contains(m_base))
+                    || (!p_base.is_empty() && m_base.contains(p_base))
+                    || (!m_base.is_empty() && mid_low.contains(m_base))
+            })
+        })
+        .or_else(|| {
+            providers.iter().find(|p| {
+                let hay = format!("{} {} {}", p.id, p.name, p.model_id).to_lowercase();
+                (ml.contains("deepseek") && hay.contains("deepseek"))
+                    || (ml.contains("gemini") && hay.contains("gemini"))
+                    || (ml.contains("qwen") && hay.contains("qwen"))
+                    || (ml.contains("ollama") && (p.is_local || hay.contains("ollama")))
+            })
+        });
+
+    let Some(p) = matched else {
+        return (
+            String::new(),
+            "failed",
+            "✗ 未找到对应模型网关".into(),
+            format!("模型网关列表中不存在「{m}」，请改绑可用模型"),
+        );
+    };
+
+    match p.test_status.as_str() {
+        "passed" => (
+            p.id.clone(),
+            "passed",
+            if p.latency_ms > 0 {
+                format!("✓ 已连通 ({}ms)", p.latency_ms)
+            } else {
+                "✓ 已连通".into()
+            },
+            String::new(),
+        ),
+        "failed" => {
+            let err = if p.last_test_message.trim().is_empty() {
+                if !p.is_local && !p.key_configured {
+                    "未配置 API Key".to_owned()
+                } else {
+                    "模型连通测试未通过".to_owned()
+                }
+            } else {
+                p.last_test_message.trim().to_owned()
+            };
+            (p.id.clone(), "failed", format!("✗ {err}"), err)
+        }
+        _ => {
+            let lbl = if !p.is_local && !p.key_configured {
+                "未配置 Key · 待测试"
+            } else {
+                "已配 · 待测试"
+            };
+            (
+                p.id.clone(),
+                "untested",
+                lbl.into(),
+                "尚未执行连通性实测".into(),
+            )
+        }
+    }
+}
+
+/// 依据数据枢纽实时模块状态与模型网关三态测试结果，为每位投研专家统一注入唤醒态与模型就绪态。
+pub(super) fn annotate_experts_with_hub_and_providers(
+    experts: &[ResearchExpert],
+    hub_payload: &Value,
+    providers: &[LlmProvider],
+) -> Vec<Value> {
     let mods = hub_payload["modules"].as_array();
     experts
         .iter()
@@ -270,6 +456,9 @@ fn annotate_experts_with_hub(experts: &[ResearchExpert], hub_payload: &Value) ->
                 .unwrap_or_else(|| official_module_name(code));
             let module_active = mod_unlocked && mod_enabled;
             let awake = exp.enabled && module_active;
+            let (provider_id, model_status, model_status_label, model_error_hint) =
+                match_expert_model_status(&exp.model, providers);
+            let ready_for_live_debate = awake && model_status == "passed";
             json!({
                 "id": exp.id,
                 "name": exp.name,
@@ -283,6 +472,11 @@ fn annotate_experts_with_hub(experts: &[ResearchExpert], hub_payload: &Value) ->
                 "module_unlocked": mod_unlocked,
                 "module_enabled": mod_enabled,
                 "awake": awake,
+                "provider_id": provider_id,
+                "model_status": model_status,
+                "model_status_label": model_status_label,
+                "model_error_hint": model_error_hint,
+                "ready_for_live_debate": ready_for_live_debate,
             })
         })
         .collect()
@@ -316,7 +510,7 @@ fn set_kv(db: &Connection, key: &str, val: &Value) -> Result<(), AppError> {
 
 fn load_symbol_pool(db: &Connection) -> Result<Vec<SymbolPoolItem>, AppError> {
     let mut stmt = db
-        .prepare("SELECT symbol,name,category,source,price,chg,is_neg,added_at FROM symbol_pool ORDER BY added_at DESC, symbol ASC")
+        .prepare("SELECT symbol,name,category,source,price,chg,is_neg,added_at,price_basis,price_as_of FROM symbol_pool ORDER BY added_at DESC, symbol ASC")
         .map_err(|_| failure())?;
     let rows = stmt
         .query_map([], |r| {
@@ -329,6 +523,8 @@ fn load_symbol_pool(db: &Connection) -> Result<Vec<SymbolPoolItem>, AppError> {
                 chg: r.get(5)?,
                 is_neg: r.get::<_, i32>(6)? != 0,
                 added_at: r.get(7)?,
+                price_basis: r.get::<_, String>(8).unwrap_or_default(),
+                price_as_of: r.get::<_, String>(9).unwrap_or_default(),
             })
         })
         .map_err(|_| failure())?
@@ -410,14 +606,12 @@ fn load_unlocked_hub_modules(
     let Some(arr) = val.as_array() else {
         return Ok(None);
     };
-    let mut codes: Vec<String> = arr
+    // 保留真实探测数组（HTTP 401/403 鉴权失败时允许为空数组 [] 即 0/8，绝不伪造塞入 basic）
+    let codes: Vec<String> = arr
         .iter()
         .filter_map(|v| v.as_str().map(str::to_owned))
         .filter(|c| OFFICIAL_MODULE_CODES.contains(&c.as_str()))
         .collect();
-    if !codes.iter().any(|c| c == "basic") {
-        codes.insert(0, "basic".into());
-    }
     Ok(Some(codes))
 }
 
@@ -434,18 +628,21 @@ fn load_enabled_hub_modules(
         .filter_map(|v| v.as_str().map(str::to_owned))
         .filter(|c| OFFICIAL_MODULE_CODES.contains(&c.as_str()))
         .filter(|c| {
-            if c == "basic" {
-                true
-            } else if !market_configured {
-                false
+            if !market_configured {
+                c == "basic"
             } else if let Some(ref list) = unlocked {
                 list.iter().any(|u| u == c)
             } else {
-                true
+                c == "basic"
             }
         })
         .collect();
-    if codes.is_empty() && raw_arr.is_none() {
+    if codes.is_empty()
+        && raw_arr.is_none()
+        && unlocked
+            .as_ref()
+            .is_none_or(|l| l.iter().any(|u| u == "basic"))
+    {
         return Ok(vec!["basic".into()]);
     }
     Ok(codes)
@@ -507,6 +704,149 @@ fn load_auto_scheduler_snapshot(db: &Connection) -> Result<Value, AppError> {
         "last_advanced_days": status["last_advanced_days"].as_u64().unwrap_or(0),
         "webhook_sent": status["webhook_sent"].as_bool().unwrap_or(false),
     }))
+}
+
+/// 生成权威数据源三态灯快照（green: 8/8 实测全通；yellow: 公开预览 1/8、局部开通 1..=7/8 或刚配 Key 待测试；red: 401/403 无效 Key 0/8 或断网故障）。
+fn compute_datasource_health(
+    market_configured: bool,
+    unlocked_codes: Option<&[String]>,
+    sync_meta: &Value,
+    modules: &[Value],
+) -> Value {
+    let total_modules = 8usize;
+    let raw_unlocked_cnt = modules
+        .iter()
+        .filter(|m| m["unlocked"].as_bool() == Some(true))
+        .count();
+    let err_code = sync_meta["error_code"].as_str().unwrap_or("");
+    let err_msg = sync_meta["error_message"].as_str().unwrap_or("");
+    let is_fault = sync_meta["state"].as_str() == Some("fault") || !err_code.is_empty();
+    let tested = sync_meta["tested"]
+        .as_bool()
+        .unwrap_or((market_configured && unlocked_codes.is_some()) || is_fault);
+    let last_tested_at = sync_meta["last_tested_at"]
+        .as_str()
+        .or_else(|| {
+            if tested {
+                sync_meta["last_sync"].as_str()
+            } else {
+                None
+            }
+        })
+        .unwrap_or("")
+        .to_owned();
+    let mode = if market_configured {
+        "authenticated"
+    } else {
+        "public_preview"
+    };
+
+    let is_auth_zero = err_code == "http_401"
+        || err_code == "http_403"
+        || (market_configured && tested && unlocked_codes.is_some_and(|u| u.is_empty()));
+
+    let (status, eff_unlocked, label, detail) = if is_auth_zero {
+        (
+            "red",
+            0usize,
+            "API Key 无效或无权限 (0/8)".to_owned(),
+            if err_msg.is_empty() {
+                "SparkData API Key 鉴权失败或当前无可用模块权限，请前往设置页核对密钥".to_owned()
+            } else {
+                err_msg.to_owned()
+            },
+        )
+    } else if is_fault {
+        (
+            "red",
+            raw_unlocked_cnt,
+            "数据源连接异常".to_owned(),
+            if err_msg.is_empty() {
+                "数据源网络不可达或传输超时，已启用本地 SQLite 快照保护".to_owned()
+            } else {
+                err_msg.to_owned()
+            },
+        )
+    } else if !market_configured {
+        (
+            "yellow",
+            1usize,
+            "权限局部开通 · 公开预览 1/8".to_owned(),
+            "当前为免 Key 公开预览模式（仅开放基础行情），填入 SparkData API Key 可解锁付费模块"
+                .to_owned(),
+        )
+    } else if unlocked_codes.is_none() || !tested {
+        (
+            "yellow",
+            raw_unlocked_cnt.max(1),
+            "已配 API Key · 待连通测试".to_owned(),
+            "已保存 SparkData API Key，请点击「一键测试全部连接」或「同步数据枢纽」核验 8 大模块订阅权限"
+                .to_owned(),
+        )
+    } else if raw_unlocked_cnt >= total_modules {
+        (
+            "green",
+            total_modules,
+            "全部权限已开通 (8/8)".to_owned(),
+            "SparkData API Key 实测有效，8 大数据模块已全部解锁就绪".to_owned(),
+        )
+    } else {
+        (
+            "yellow",
+            raw_unlocked_cnt,
+            format!("权限局部开通 ({raw_unlocked_cnt}/{total_modules})"),
+            format!(
+                "SparkData API Key 实测有效，当前账号已开通 {raw_unlocked_cnt}/{total_modules} 个数据模块"
+            ),
+        )
+    };
+
+    json!({
+        "status": status,
+        "tested": tested,
+        "mode": mode,
+        "unlocked_count": eff_unlocked,
+        "total_modules": total_modules,
+        "label": label,
+        "detail": detail,
+        "last_tested_at": last_tested_at,
+    })
+}
+
+/// 当设置页保存或清除 `SPARKDATA_API_KEY` 时，立即重置持久化权限与三态灯基线，防止旧绿灯或旧红灯残留。
+pub(crate) async fn reset_datasource_health_in_store(
+    store: &std::sync::Arc<Store>,
+    market_configured: bool,
+) -> Result<(), AppError> {
+    store
+        .run(move |db| {
+            ensure_seeded(db)?;
+            let _ = db.execute("DELETE FROM studio_kv WHERE key='unlocked_hub_modules'", []);
+            set_kv(db, "enabled_hub_modules", &json!(["basic"]))?;
+            let ts = now_iso();
+            set_kv(
+                db,
+                "data_hub_sync",
+                &json!({
+                    "last_sync": ts,
+                    "last_tested_at": "",
+                    "tested": false,
+                    "state": "idle",
+                    "status": "idle",
+                    "latency_ms": 0,
+                    "live_online": true,
+                    "live_rows": 0,
+                    "rows_cached": 0,
+                    "failed_modules": [],
+                    "error_code": "",
+                    "error_message": "",
+                    "mode": if market_configured { "authenticated" } else { "public_preview" }
+                }),
+            )?;
+            let _ = build_data_hub_payload(db, market_configured)?;
+            Ok(())
+        })
+        .await
 }
 
 fn build_data_hub_payload(db: &Connection, market_configured: bool) -> Result<Value, AppError> {
@@ -618,8 +958,17 @@ fn build_data_hub_payload(db: &Connection, market_configured: bool) -> Result<Va
     sync_meta["intake_schema_kb"] =
         json!(format!("{:.1}", (intake_bytes as f64 / 1024.0).max(0.2)));
 
+    let datasource_health = compute_datasource_health(
+        market_configured,
+        unlocked_codes.as_deref(),
+        &sync_meta,
+        &modules,
+    );
+    let _ = set_kv(db, "datasource_health", &datasource_health);
+
     Ok(json!({
         "sync": sync_meta,
+        "datasource_health": datasource_health,
         "modules": modules,
         "channels": channels,
         "enabled_modules": enabled_codes,
@@ -651,6 +1000,13 @@ fn build_bootstrap_snapshot(
     )?;
     if let Some(cfg) = config {
         studio_llm::hydrate_providers(cfg, &mut llm_providers);
+    } else {
+        for p in &mut llm_providers {
+            if p.last_tested_at.trim().is_empty() && p.test_status != "failed" {
+                p.test_status = "untested".into();
+                p.latency_ms = 0;
+            }
+        }
     }
     let research_experts: Vec<ResearchExpert> = load_json_rows(
         db,
@@ -683,14 +1039,31 @@ fn build_bootstrap_snapshot(
         json!({"writer":"DeepSeek-R1","reviewer":"Gemini 2.5 Pro","forbid_same_family":true,"monthly_budget_yuan":200.0,"used_yuan":0.0}),
     )?;
     let data_hub_payload = build_data_hub_payload(db, market_configured)?;
-    let annotated_experts = annotate_experts_with_hub(&research_experts, &data_hub_payload);
+    let annotated_experts = annotate_experts_with_hub_and_providers(
+        &research_experts,
+        &data_hub_payload,
+        &llm_providers,
+    );
 
+    let non_archived: Vec<&StrategyCard> = strategies
+        .iter()
+        .filter(|s| s.status != "ARCHIVED")
+        .collect();
     let active_strategies: Vec<&StrategyCard> =
         strategies.iter().filter(|s| s.status == "ACTIVE").collect();
     let raw_exposure: i64 = active_strategies.iter().map(|s| s.quota).sum();
     let net_exposure = raw_exposure.min(gear.max_exposure_pct);
     let active_risk_count = risk_modules.iter().filter(|m| m.enabled).count();
-    let sss_count = strategies.iter().filter(|s| s.tier == "SSS").count();
+    let crown_count = non_archived
+        .iter()
+        .filter(|s| s.tier == "SSS" && s.crown_verified)
+        .count();
+    let sss_count = non_archived.iter().filter(|s| s.tier == "SSS").count();
+    let ss_count = non_archived.iter().filter(|s| s.tier == "SS").count();
+    let s_count = non_archived.iter().filter(|s| s.tier == "S").count();
+    let a_count = non_archived.iter().filter(|s| s.tier == "A").count();
+    let b_count = non_archived.iter().filter(|s| s.tier == "B").count();
+    let passed_count = sss_count + ss_count + s_count;
     let shadow_acceptance_days: u32 = active_strategies
         .iter()
         .map(|s| s.incubation_days)
@@ -902,15 +1275,22 @@ fn build_bootstrap_snapshot(
             )
         }));
     }
-    if let Some(newest_card) = strategies.first() {
+    if let Some(newest_card) = non_archived.first().copied().or_else(|| strategies.first()) {
         let card_ts = newest_card.created_at.get(5..10).unwrap_or("最新");
+        let (ev_kind, ev_tone) = match newest_card.tier.as_str() {
+            "SSS" => ("sss", "gold"),
+            "SS" => ("ss", "violet"),
+            "S" => ("s", "green"),
+            "A" => ("a", "cyan"),
+            _ => ("b", "muted"),
+        };
         real_events.push(json!({
             "time": card_ts,
             "ts": card_ts,
-            "kind": "sss",
-            "tone": "gold",
+            "kind": ev_kind,
+            "tone": ev_tone,
             "text": format!(
-                "策略库收录「{}」（{} · {} · 已孵化 {}/30 日）",
+                "策略库收录「{}」（{} 级 · {} · 已孵化 {}/30 日）",
                 newest_card.name, newest_card.tier, newest_card.origin_tag, newest_card.incubation_days
             )
         }));
@@ -953,7 +1333,13 @@ fn build_bootstrap_snapshot(
             "drawdown_pct": drawdown_pct,
             "shadow_acceptance_days": shadow_acceptance_days,
             "active_strategies": active_strategies.len(),
+            "crown_count": crown_count,
             "sss_count": sss_count,
+            "ss_count": ss_count,
+            "s_count": s_count,
+            "a_count": a_count,
+            "b_count": b_count,
+            "passed_count": passed_count,
             "net_exposure_pct": net_exposure,
             "active_risk_modules": active_risk_count,
             "auto_scheduler": auto_scheduler,
@@ -1036,11 +1422,184 @@ pub(crate) use library_community::run_auto_post_close_settlement;
 use library_community::*;
 use symbols_data::*;
 
+pub(crate) async fn prepare_graceful_shutdown(state: &AppState) {
+    state
+        .lifecycle
+        .api_frozen
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    cancel_all_running_bounded_jobs(state).await;
+    state.config.data_runtime.store.checkpoint_wal().await;
+}
+
+fn schedule_grace_shutdown_if_needed(state: AppState, generation: u64) {
+    if !state.lifecycle.auto_exit_on_close {
+        return;
+    }
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(8)).await;
+        if state.lifecycle.current_grace_generation() == generation
+            && state.lifecycle.active_client_count() == 0
+        {
+            prepare_graceful_shutdown(&state).await;
+            let allow_exit = state.lifecycle.allow_process_exit;
+            state.lifecycle.shutdown_notify.notify_waiters();
+            if allow_exit {
+                tokio::time::sleep(Duration::from_millis(1200)).await;
+                std::process::exit(0);
+            }
+        }
+    });
+}
+
+#[derive(Deserialize, Default)]
+struct SessionClientQuery {
+    #[serde(default)]
+    client_id: String,
+}
+
+struct SessionStreamGuard {
+    state: AppState,
+    client_id: String,
+}
+
+impl Drop for SessionStreamGuard {
+    fn drop(&mut self) {
+        if let (_, _, Some(generation)) = self.state.lifecycle.unregister_client(&self.client_id) {
+            schedule_grace_shutdown_if_needed(self.state.clone(), generation);
+        }
+    }
+}
+
+/// `GET /api/v2/system/session-stream?client_id=<uuid>`：前后台生命周期 SSE 心跳流（每 15s keepalive 注释帧，末个窗口关闭触发 API 冻结与 8s 宽限退出）。
+async fn get_system_session_stream(
+    State(state): State<AppState>,
+    Query(query): Query<SessionClientQuery>,
+) -> Result<Response<Body>, AppError> {
+    let cid = if query.client_id.trim().is_empty() {
+        format!("cli_{}", &Uuid::new_v4().simple().to_string()[..10])
+    } else {
+        query.client_id.trim().chars().take(64).collect()
+    };
+    let active_cnt = state.lifecycle.register_client(&cid);
+    let guard = SessionStreamGuard {
+        state: state.clone(),
+        client_id: cid,
+    };
+    let stream = futures_util::stream::unfold(
+        (guard, true, active_cnt),
+        |(guard, is_first, init_cnt)| async move {
+            if is_first {
+                let payload = json!({
+                    "client_id": guard.client_id,
+                    "active_clients": init_cnt,
+                    "auto_exit": guard.state.lifecycle.auto_exit_on_close,
+                    "api_frozen": guard.state.is_api_frozen(),
+                });
+                let frame = format!("event: connected\ndata: {payload}\n\n");
+                return Some((
+                    Ok::<String, std::convert::Infallible>(frame),
+                    (guard, false, init_cnt),
+                ));
+            }
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(15)) => {
+                    Some((
+                        Ok::<String, std::convert::Infallible>(": keepalive\n\n".to_owned()),
+                        (guard, false, init_cnt),
+                    ))
+                }
+                _ = guard.state.lifecycle.shutdown_notify.notified() => None,
+            }
+        },
+    );
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "text/event-stream; charset=utf-8")
+        .header(header::CACHE_CONTROL, "no-cache, no-transform")
+        .header(header::CONNECTION, "keep-alive")
+        .body(Body::from_stream(stream))
+        .map_err(|_| failure())
+}
+
+/// `POST /api/v2/system/client-leave`：兼容 `navigator.sendBeacon`（`text/plain` 或 `application/json`）与 query `client_id` 的主动离线通知。
+async fn post_system_client_leave(
+    State(state): State<AppState>,
+    Query(query): Query<SessionClientQuery>,
+    body: Bytes,
+) -> Result<Json<Value>, AppError> {
+    let mut cid = query.client_id.trim().to_owned();
+    if cid.is_empty()
+        && !body.is_empty()
+        && let Ok(val) = serde_json::from_slice::<Value>(&body)
+        && let Some(s) = val["client_id"].as_str()
+    {
+        cid = s.trim().to_owned();
+    }
+    if !cid.is_empty()
+        && let (_, _, Some(generation)) = state.lifecycle.unregister_client(&cid)
+    {
+        schedule_grace_shutdown_if_needed(state.clone(), generation);
+    }
+    Ok(Json(json!({
+        "ok": true,
+        "active_clients": state.lifecycle.active_client_count(),
+        "api_frozen": state.is_api_frozen(),
+    })))
+}
+
+#[derive(Deserialize)]
+struct ShutdownReq {
+    #[serde(default)]
+    confirm: bool,
+}
+
+/// `POST /api/v2/system/shutdown`：前端主动退出服务接口（立即冻结外部 API、取消有界任务、刷写 SQLite WAL 并 250ms 优雅退出）。
+async fn post_system_shutdown(
+    State(state): State<AppState>,
+    Json(req): Json<ShutdownReq>,
+) -> Result<Json<Value>, AppError> {
+    if !req.confirm {
+        return Err(AppError::bad(
+            "confirm_required",
+            "主动关闭服务需显式传入 {\"confirm\": true}",
+        ));
+    }
+    prepare_graceful_shutdown(&state).await;
+    let lc = state.lifecycle.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        lc.shutdown_notify.notify_waiters();
+        if lc.allow_process_exit {
+            tokio::time::sleep(Duration::from_millis(1200)).await;
+            std::process::exit(0);
+        }
+    });
+    Ok(Json(json!({
+        "ok": true,
+        "status": "shutting_down"
+    })))
+}
+
+/// `POST /api/v2/system/focus`：单实例唤醒/置顶钩子（取消宽限倒计时、解冻外部 API 调度并触发原生窗体置顶回调）。
+async fn post_system_focus(State(state): State<AppState>) -> Result<Json<Value>, AppError> {
+    let focused_window = state.lifecycle.trigger_window_focus();
+    Ok(Json(json!({
+        "ok": true,
+        "focused_window": focused_window,
+        "active_clients": state.lifecycle.active_client_count(),
+        "api_frozen": state.is_api_frozen()
+    })))
+}
+
 pub fn routes() -> Router<ServerState> {
     Router::new()
         .route("/api/v2/bootstrap", get(get_bootstrap))
         .route("/api/v2/symbol-pool", post(add_symbol_pool))
         .route("/api/v2/symbol-pool/search", get(search_symbol_pool))
+        .route(
+            "/api/v2/symbol-pool/refresh-quotes",
+            post(refresh_symbol_pool_quotes),
+        )
         .route("/api/v2/symbol-pool/{symbol}", delete(delete_symbol_pool))
         .route("/api/v2/data-hub/sync", post(sync_data_hub))
         .route(
@@ -1124,6 +1683,18 @@ pub fn routes() -> Router<ServerState> {
         )
         .route("/api/v2/research/{symbol}", get(get_research_report))
         .route(
+            "/api/v2/research/{symbol}/progress",
+            get(get_research_progress),
+        )
+        .route(
+            "/api/v2/research/{symbol}/history",
+            get(get_research_history),
+        )
+        .route(
+            "/api/v2/research/{symbol}/history/{report_id}",
+            get(get_research_history_detail),
+        )
+        .route(
             "/api/v2/research/{symbol}/sync-and-run",
             post(post_research_sync),
         )
@@ -1143,6 +1714,10 @@ pub fn routes() -> Router<ServerState> {
             put(put_provider_credentials),
         )
         .route("/api/v2/settings/providers/{id}/ping", post(ping_provider))
+        .route(
+            "/api/v2/settings/connectivity/test-all",
+            post(post_connectivity_test_all),
+        )
         .route("/api/v2/settings/routes", post(post_role_routes))
         .route("/api/v2/settings/smoke-test", post(post_smoke_test))
         .route("/api/v2/settings/preferences", post(post_preferences))
@@ -1166,6 +1741,16 @@ pub fn routes() -> Router<ServerState> {
             "/api/v2/settings/webhook/test",
             post(crate::webhook::test_webhook),
         )
+        .route(
+            "/api/v2/system/session-stream",
+            get(get_system_session_stream),
+        )
+        .route(
+            "/api/v2/system/client-leave",
+            post(post_system_client_leave),
+        )
+        .route("/api/v2/system/shutdown", post(post_system_shutdown))
+        .route("/api/v2/system/focus", post(post_system_focus))
 }
 
 #[cfg(test)]
@@ -2007,5 +2592,317 @@ def generate_weights(universe_bars, params):
         assert_eq!(rep["rows"][0]["match_status"], "matched");
         // 卖出 1545 低于影子价 1550 => 正不利滑点 ~+32.3 bps
         assert!(rep["avg_slippage_bps"].as_f64().unwrap() > 30.0);
+    }
+
+    #[tokio::test]
+    async fn tri_state_providers_datasource_health_and_expert_model_injection_work() {
+        let dir = std::env::temp_dir().join(format!("sd_tristate_{}", Uuid::new_v4().simple()));
+        let store = Store::open(&dir).expect("open store");
+
+        // 1. 默认模型网关 0 假延迟、初始状态均为 untested；免 Key 公开预览数据源为 yellow (1/8)
+        let snap = store
+            .run(|db| build_bootstrap_snapshot(db, None, false, "test_dir"))
+            .await
+            .expect("bootstrap");
+        for p in snap["settings"]["providers"].as_array().unwrap() {
+            assert_eq!(p["latency_ms"], 0, "严禁任何硬编码假延迟");
+            assert_eq!(p["test_status"], "untested");
+        }
+        assert_eq!(snap["data_hub"]["datasource_health"]["status"], "yellow");
+        assert_eq!(snap["data_hub"]["datasource_health"]["unlocked_count"], 1);
+        assert!(
+            snap["data_hub"]["datasource_health"]["label"]
+                .as_str()
+                .unwrap()
+                .contains("公开预览 1/8")
+        );
+
+        // 2. 已配置 Key 但尚未测试 -> yellow ("待连通测试")；局部开通 -> yellow ("3/8")；全开通 -> green ("8/8")；HTTP 401 -> red ("0/8"，绝不塞 basic!)
+        store
+            .run(|db| {
+                let pending = build_data_hub_payload(db, true)?;
+                assert_eq!(pending["datasource_health"]["status"], "yellow");
+                assert!(
+                    pending["datasource_health"]["label"]
+                        .as_str()
+                        .unwrap()
+                        .contains("待连通测试")
+                );
+
+                set_kv(
+                    db,
+                    "unlocked_hub_modules",
+                    &json!(["basic", "financial", "valuation"]),
+                )?;
+                set_kv(
+                    db,
+                    "data_hub_sync",
+                    &json!({
+                        "last_sync": now_iso(),
+                        "last_tested_at": now_iso(),
+                        "tested": true,
+                        "state": "idle",
+                        "error_code": "",
+                        "error_message": ""
+                    }),
+                )?;
+                let partial = build_data_hub_payload(db, true)?;
+                assert_eq!(partial["datasource_health"]["status"], "yellow");
+                assert_eq!(partial["datasource_health"]["unlocked_count"], 3);
+
+                set_kv(db, "unlocked_hub_modules", &json!(OFFICIAL_MODULE_CODES))?;
+                let full = build_data_hub_payload(db, true)?;
+                assert_eq!(full["datasource_health"]["status"], "green");
+                assert_eq!(full["datasource_health"]["unlocked_count"], 8);
+
+                // 模拟 HTTP 401 鉴权失败：unlocked_hub_modules 为空数组 []，必须为 red 且 unlocked_count == 0
+                set_kv(db, "unlocked_hub_modules", &json!([]))?;
+                set_kv(
+                    db,
+                    "data_hub_sync",
+                    &json!({
+                        "last_sync": now_iso(),
+                        "last_tested_at": now_iso(),
+                        "tested": true,
+                        "state": "fault",
+                        "error_code": "http_401",
+                        "error_message": "SparkData API Key 无效"
+                    }),
+                )?;
+                let auth_fail = build_data_hub_payload(db, true)?;
+                assert_eq!(auth_fail["datasource_health"]["status"], "red");
+                assert_eq!(
+                    auth_fail["datasource_health"]["unlocked_count"], 0,
+                    "HTTP 401 时严禁再塞 basic 冒充 1/8"
+                );
+                Ok(())
+            })
+            .await
+            .expect("datasource health transitions");
+
+        reset_datasource_health_in_store(&store, true)
+            .await
+            .expect("reset datasource health");
+        store
+            .run(|db| {
+                let after_reset = build_data_hub_payload(db, true)?;
+                assert_eq!(after_reset["datasource_health"]["status"], "yellow");
+                assert_eq!(after_reset["datasource_health"]["tested"], false);
+                Ok(())
+            })
+            .await
+            .expect("verify reset");
+
+        // 3. 验证专家团模型显示名变体（"Qwen-Max" <-> "Qwen-Max（通义千问）"）与 "异构双模型" 状态联动
+        let mut provs = default_llm_providers();
+        let hub_all = store
+            .run(|db| {
+                set_kv(db, "unlocked_hub_modules", &json!(OFFICIAL_MODULE_CODES))?;
+                set_kv(db, "enabled_hub_modules", &json!(OFFICIAL_MODULE_CODES))?;
+                set_kv(
+                    db,
+                    "data_hub_sync",
+                    &json!({"last_sync": now_iso(), "tested": true, "state": "idle"}),
+                )?;
+                build_data_hub_payload(db, true)
+            })
+            .await
+            .unwrap();
+        let mut experts = default_research_experts();
+        experts.push(ResearchExpert {
+            id: "e_dual".into(),
+            name: "异构首席裁判".into(),
+            role_desc: "双模型交叉审计".into(),
+            model: "异构双模型".into(),
+            enabled: true,
+            is_custom: true,
+            sort_order: 9,
+            required_module: "basic".into(),
+        });
+
+        let ann_untested = annotate_experts_with_hub_and_providers(&experts, &hub_all, &provs);
+        let qwen_exp = ann_untested
+            .iter()
+            .find(|e| e["model"] == "Qwen-Max")
+            .expect("Qwen-Max expert");
+        assert_eq!(qwen_exp["provider_id"], "qwen");
+        assert_eq!(qwen_exp["model_status"], "untested");
+        assert_eq!(qwen_exp["ready_for_live_debate"], false);
+        let dual_exp = ann_untested.iter().find(|e| e["id"] == "e_dual").unwrap();
+        assert_eq!(dual_exp["model_status"], "untested");
+
+        // 令 DeepSeek 与 Gemini 两个异构家族通过测试 -> 异构双模型立即变为 passed 且 ready_for_live_debate == true
+        provs[0].test_status = "passed".into();
+        provs[0].latency_ms = 210;
+        provs[1].test_status = "passed".into();
+        provs[1].latency_ms = 340;
+        let ann_passed = annotate_experts_with_hub_and_providers(&experts, &hub_all, &provs);
+        let dual_passed = ann_passed.iter().find(|e| e["id"] == "e_dual").unwrap();
+        assert_eq!(dual_passed["model_status"], "passed");
+        assert_eq!(dual_passed["ready_for_live_debate"], true);
+
+        // 若仅剩 1 个家族 passed 且其余全部 failed -> 异构双模型必须变为 failed
+        for p in provs.iter_mut().skip(1) {
+            p.test_status = "failed".into();
+        }
+        let ann_failed = annotate_experts_with_hub_and_providers(&experts, &hub_all, &provs);
+        let dual_failed = ann_failed.iter().find(|e| e["id"] == "e_dual").unwrap();
+        assert_eq!(dual_failed["model_status"], "failed");
+        assert_eq!(dual_failed["ready_for_live_debate"], false);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn research_history_retains_latest_10_versions_and_parses_modules_honestly() {
+        let dir = std::env::temp_dir().join(format!("sd_reshist_{}", Uuid::new_v4().simple()));
+        let store = Store::open(&dir).expect("open store");
+
+        store
+            .run(|db| {
+                ensure_seeded(db)?;
+                for i in 1..=13 {
+                    let mut rpt = default_research_report("XSHG:600519", "贵州茅台");
+                    let rid = format!("rpt_v{i:02}");
+                    let ts = format!("2026-12-10 15:{i:02}:00");
+                    rpt["report_id"] = json!(rid);
+                    rpt["memo_thesis"] = json!(format!("第 {i} 版客观研报结论"));
+                    save_research_report_and_history_in_db(
+                        db,
+                        "XSHG:600519",
+                        &ts,
+                        "post_close",
+                        &format!("{}", 1500 + i),
+                        "+0.85%",
+                        "grounded_offline",
+                        &rpt,
+                    )?;
+                }
+                let list = load_research_history_summaries_in_db(db, "XSHG:600519")?;
+                assert_eq!(list.len(), 10, "单标的最多保留最近 10 份历史研报");
+                assert_eq!(list[0]["report_id"], "rpt_v13");
+                assert_eq!(list[9]["report_id"], "rpt_v04");
+
+                let detail = load_research_history_detail_in_db(db, "XSHG:600519", "rpt_v10")?;
+                assert_eq!(detail["ok"], true);
+                assert_eq!(detail["is_historical"], true);
+                assert_eq!(
+                    detail["report"]["report_sections"]
+                        .as_array()
+                        .unwrap()
+                        .len(),
+                    6
+                );
+                Ok(())
+            })
+            .await
+            .expect("research history cap 10");
+
+        // 验证 AStockCashFlow 主力资金流解析器彻底忽略恒等总成交额 totalbuyvalue，仅认主力大单净额
+        let cf_rows = vec![
+            json!({"tradingdate": "2026-12-10", "totalbuyvalue": 8_888_888_888.0, "totalsellvalue": 8_888_888_888.0, "largenetbuyvaluedde": 120_000_000.0, "largenetbuyratiodde": 8.4}),
+            json!({"tradingdate": "2026-12-09", "totalbuyvalue": 7_777_777_777.0, "largenetbuyvaluedde": 80_000_000.0}),
+            json!({"tradingdate": "2026-12-08", "totalbuyvalue": 6_666_666_666.0, "largenetbuyvaluedde": 50_000_000.0}),
+            json!({"tradingdate": "2026-12-07", "totalbuyvalue": 5_555_555_555.0, "largenetbuyvaluedde": -30_000_000.0}),
+            json!({"tradingdate": "2026-12-06", "totalbuyvalue": 4_444_444_444.0, "largenetbuyvaluedde": 10_000_000.0}),
+        ];
+        let cf = parse_cash_flow_main_force(&cf_rows).expect("parse cash flow");
+        assert_eq!(cf["streak_days"], 3);
+        assert!((cf["net_5d_yuan"].as_f64().unwrap() - 230_000_000.0).abs() < 1.0);
+
+        // 验证估值分位实算与财报多期窄表/宽表解析
+        let val_rows = vec![
+            json!({"trading_date": "2026-12-01", "peTtm": 20.0, "pb": 5.0}),
+            json!({"trading_date": "2026-12-02", "peTtm": 22.0, "pb": 5.5}),
+            json!({"trading_date": "2026-12-03", "peTtm": 25.0, "pb": 6.0}),
+            json!({"trading_date": "2026-12-04", "peTtm": 30.0, "pb": 7.0}),
+            json!({"trading_date": "2026-12-05", "peTtm": 24.0, "pb": 5.8, "psTtm": 9.2, "dividendYield": 3.1}),
+        ];
+        let vs = parse_valuation_with_percentiles(&val_rows).expect("parse valuation");
+        assert_eq!(vs["pe_text"], "24.0x");
+        assert!(vs["pe_pct"].as_str().unwrap().contains("60%"));
+
+        let fin_narrow = vec![
+            json!({"date": "2026-09-30", "finstatementsubject": "营业总收入", "financevalue": 1200.0, "yoy": 15.2}),
+            json!({"date": "2026-09-30", "finstatementsubject": "归属于母公司所有者的净利润", "financevalue": 600.0, "yoy": 16.8}),
+            json!({"date": "2026-09-30", "finstatementsubject": "经营活动产生的现金流量净额", "financevalue": 660.0}),
+            json!({"date": "2026-06-30", "revenueYoy": 14.1, "netProfitYoy": 15.0, "roe": 18.4}),
+        ];
+        let periods = parse_financial_statement_periods(&fin_narrow);
+        assert_eq!(periods.len(), 2);
+        assert_eq!(periods[0]["period"], "2026-09-30");
+        assert_eq!(periods[0]["rev"], "+15.2%");
+        assert_eq!(periods[0]["ocf"], "1.10");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn deinflated_seeds_30d_proven_badge_and_lifecycle_freeze_work() {
+        let dir = std::env::temp_dir().join(format!("sd_seed_lc_{}", Uuid::new_v4().simple()));
+        let store = Store::open(&dir).expect("open store");
+        let snap = store
+            .run(|db| build_bootstrap_snapshot(db, None, false, "test_dir"))
+            .await
+            .expect("bootstrap");
+
+        // 1. 开箱默认种子库 0 张 SSS、0 张 SS，概览 6 阶计数精确对齐
+        assert_eq!(snap["overview"]["sss_count"], 0);
+        assert_eq!(snap["overview"]["ss_count"], 0);
+        assert_eq!(snap["overview"]["s_count"], 1);
+        assert_eq!(snap["overview"]["a_count"], 2);
+        assert_eq!(snap["overview"]["b_count"], 2);
+        assert_eq!(snap["overview"]["passed_count"], 1);
+        assert_eq!(snap["overview"]["crown_count"], 0);
+
+        // 社区内置 10 卡同样 0 张泛滥 SSS
+        assert!(
+            studio_community::builtin_community_cards()
+                .iter()
+                .all(|c| c.reference_tier != "SSS")
+        );
+
+        // 2. S / SS 级策略满 30 个真实交易日且回撤 >= -12% 时仅授予 proven_30d 实证徽章，绝不跨级加冕王冠
+        let mut s_card = default_strategy_cards().remove(0);
+        assert_eq!(s_card.tier, "S");
+        s_card.status = "ACTIVE".into();
+        let bars = studio_backtest::synthetic_bars_for_symbol("XSHG:510300");
+        let sigs = vec![0.35; bars.len()];
+        let _ = advance_card_incubation_with_bars(&mut s_card, &bars[..40], &sigs[..40]);
+        let _ = advance_card_incubation_with_bars(&mut s_card, &bars[..69], &sigs[..69]);
+        assert_eq!(s_card.incubation_days, 30);
+        if s_card.incubation_max_dd >= -12.0 {
+            assert!(s_card.proven_30d, "S 级满 30 日应授予 proven_30d");
+            assert!(!s_card.crown_verified, "S 级严禁跨级加冕 SSS 王冠");
+        }
+
+        // 3. 生命周期控制器：末个客户端断开立即置 api_frozen=true，focus 触发置顶回调并解冻
+        let lc = crate::server::LifecycleController::new(true);
+        let focused = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let focused_clone = focused.clone();
+        lc.set_window_focus_hook(std::sync::Arc::new(move || {
+            focused_clone.store(true, std::sync::atomic::Ordering::SeqCst);
+        }));
+        assert_eq!(lc.register_client("c1"), 1);
+        assert_eq!(lc.register_client("c2"), 2);
+        assert!(!lc.api_frozen.load(std::sync::atomic::Ordering::SeqCst));
+        let (rem1, empty1, gen1) = lc.unregister_client("c1");
+        assert_eq!(rem1, 1);
+        assert!(!empty1);
+        assert!(gen1.is_none());
+        assert!(!lc.api_frozen.load(std::sync::atomic::Ordering::SeqCst));
+        let (rem2, empty2, gen2) = lc.unregister_client("c2");
+        assert_eq!(rem2, 0);
+        assert!(empty2);
+        assert!(gen2.is_some());
+        assert!(
+            lc.api_frozen.load(std::sync::atomic::Ordering::SeqCst),
+            "最后一个窗口断开必须立即冻结后台外部 API"
+        );
+        assert!(lc.trigger_window_focus());
+        assert!(!lc.api_frozen.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(focused.load(std::sync::atomic::Ordering::SeqCst));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -336,11 +336,12 @@ pub(super) async fn toggle_data_hub_module(
         .run(move |db| {
             ensure_seeded(db)?;
             let unlocked_list = load_unlocked_hub_modules(db, market_cfg)?;
-            let unlocked = code == "basic"
+            let unlocked = (!market_cfg && code == "basic")
                 || (market_cfg
                     && unlocked_list
                         .as_ref()
-                        .is_none_or(|list| list.iter().any(|u| u == &code)));
+                        .map(|list| list.iter().any(|u| u == &code))
+                        .unwrap_or(code == "basic"));
             if enable && !unlocked {
                 return Err(AppError::bad(
                     "module_requires_key",
@@ -398,42 +399,197 @@ pub(super) fn classify_http_fault(status_code: u16) -> (&'static str, String) {
     }
 }
 
-/// 真实执行 SparkData 数据源传输校验（不吞错、不伪造成功）：
-/// - 成功完成：返回 `state = "idle"`（静默待命绿灯），刷新最新现网目录与同步时间戳；
-/// - 发生断网/超时/鉴权/权限/限流/5xx 失败：真实返回 `state = "fault"` + 具体失败模块与原因，供界面呈现故障动效。
-pub(super) async fn sync_data_hub(State(state): State<AppState>) -> Result<Json<Value>, AppError> {
+pub(super) fn format_pool_price(sym: &str, px: f64) -> String {
+    let code = sym.split(':').next_back().unwrap_or(sym);
+    if code.starts_with("51")
+        || code.starts_with("56")
+        || code.starts_with("58")
+        || code.starts_with("15")
+    {
+        format!("{px:.3}")
+    } else {
+        format!("{px:.2}")
+    }
+}
+
+pub(super) fn format_pool_chg(chg_pct: f64) -> (String, bool) {
+    let rounded = (chg_pct * 100.0).round() / 100.0;
+    if rounded > 0.0001 {
+        (format!("+{rounded:.2}%"), false)
+    } else if rounded < -0.0001 {
+        (format!("{rounded:.2}%"), true)
+    } else {
+        ("0.00%".into(), false)
+    }
+}
+
+/// 按当前北京时间时段批量刷新 `symbol_pool` 全部标的的最新价格、涨跌幅与时段口径并落盘 SQLite。
+pub(super) async fn refresh_symbol_pool_quotes_core(state: &AppState) -> Result<Value, AppError> {
+    let market_cfg = state.config.market_key.is_some();
+    let (existing_pool, unlocked_opt) = store_of(state)
+        .run(move |db| {
+            ensure_seeded(db)?;
+            Ok((
+                load_symbol_pool(db)?,
+                load_unlocked_hub_modules(db, market_cfg)?,
+            ))
+        })
+        .await?;
+
+    let now = Utc::now();
+    let session_info = crate::market::classify_cn_market_session(now);
+    let default_basis = match session_info.session.as_str() {
+        "pre_market" => "prev_close",
+        "intraday" => "intraday",
+        _ => "today_close",
+    };
+    if existing_pool.is_empty() {
+        return Ok(json!({
+            "ok": true,
+            "market_session": session_info.session,
+            "price_basis": default_basis,
+            "price_as_of": "",
+            "updated_count": 0,
+            "items": []
+        }));
+    }
+
+    let intraday_allowed = market_cfg
+        && unlocked_opt
+            .as_ref()
+            .map(|list| list.iter().any(|m| m == "intraday"))
+            .unwrap_or(true);
+    let syms: Vec<String> = existing_pool.iter().map(|p| p.symbol.clone()).collect();
+    let quote_res = crate::market::fetch_quotes_via_session_bars(
+        &state.config,
+        &syms,
+        now,
+        intraday_allowed,
+        true,
+    )
+    .await;
+
+    let mut updates: Vec<(String, String, String, i64, String, String)> = Vec::new();
+    let mut summary_session = session_info.session.to_owned();
+    let mut summary_basis = default_basis.to_owned();
+    let mut summary_as_of = String::new();
+
+    if let Ok(payload) = quote_res {
+        if let Some(ms) = payload["market_session"].as_str()
+            && !ms.is_empty()
+        {
+            summary_session = ms.to_owned();
+        }
+        if let Some(arr) = payload["data"].as_array() {
+            for row in arr {
+                let Some(sym) = row["symbol"].as_str() else {
+                    continue;
+                };
+                let Some(px) = row["last_price"].as_f64() else {
+                    continue;
+                };
+                if px <= 0.0 || !px.is_finite() {
+                    continue;
+                }
+                let chg_pct = row["change_pct"].as_f64().unwrap_or(0.0);
+                let basis = row["price_basis"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(default_basis)
+                    .to_owned();
+                let as_of = row["price_as_of"].as_str().unwrap_or("").to_owned();
+                if summary_as_of.is_empty() && !as_of.is_empty() {
+                    summary_basis = basis.clone();
+                    summary_as_of = as_of.clone();
+                }
+                let price_str = format_pool_price(sym, px);
+                let (chg_str, is_neg) = format_pool_chg(chg_pct);
+                updates.push((
+                    sym.to_owned(),
+                    price_str,
+                    chg_str,
+                    if is_neg { 1 } else { 0 },
+                    basis,
+                    as_of,
+                ));
+            }
+        }
+    }
+
+    let updated_count = updates.len();
+    let updated_items = store_of(state)
+        .run(move |db| {
+            ensure_seeded(db)?;
+            for (sym, price, chg, is_neg, basis, as_of) in updates {
+                let _ = db.execute(
+                    "UPDATE symbol_pool SET price=?2, chg=?3, is_neg=?4, price_basis=?5, price_as_of=?6 WHERE symbol=?1",
+                    params![sym, price, chg, is_neg, basis, as_of],
+                );
+            }
+            load_symbol_pool(db)
+        })
+        .await?;
+
+    Ok(json!({
+        "ok": true,
+        "market_session": summary_session,
+        "price_basis": summary_basis,
+        "price_as_of": summary_as_of,
+        "updated_count": updated_count,
+        "items": updated_items
+    }))
+}
+
+/// `POST /api/v2/symbol-pool/refresh-quotes`：按北京时间三时段批量刷新交易标的池价格与涨跌幅。
+pub(super) async fn refresh_symbol_pool_quotes(
+    State(state): State<AppState>,
+) -> Result<Json<Value>, AppError> {
+    let res = refresh_symbol_pool_quotes_core(&state).await?;
+    Ok(Json(res))
+}
+
+/// 核心数据源连通与 8 模块权限探测引擎（供 `/api/v2/data-hub/sync` 与 `/api/v2/settings/connectivity/test-all` 共用，总耗时受 `max_total_secs` 约束）。
+pub(super) async fn run_data_hub_sync_core(
+    state: &AppState,
+    max_total_secs: u64,
+) -> Result<Value, AppError> {
     let started = Instant::now();
     let market_cfg = state.config.market_key.is_some();
-    let enabled_codes = store_of(&state)
+    let enabled_codes = store_of(state)
         .run(move |db| {
             ensure_seeded(db)?;
             load_enabled_hub_modules(db, market_cfg)
         })
         .await?;
 
-    // 先刷新现网 8 模块实时目录（若断网则自动沿用最新兜底，不影响下方主链路故障判定）
-    let _ = crate::agent_skills::refresh_live_modules_fast(&state).await;
+    let step_timeout = std::time::Duration::from_secs((max_total_secs / 2).clamp(2, 4));
+    let url = format!("{}/v1/public/klines/daily", state.config.market_base);
+
+    // 并发刷新现网模块目录与基础公开行情连通性，确保总探测耗时严格 <= 8s
+    let (_, pub_res) = tokio::join!(
+        tokio::time::timeout(
+            step_timeout,
+            crate::agent_skills::refresh_live_modules_fast(state)
+        ),
+        tokio::time::timeout(
+            step_timeout,
+            state
+                .config
+                .market_client
+                .get(&url)
+                .query(&[("symbol", "XSHG:600519")])
+                .send(),
+        )
+    );
 
     let mut live_rows = 0usize;
     let mut live_ok = false;
     let mut failed_modules: Vec<String> = Vec::new();
     let mut error_code = String::new();
     let mut error_message = String::new();
-
-    let probe_timeout = std::time::Duration::from_secs(6);
-    let url = format!("{}/v1/public/klines/daily", state.config.market_base);
     let mut synced_bench_bars: Option<(String, Vec<(String, f64)>)> = None;
-    match tokio::time::timeout(
-        probe_timeout,
-        state
-            .config
-            .market_client
-            .get(&url)
-            .query(&[("symbol", "XSHG:600519")])
-            .send(),
-    )
-    .await
-    {
+
+    match pub_res {
         Err(_) => {
             error_code = "timeout".into();
             error_message = "连接 SparkData 数据源超时，已中断本次传输并启用本地快照保护".into();
@@ -511,7 +667,7 @@ pub(super) async fn sync_data_hub(State(state): State<AppState>) -> Result<Json<
     }
 
     // 若已配置 SparkData API Key，使用官方合法路由 `/v1/data-readiness` 验活密钥，并并发按模块真实探测订阅权限
-    // （未开通模块归类为「未开通」，不误报为红色传输故障；仅 401/429/5xx/超时/断网触发故障告警）
+    // 铁律：HTTP 401/403 鉴权失败时严禁再塞 `basic` 冒充 1/8，必须置 `probed_unlocked = Some(vec![])`（0/8 红灯）！
     let mut probed_unlocked: Option<Vec<String>> = if market_cfg {
         None
     } else {
@@ -525,7 +681,7 @@ pub(super) async fn sync_data_hub(State(state): State<AppState>) -> Result<Json<
     if live_ok && let Some(ref key) = state.config.market_key {
         let auth_url = format!("{}/v1/data-readiness", state.config.market_base);
         match tokio::time::timeout(
-            probe_timeout,
+            step_timeout,
             state
                 .config
                 .market_client
@@ -546,7 +702,7 @@ pub(super) async fn sync_data_hub(State(state): State<AppState>) -> Result<Json<
                     let bearer = key.clone();
                     async move {
                         let res = tokio::time::timeout(
-                            probe_timeout,
+                            step_timeout,
                             client
                                 .post(&op_url)
                                 .bearer_auth(&bearer)
@@ -566,15 +722,12 @@ pub(super) async fn sync_data_hub(State(state): State<AppState>) -> Result<Json<
                         Ok(Ok(r)) => {
                             let st = r.status().as_u16();
                             if (200..300).contains(&st) || st == 400 {
-                                // 鉴权已放行（400 为探测占位参数在参数校验层拦截，0 外部回源与 0 额度消耗）
                                 unlocked_now.push(mod_code.to_owned());
                             } else if st == 403 {
-                                // 该模块当前账号未订阅，诚实归类为未开通（不计入红色故障）
+                                // 该模块当前账号未订阅，诚实归类为未开通（局部权限黄灯）
                             } else if st == 401 {
                                 any_auth_401 = true;
-                                if paid_enabled.iter().any(|c| c == mod_code) {
-                                    failed_modules.push(mod_code.to_owned());
-                                }
+                                failed_modules.push(mod_code.to_owned());
                             } else {
                                 all_modules_resolved = false;
                                 if paid_enabled.iter().any(|c| c == mod_code) {
@@ -600,7 +753,10 @@ pub(super) async fn sync_data_hub(State(state): State<AppState>) -> Result<Json<
                     let (ec, em) = classify_http_fault(401);
                     error_code = ec.into();
                     error_message = em;
-                    probed_unlocked = Some(vec!["basic".into()]);
+                    if failed_modules.is_empty() {
+                        failed_modules.push("basic".into());
+                    }
+                    probed_unlocked = Some(Vec::new());
                 } else if all_modules_resolved {
                     probed_unlocked = Some(unlocked_now);
                 }
@@ -610,8 +766,8 @@ pub(super) async fn sync_data_hub(State(state): State<AppState>) -> Result<Json<
                 let (ec, em) = classify_http_fault(st);
                 error_code = ec.into();
                 error_message = em;
-                if st == 401 {
-                    probed_unlocked = Some(vec!["basic".into()]);
+                if st == 401 || st == 403 {
+                    probed_unlocked = Some(Vec::new());
                 }
                 if paid_enabled.is_empty() {
                     failed_modules.push("basic".into());
@@ -620,9 +776,11 @@ pub(super) async fn sync_data_hub(State(state): State<AppState>) -> Result<Json<
                 }
             }
             _ => {
-                if !paid_enabled.is_empty() {
-                    error_code = "auth_probe_failed".into();
-                    error_message = "鉴权数据通道连接中断，请检查网络或 API Key 配置".into();
+                error_code = "auth_probe_failed".into();
+                error_message = "鉴权数据通道连接中断，请检查网络或 API Key 配置".into();
+                if paid_enabled.is_empty() {
+                    failed_modules.push("basic".into());
+                } else {
                     failed_modules.extend(paid_enabled.clone());
                 }
             }
@@ -640,9 +798,11 @@ pub(super) async fn sync_data_hub(State(state): State<AppState>) -> Result<Json<
     let hub_state = if is_fault { "fault" } else { "idle" };
     let sync_val = json!({
         "last_sync": ts,
+        "last_tested_at": ts,
+        "tested": true,
         "state": hub_state,
         "status": hub_state,
-        "latency_ms": elapsed_ms.max(12),
+        "latency_ms": elapsed_ms.max(1),
         "live_online": live_ok && !is_fault,
         "live_rows": live_rows,
         "rows_cached": live_rows,
@@ -652,15 +812,15 @@ pub(super) async fn sync_data_hub(State(state): State<AppState>) -> Result<Json<
         "mode": mode
     });
     let copy = sync_val.clone();
-    let mut full_hub = store_of(&state)
+    let mut full_hub = store_of(state)
         .run(move |db| {
             ensure_seeded(db)?;
             if let Some(ref unlocked_list) = probed_unlocked {
                 set_kv(db, "unlocked_hub_modules", &json!(unlocked_list))?;
-                // 同步清理已启用列表中未开通的模块，避免未开通模块误挂在已启用通道上
+                // 同步清理已启用列表中未开通的模块；401 (0/8) 时不伪造塞入 basic
                 let mut cur_enabled = load_enabled_hub_modules(db, market_cfg)?;
-                cur_enabled.retain(|c| c == "basic" || unlocked_list.iter().any(|u| u == c));
-                if cur_enabled.is_empty() {
+                cur_enabled.retain(|c| unlocked_list.iter().any(|u| u == c));
+                if cur_enabled.is_empty() && unlocked_list.iter().any(|u| u == "basic") {
                     cur_enabled.push("basic".into());
                 }
                 set_kv(db, "enabled_hub_modules", &json!(cur_enabled))?;
@@ -683,13 +843,39 @@ pub(super) async fn sync_data_hub(State(state): State<AppState>) -> Result<Json<
             build_data_hub_payload(db, market_cfg)
         })
         .await?;
-    // 兼顾顶层直接读取 sync 字段与完整 data_hub 字段
     if let Some(obj) = full_hub.as_object_mut()
         && let Some(sync_obj) = sync_val.as_object()
     {
         for (k, v) in sync_obj {
             obj.insert(k.clone(), v.clone());
         }
+    }
+    Ok(full_hub)
+}
+
+/// 真实执行 SparkData 数据源传输校验，并在连通正常后自动联动刷新 `symbol_pool` 最新行情。
+pub(super) async fn sync_data_hub(State(state): State<AppState>) -> Result<Json<Value>, AppError> {
+    let mut full_hub = run_data_hub_sync_core(&state, 8).await?;
+    let pool_items = if full_hub["live_online"].as_bool() == Some(true) {
+        match refresh_symbol_pool_quotes_core(&state).await {
+            Ok(refreshed) => refreshed["items"].clone(),
+            Err(_) => {
+                let list = store_of(&state)
+                    .run(|db| load_symbol_pool(db))
+                    .await
+                    .unwrap_or_default();
+                serde_json::to_value(list).unwrap_or_else(|_| json!([]))
+            }
+        }
+    } else {
+        let list = store_of(&state)
+            .run(|db| load_symbol_pool(db))
+            .await
+            .unwrap_or_default();
+        serde_json::to_value(list).unwrap_or_else(|_| json!([]))
+    };
+    if let Some(obj) = full_hub.as_object_mut() {
+        obj.insert("symbol_pool".into(), pool_items);
     }
     Ok(Json(full_hub))
 }
@@ -1106,8 +1292,9 @@ pub(super) async fn enrich_bars_with_live_pit_factors(
     let mut val_rows = Vec::new();
     let mut fin_rows = Vec::new();
 
+    let dot_sym = crate::market::exchange_dot_symbol(sym);
     if modules.iter().any(|m| m == "valuation") {
-        let body = json!({ "parameters": { "stockObject": [sym] } });
+        let body = json!({ "parameters": { "stockObject": [dot_sym.clone()] } });
         if let Ok(resp) = crate::data_gateway::request(
             &state.config,
             "/v1/data/operations/StockValueAnalysis",
@@ -1120,7 +1307,7 @@ pub(super) async fn enrich_bars_with_live_pit_factors(
         }
     }
     if modules.iter().any(|m| m == "financial") {
-        let body = json!({ "parameters": { "stockObject": [sym] } });
+        let body = json!({ "parameters": { "stockObject": [dot_sym] } });
         if let Ok(resp) = crate::data_gateway::request(
             &state.config,
             "/v1/data/operations/FinancialStatement",

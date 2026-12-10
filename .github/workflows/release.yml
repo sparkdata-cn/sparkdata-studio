@@ -49,14 +49,17 @@ jobs:
             target: linux-x86_64
             bin_name: sparkdata-studio
             ext: tar.gz
+            cargo_features: ""
           - os: macos-latest
             target: macos-arm64
             bin_name: sparkdata-studio
             ext: tar.gz
+            cargo_features: "--features desktop-window"
           - os: windows-latest
             target: windows-x86_64
             bin_name: sparkdata-studio.exe
             ext: zip
+            cargo_features: "--features desktop-window"
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -70,7 +73,7 @@ jobs:
         env:
           SPARKDATA_EMBED_WEB: "1"
           RUSTFLAGS: "--remap-path-prefix=${{ github.workspace }}=/studio"
-        run: cargo build --release --bin sparkdata-studio
+        run: cargo build --release ${{ matrix.cargo_features }} --bin sparkdata-studio
       - name: Package bundle (Unix)
         if: runner.os != 'Windows'
         run: |

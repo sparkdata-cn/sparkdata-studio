@@ -178,21 +178,214 @@ class StudioPalette {
 
 /// 策略卡典藏深色常驻配色（浅色主题下严格与深色主题保持一致！）。
 class StrategyCardTheme {
+  // 👑 王冠 SSS（紫金双辉神话卡底）
+  static const Color crownBgTop = Color(0xFF211330);
+  static const Color crownBgMid = Color(0xFF131120);
+  static const Color crownBgBot = Color(0xFF0E1324);
+
+  // ✦ SSS 传说（黑金全息流光卡底）
   static const Color sssBgTop = Color(0xFF1E1A11);
   static const Color sssBgMid = Color(0xFF121217);
   static const Color sssBgBot = Color(0xFF16131D);
-  static const Color sBgTop = Color(0xFF10243C);
-  static const Color sBgBot = Color(0xFF0E182B);
+
+  // ◆ SS 史诗（幻紫星云电镀卡底）
+  static const Color ssBgTop = Color(0xFF1B1333);
+  static const Color ssBgMid = Color(0xFF121428);
+  static const Color ssBgBot = Color(0xFF0D182C);
+
+  // ◈ S 稀有（翡翠晶钻深绿卡底）
+  static const Color sBgTop = Color(0xFF0E2625);
+  static const Color sBgBot = Color(0xFF0C1829);
+
+  // A 精良（钴蓝冰晶金属卡底）
+  static const Color aBgTop = Color(0xFF132542);
+  static const Color aBgBot = Color(0xFF0E1A30);
   static const Color aBg = Color(0xFF162440);
+
+  // B 原坯（冷钢磨砂灰暗蓝卡底）
+  static const Color bBgTop = Color(0xFF161E2B);
+  static const Color bBgBot = Color(0xFF0F1520);
+  static const Color bBg = Color(0xFF131A26);
+
   static const Color archBg = Color(0xFF0D1628);
   static const Color artFrameDark = Color(0xA8070D19);
   static const Color sssTitle = Color(0xFFFEFCE8);
   static const Color sssGold = Color(0xFFFDE047);
+  static const Color ssTitle = Color(0xFFF3E8FF);
+  static const Color ssViolet = Color(0xFFD8B4FE);
+  static const Color aIceBlue = Color(0xFF93C5FD);
+  static const Color bSteel = Color(0xFF94A3B8);
   static const Color textPrimary = Color(0xFFF1F5FF);
   static const Color textSecondary = Color(0xFFA5B8D6);
   static const Color textMuted = Color(0xFF7087AC);
   static const Color emeraldBright = Color(0xFF34D399);
   static const Color amberBright = Color(0xFFFBBF24);
+}
+
+/// 全站统一 6 阶稀有度规范（`B / A / S / SS / SSS / 👑 王冠 SSS`），供全站 9 页面同源调用。
+class StrategyTierSpec {
+  static String normalize(dynamic rawTier, {bool isCrown = false, bool isArchived = false}) {
+    if (isArchived) return 'ARCH';
+    final t = '${rawTier ?? 'B'}'.trim().toUpperCase();
+    if (t == 'ARCH' || t == 'ARCHIVED') return 'ARCH';
+    if (t == 'SSS' && isCrown) return 'CROWN';
+    if (t == 'CROWN') return 'CROWN';
+    if (t == 'SSS' || t == 'SS' || t == 'S' || t == 'A' || t == 'B') return t;
+    return 'B';
+  }
+
+  static String fullLabel(dynamic rawTier, {bool isCrown = false, bool isArchived = false}) {
+    return switch (normalize(rawTier, isCrown: isCrown, isArchived: isArchived)) {
+      'CROWN' => '👑 王冠 SSS',
+      'SSS' => '✦ SSS 传说',
+      'SS' => '◆ SS 史诗',
+      'S' => '◈ S 稀有',
+      'A' => 'A 精良',
+      'B' => 'B 原坯',
+      _ => '已归档',
+    };
+  }
+
+  static String shortLabel(dynamic rawTier, {bool isCrown = false, bool isArchived = false}) {
+    return switch (normalize(rawTier, isCrown: isCrown, isArchived: isArchived)) {
+      'CROWN' => '👑 王冠 SSS',
+      'SSS' => '✦ SSS',
+      'SS' => '◆ SS',
+      'S' => '◈ S',
+      'A' => 'A 精良',
+      'B' => 'B 原坯',
+      _ => '已归档',
+    };
+  }
+
+  static String miniTagTone(dynamic rawTier, {bool isCrown = false, bool isArchived = false}) {
+    return switch (normalize(rawTier, isCrown: isCrown, isArchived: isArchived)) {
+      'CROWN' || 'SSS' => 'gold',
+      'SS' => 'violet',
+      'S' => 'green',
+      'A' => 'cyan',
+      _ => 'muted',
+    };
+  }
+
+  static Color accentColor(StudioPalette p, dynamic rawTier, {bool isCrown = false, bool isArchived = false}) {
+    return switch (normalize(rawTier, isCrown: isCrown, isArchived: isArchived)) {
+      'CROWN' => p.isDark ? const Color(0xFFE879F9) : p.violet,
+      'SSS' => p.gold,
+      'SS' => p.violet,
+      'S' => p.emerald,
+      'A' => p.cyan,
+      _ => p.textMuted,
+    };
+  }
+
+  static Color cardSparkColor(dynamic rawTier, {bool isCrown = false, bool isArchived = false}) {
+    return switch (normalize(rawTier, isCrown: isCrown, isArchived: isArchived)) {
+      'CROWN' => const Color(0xFFE879F9),
+      'SSS' => const Color(0xFFFACC15),
+      'SS' => const Color(0xFFC084FC),
+      'S' => const Color(0xFF34D399),
+      'A' => const Color(0xFF60A5FA),
+      'B' => const Color(0xFF94A3B8),
+      _ => const Color(0xFF64748B),
+    };
+  }
+
+  static String unlockTooltip(String slotKey, {bool isCrown = false}) {
+    final key = isCrown ? 'CROWN' : slotKey.toUpperCase();
+    return switch (key) {
+      'B' => 'B 原坯：通过 AST 安全沙箱 + 零未来函数校验，或从外部/社区导入尚未在本机实测验真的初始策略卡',
+      'A' => 'A 精良：过闸 ≥ 4/6，且年化 ≥ 5.0%、OOS 夏普 ≥ 0.70、最大回撤 ≤ 16.0%（放宽官方基准闸门封顶最高 A 级）',
+      'S' => '◈ S 稀有：6 道官方基准闸门 100% 闭合通过（OOS 夏普 ≥ 1.10、年化 ≥ 8.0%、回撤 ≤ 12.0%、相关性 ≤ 0.45、DSR ≥ 0.55、成交 ≥ 4 笔）',
+      'SS' => '◆ SS 史诗：真实 SparkData 行情 + 样本 ≥ 180 根 + 成交 ≥ 6 笔 + 参数 ≤ 6 + OOS 夏普 ≥ 1.50 + 年化 ≥ 14.0% + 回撤 ≤ 9.5% + DSR ≥ 0.72 + WF 最弱折 ≥ 0.65',
+      'SSS' => '✦ SSS 传说：真实 SparkData 行情 + 样本 ≥ 240 根 + 成交 ≥ 10 笔 + 参数 ≤ 5 + OOS 夏普 ≥ 1.95 + 年化 ≥ 20.0% + 回撤 ≤ 7.5% + DSR ≥ 0.85 + WF 最弱折 ≥ 1.00 + 弱市抗跌 ≤ 7.5%',
+      'CROWN' => '👑 王冠 SSS：仅限 SSS 传说卡投入本机影子盘完成 30 个真实交易日盘后连续孵化且回撤守住 -12% 后自动加冕（S/SS 满 30 日获 🏅 30日实证勋章）',
+      _ => '',
+    };
+  }
+
+  /// 为缺少后端 `tier_report` 的既有卡片动态构建客观晋升雷达诊断数据。
+  static Map<String, dynamic> resolveTierReport(Map<String, dynamic> card) {
+    final existing = card['tier_report'];
+    if (existing is Map<String, dynamic> && existing['tier'] != null) {
+      return existing;
+    }
+    final isCrown = card['tier'] == 'SSS' && card['crown_verified'] == true;
+    final norm = normalize(card['tier'], isCrown: isCrown, isArchived: card['status'] == 'ARCHIVED');
+    final cagr = (card['cagr'] as num? ?? card['cagr_pct'] as num? ?? 0.0).toDouble();
+    final sharpe = (card['oos_sharpe'] as num? ?? 0.0).toDouble();
+    final ddAbs = (card['max_dd'] as num? ?? card['max_drawdown_pct'] as num? ?? 0.0).toDouble().abs();
+    final corr = (card['corr'] as num? ?? card['corr_estimate'] as num? ?? 0.35).toDouble();
+    final params = (card['params'] as num? ?? card['params_count'] as num? ?? card['param_count'] as num? ?? 3).toInt();
+    final incDays = (card['incubation_days'] as num? ?? 0).toInt();
+
+    final missing = <String>[];
+    String nextTier = '';
+    int score = 45;
+
+    if (norm == 'B') {
+      nextTier = 'A';
+      score = 35;
+      if (sharpe < 0.70) missing.add('OOS 夏普 ${sharpe.toStringAsFixed(2)} / 0.70（差 +${(0.70 - sharpe).toStringAsFixed(2)}）');
+      if (cagr < 5.0) missing.add('年化收益 ${cagr.toStringAsFixed(1)}% / 5.0%（差 +${(5.0 - cagr).toStringAsFixed(1)}%）');
+      if (ddAbs > 16.0 || ddAbs == 0.0) {
+        if (ddAbs > 16.0) missing.add('最大回撤 -${ddAbs.toStringAsFixed(1)}% / -16.0%（需收窄 ${(ddAbs - 16.0).toStringAsFixed(1)}%）');
+      }
+      if (missing.isEmpty) missing.add('需在本机真实行情沙箱完成完整回测验真以晋升 A / S 级');
+    } else if (norm == 'A') {
+      nextTier = 'S';
+      score = 56;
+      if (sharpe < 1.10) missing.add('OOS 夏普 ${sharpe.toStringAsFixed(2)} / 1.10（差 +${(1.10 - sharpe).toStringAsFixed(2)}）');
+      if (cagr < 8.0) missing.add('年化收益 ${cagr.toStringAsFixed(1)}% / 8.0%（差 +${(8.0 - cagr).toStringAsFixed(1)}%）');
+      if (ddAbs > 12.0) missing.add('最大回撤 -${ddAbs.toStringAsFixed(1)}% / -12.0%（需压缩 ${(ddAbs - 12.0).toStringAsFixed(1)}%）');
+      if (corr > 0.45) missing.add('相关性 ${corr.toStringAsFixed(2)} / 0.45（需降低 ${(corr - 0.45).toStringAsFixed(2)}）');
+      if (missing.isEmpty) missing.add('需保持 6 道官方基准闸门全闭合且 DSR ≥ 0.55、成交 ≥ 4 笔');
+    } else if (norm == 'S') {
+      nextTier = 'SS';
+      score = 74;
+      if (sharpe < 1.50) missing.add('OOS 夏普 ${sharpe.toStringAsFixed(2)} / 1.50（差 +${(1.50 - sharpe).toStringAsFixed(2)}）');
+      if (cagr < 14.0) missing.add('年化收益 ${cagr.toStringAsFixed(1)}% / 14.0%（差 +${(14.0 - cagr).toStringAsFixed(1)}%）');
+      if (ddAbs > 9.5) missing.add('最大回撤 -${ddAbs.toStringAsFixed(1)}% / -9.5%（需压缩 ${(ddAbs - 9.5).toStringAsFixed(1)}%）');
+      if (corr > 0.38) missing.add('相关性 ${corr.toStringAsFixed(2)} / 0.38（需降低 ${(corr - 0.38).toStringAsFixed(2)}）');
+      if (params > 6) missing.add('自由参数 $params 个 / ≤6 个（需精简 ${params - 6} 个）');
+      if (missing.isEmpty) missing.add('需满足真实行情样本 ≥180 根、DSR ≥ 0.72 且 Walk-Forward 最弱折夏普 ≥ 0.65');
+    } else if (norm == 'SS') {
+      nextTier = 'SSS';
+      score = 88;
+      if (sharpe < 1.95) missing.add('OOS 夏普 ${sharpe.toStringAsFixed(2)} / 1.95（差 +${(1.95 - sharpe).toStringAsFixed(2)}）');
+      if (cagr < 20.0) missing.add('年化收益 ${cagr.toStringAsFixed(1)}% / 20.0%（差 +${(20.0 - cagr).toStringAsFixed(1)}%）');
+      if (ddAbs > 7.5) missing.add('最大回撤 -${ddAbs.toStringAsFixed(1)}% / -7.5%（需压缩 ${(ddAbs - 7.5).toStringAsFixed(1)}%）');
+      if (corr > 0.30) missing.add('相关性 ${corr.toStringAsFixed(2)} / 0.30（需降低 ${(corr - 0.30).toStringAsFixed(2)}）');
+      if (params > 5) missing.add('自由参数 $params 个 / ≤5 个（需精简 ${params - 5} 个）');
+      if (missing.isEmpty) missing.add('需满足样本 ≥240 根、DSR ≥ 0.85、WF 最弱折 ≥ 1.00 及弱市回调段回撤 ≤ 7.5%');
+    } else if (norm == 'SSS') {
+      nextTier = '👑 王冠 SSS';
+      score = 96;
+      final remDays = (30 - incDays).clamp(0, 30);
+      if (remDays > 0) {
+        missing.add('本机影子盘真实盘后连续孵化 $incDays / 30 交易日（尚需 $remDays 日且期间回撤守住 -12%）');
+      }
+    } else if (norm == 'CROWN') {
+      nextTier = '';
+      score = 100;
+    }
+
+    final name = '${card['name'] ?? '当前策略'}';
+    final hint = nextTier.isNotEmpty && norm != 'SSS' && norm != 'CROWN'
+        ? '基于策略「$name」现有核心逻辑定向升级冲刺 $nextTier 级：${missing.take(3).join('；')}，同时严禁引入未来函数并控制参数精简。'
+        : '';
+
+    return <String, dynamic>{
+      'tier': norm == 'CROWN' ? 'SSS' : norm,
+      'next_tier': nextTier,
+      'tier_score': score,
+      'is_real_data': card['data_source'] != 'synthetic_demo',
+      'strict_eligible': true,
+      'cap_reason': '',
+      'missing_requirements': missing,
+      'upgrade_prompt_hint': hint,
+    };
+  }
 }
 
 ThemeData buildStudioTheme(bool isDark) {
@@ -397,10 +590,20 @@ class StudioBtn extends StatelessWidget {
         fg = p.gold;
         border = p.goldLine;
         break;
+      case 'amber':
+        bg = p.amberSoft;
+        fg = p.amber;
+        border = p.amberLine;
+        break;
       case 'coral':
         bg = p.coralSoft;
         fg = p.coral;
         border = p.coralLine;
+        break;
+      case 'ghost':
+        bg = Colors.transparent;
+        fg = p.textSecondary;
+        border = p.borderSubtle;
         break;
     }
     return Material(

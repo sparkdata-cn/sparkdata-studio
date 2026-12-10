@@ -309,6 +309,11 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
                                       overflow: TextOverflow.ellipsis,
                                       style: TextStyle(fontSize: 10.6, color: p.textSecondary, height: 1.4),
                                     ),
+                                    const SizedBox(height: 3),
+                                    Text(
+                                      '透明说明：应用运行期间到点自动幂等结算；关窗后零后台 API 消耗，下次盘后打开点击顶栏「🗓 盘后结算」即可一键补齐已收盘交易日。',
+                                      style: TextStyle(fontSize: 10.0, color: p.textMuted, height: 1.36),
+                                    ),
                                   ],
                                 ),
                               ),
@@ -361,7 +366,7 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
                               ),
                               const SizedBox(height: 12),
                               if (_tab == 0)
-                                _buildPositionsTable(p, positions, upCol, dnCol)
+                                _buildPositionsTable(p, s, positions, upCol, dnCol)
                               else if (_tab == 1)
                                 _buildOrdersTable(p, s, orders, upCol, upSoft, dnCol, dnSoft)
                               else if (_tab == 2)
@@ -502,10 +507,10 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
     );
   }
 
-  Widget _buildPositionsTable(StudioPalette p, List<JsonMap> positions, Color upCol, Color dnCol) {
+  Widget _buildPositionsTable(StudioPalette p, StudioStore s, List<JsonMap> positions, Color upCol, Color dnCol) {
     return Column(
       children: [
-        _tableHeader(p, const ['标的与代码', '归属策略卡', '持仓股数', '现价 / 成本', '浮动盈亏', '追踪止损'], const [24, 22, 13, 17, 13, 11]),
+        _tableHeader(p, const ['标的与代码', '归属策略卡', '持仓股数', '现价 / 成本', '浮动盈亏', '追踪止损'], const [24, 23, 12, 17, 13, 11]),
         ...positions.map((pos) {
           final lastP = (pos['last_price'] as num?)?.toDouble() ?? 3.98;
           final avgC = (pos['avg_cost'] as num?)?.toDouble() ?? 3.74;
@@ -514,8 +519,36 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
               ? '${pos['pnl_pct']}'
               : '${computedPct >= 0 ? '+' : ''}${computedPct.toStringAsFixed(2)}%';
           final isNeg = pos['is_neg'] == true || pnlStr.startsWith('-');
-          final strat = '${pos['strategy'] ?? pos['strategy_name'] ?? '✦ SSS 轮动 v2'}';
-          final tone = strat.contains('SSS') ? 'gold' : 'green';
+
+          // 彻底清理假兜底策略名，按真实绑定策略卡或记录解析 6 阶徽标与 30日实证
+          final stratId = '${pos['strategy_id'] ?? ''}'.trim();
+          final rawStratName = '${pos['strategy'] ?? pos['strategy_name'] ?? ''}'.trim();
+          final matchedCard = s.strategies.where((c) {
+            if (stratId.isNotEmpty && '${c['id']}' == stratId) return true;
+            if (rawStratName.isNotEmpty && rawStratName.contains('${c['name']}')) return true;
+            return false;
+          }).firstOrNull;
+          String stratLabel;
+          String tone;
+          if (matchedCard != null) {
+            final t = StrategyTierSpec.normalize('${matchedCard['tier'] ?? 'B'}');
+            final isCrown = t == 'SSS' && matchedCard['crown_verified'] == true;
+            final incDays = (matchedCard['incubation_days'] as num? ?? 0).toInt();
+            final proven = !isCrown && (matchedCard['proven_30d'] == true || ((t == 'S' || t == 'SS') && incDays >= 30));
+            stratLabel = '${StrategyTierSpec.shortLabel(t, isCrown: isCrown)}${proven ? '·🏅30d' : ''} ${matchedCard['name']}';
+            tone = StrategyTierSpec.miniTagTone(t, isCrown: isCrown);
+          } else if (rawStratName.isNotEmpty) {
+            stratLabel = rawStratName;
+            tone = rawStratName.contains('SSS')
+                ? 'gold'
+                : (rawStratName.contains('SS')
+                    ? 'violet'
+                    : (rawStratName.contains('S') ? 'green' : 'cyan'));
+          } else {
+            stratLabel = '未绑定策略';
+            tone = 'muted';
+          }
+
           final sym = '${pos['code'] ?? pos['symbol'] ?? ''}';
           final shortCode = sym.contains(':') ? sym.split(':').last : sym;
           final priceCost = pos['price_cost'] != null
@@ -537,8 +570,8 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
                     ],
                   ),
                 ),
-                Expanded(flex: 22, child: Align(alignment: Alignment.centerLeft, child: MiniTag.tone(p, strat, tone))),
-                Expanded(flex: 13, child: Text('${pos['qty'] ?? pos['shares'] ?? '5,000'}', textAlign: TextAlign.right, style: TextStyle(fontSize: 12, color: p.textPrimary, fontFeatures: const [FontFeature.tabularFigures()]))),
+                Expanded(flex: 23, child: Align(alignment: Alignment.centerLeft, child: MiniTag.tone(p, stratLabel, tone))),
+                Expanded(flex: 12, child: Text('${pos['qty'] ?? pos['shares'] ?? '5,000'}', textAlign: TextAlign.right, style: TextStyle(fontSize: 12, color: p.textPrimary, fontFeatures: const [FontFeature.tabularFigures()]))),
                 Expanded(flex: 17, child: Text(priceCost, textAlign: TextAlign.right, style: TextStyle(fontSize: 12, color: p.textPrimary, fontFeatures: const [FontFeature.tabularFigures()]))),
                 Expanded(flex: 13, child: Text(pnlStr, textAlign: TextAlign.right, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: isNeg ? dnCol : upCol, fontFeatures: const [FontFeature.tabularFigures()]))),
                 Expanded(flex: 11, child: Text('$stopVal', textAlign: TextAlign.right, style: TextStyle(fontSize: 12, color: p.textSecondary, fontFeatures: const [FontFeature.tabularFigures()]))),
@@ -1250,10 +1283,18 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
                           border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
                         ),
                         items: strategies
-                            .map((st) => DropdownMenuItem<String>(
-                                  value: '${st['id']}',
-                                  child: Text('${st['tier'] ?? 'S'} · ${st['name'] ?? st['id']}', overflow: TextOverflow.ellipsis),
-                                ))
+                            .map((st) {
+                              final t = StrategyTierSpec.normalize('${st['tier'] ?? 'B'}');
+                              final crown = t == 'SSS' && st['crown_verified'] == true;
+                              final proven = !crown && st['proven_30d'] == true;
+                              return DropdownMenuItem<String>(
+                                value: '${st['id']}',
+                                child: Text(
+                                  '${StrategyTierSpec.shortLabel(t, isCrown: crown)}${proven ? ' · 🏅30日实证' : ''} · ${st['name'] ?? st['id']}',
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              );
+                            })
                             .toList(),
                         onChanged: (v) async {
                           if (v == null) return;

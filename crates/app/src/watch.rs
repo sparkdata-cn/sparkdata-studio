@@ -635,13 +635,8 @@ async fn tick(app: &AppState, mode: u8) -> Result<(), AppError> {
         }
     };
     let normal_fetch = async {
-        if fetch_quotes {
-            market::fetch(
-                &app.config,
-                "/v1/market-data/quotes/latest",
-                &[("symbols", ids.join(","))],
-            )
-            .await
+        if fetch_quotes && !app.is_api_frozen() {
+            market::fetch_quotes_via_session_bars(&app.config, &ids, now, true, true).await
         } else {
             Ok(json!({"data":[]}))
         }

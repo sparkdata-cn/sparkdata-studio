@@ -1,7 +1,7 @@
 name: sparkdata_studio
 description: SparkData Studio — local-first open-source A-share market research and AI workbench.
 publish_to: none
-version: 0.18.0+20
+version: 0.19.0+21
 environment:
   sdk: '>=3.4.0 <4.0.0'
 dependencies:

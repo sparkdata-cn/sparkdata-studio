@@ -381,7 +381,7 @@ extension _AiLabArena on _AiLabPageState {
                       Tooltip(
                         message: isOpen
                             ? '当前为「大门敞开」状态（闯关跳过）；点击重新闭合恢复校验'
-                            : '点击设为「大门敞开」（闯关跳过本关；放宽官方基准将触发 SSS 公平性封顶）',
+                            : '点击设为「大门敞开」（闯关跳过本关；放宽官方基准将触发公平性封顶最高 A 级）',
                         child: InkWell(
                           onTap: () => s.toggleGateOpen('${g['id']}'),
                           borderRadius: BorderRadius.circular(6),
@@ -599,34 +599,39 @@ extension _AiLabArena on _AiLabPageState {
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                            decoration: BoxDecoration(
-                              gradient: unlockedWin
-                                  ? const LinearGradient(colors: [Color(0xFFFEF08A), Color(0xFFEAB308)])
-                                  : null,
-                              color: unlockedWin
-                                  ? null
-                                  : (hasRun && !allPassed ? const Color(0x33F43F5E) : const Color(0x22FFFFFF)),
-                              borderRadius: BorderRadius.circular(99),
-                            ),
-                            child: Text(
-                              unlockedWin
-                                  ? '🏆 $tier 过闸晋级'
-                                  : (hasRun && !allPassed ? '💥 拦截未入库' : '🔒 终极过关卡'),
-                              style: TextStyle(
-                                fontSize: 10.4,
-                                fontWeight: FontWeight.w900,
+                          Flexible(
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 7.5, vertical: 3),
+                              decoration: BoxDecoration(
+                                gradient: unlockedWin
+                                    ? const LinearGradient(colors: [Color(0xFFFEF08A), Color(0xFFEAB308)])
+                                    : null,
                                 color: unlockedWin
-                                    ? const Color(0xFF1C1403)
-                                    : (hasRun && !allPassed ? const Color(0xFFFDA4AF) : const Color(0xFFCBD5E1)),
+                                    ? null
+                                    : (hasRun && !allPassed ? const Color(0x33F43F5E) : const Color(0x22FFFFFF)),
+                                borderRadius: BorderRadius.circular(99),
+                              ),
+                              child: Text(
+                                unlockedWin
+                                    ? '🏆 ${StrategyTierSpec.shortLabel(tier)} 晋级'
+                                    : (hasRun && !allPassed ? '💥 拦截未入库' : '🔒 终极过关卡'),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 10.2,
+                                  fontWeight: FontWeight.w900,
+                                  color: unlockedWin
+                                      ? const Color(0xFF1C1403)
+                                      : (hasRun && !allPassed ? const Color(0xFFFDA4AF) : const Color(0xFFCBD5E1)),
+                                ),
                               ),
                             ),
                           ),
+                          const SizedBox(width: 4),
                           Text(
-                            hasRun ? '$passedCnt/$totalCnt 过闸' : (sssEligible ? '最高 SSS' : '最高 S 级'),
+                            hasRun ? '$passedCnt/$totalCnt 过闸' : (sssEligible ? '最高 SSS' : '最高 A 级'),
                             style: TextStyle(
-                              fontSize: 10.4,
+                              fontSize: 10.2,
                               fontWeight: FontWeight.w700,
                               color: unlockedWin
                                   ? const Color(0xFFFEF08A)
@@ -653,8 +658,8 @@ extension _AiLabArena on _AiLabPageState {
                             : (hasRun
                                 ? '本轮未突破全部闭合硬闸门，禁止铸卡入库'
                                 : (sssEligible
-                                    ? '全闸通过即高闪点亮，冲击 SSS 级入库'
-                                    : '当前考场含${openCnt > 0 ? '$openCnt道敞开/' : ''}放宽项，封顶最高 S 级')),
+                                    ? '全闸通过保底定 S，高夏普低回撤直晋 SS / SSS'
+                                    : '当前考场含${openCnt > 0 ? '$openCnt道敞开/' : ''}放宽项，公平性封顶最高 A 级')),
                         style: TextStyle(
                           fontSize: 10.4,
                           height: 1.4,

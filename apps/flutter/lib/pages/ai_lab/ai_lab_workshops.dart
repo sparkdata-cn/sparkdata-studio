@@ -388,8 +388,8 @@ extension _AiLabWorkshops on _AiLabPageState {
               if (res != null && canMint)
                 MiniTag.tone(
                   p,
-                  '评定：${res['suggested_tier']} 级',
-                  res['suggested_tier'] == 'SSS' ? 'gold' : (res['suggested_tier'] == 'S' ? 'green' : 'cyan'),
+                  '评定：${StrategyTierSpec.fullLabel('${res['suggested_tier'] ?? 'B'}')}',
+                  StrategyTierSpec.miniTagTone('${res['suggested_tier'] ?? 'B'}'),
                 ),
             ],
           ),
@@ -490,8 +490,8 @@ extension _AiLabWorkshops on _AiLabPageState {
                   Expanded(
                     child: Text(
                       committedId.isNotEmpty
-                          ? '手搓鉴定通过 · 评定「${res['suggested_tier']} 级」并已自动铸卡入库！（默认待启动 · 0% 配额）'
-                          : '手搓鉴定通过 · 客观评定为「${res['suggested_tier']} 级」（未勾选自动铸卡）',
+                          ? '手搓鉴定通过 · 评定「${StrategyTierSpec.fullLabel('${res['suggested_tier'] ?? 'B'}')}」并已自动铸卡入库！（默认待启动 · 0% 配额）'
+                          : '手搓鉴定通过 · 客观评定为「${StrategyTierSpec.fullLabel('${res['suggested_tier'] ?? 'B'}')}」（未勾选自动铸卡）',
                       style: TextStyle(fontSize: 12.2, fontWeight: FontWeight.w800, color: p.textPrimary),
                     ),
                   ),
@@ -567,7 +567,45 @@ extension _AiLabWorkshops on _AiLabPageState {
                 ),
               ],
             ),
-            const SizedBox(height: 11),
+            const SizedBox(height: 10),
+            Builder(
+              builder: (_) {
+                final hcTierReport = res['tier_report'] is JsonMap
+                    ? res['tier_report'] as JsonMap
+                    : StrategyTierSpec.resolveTierReport({
+                        ...out,
+                        'tier': res['suggested_tier'] ?? 'B',
+                        'cagr': out['cagr_pct'],
+                        'max_dd': out['max_drawdown_pct'],
+                      });
+                return TierPromotionRadar(
+                  p: p,
+                  compact: true,
+                  tierReport: hcTierReport,
+                  onSprintUpgrade: () {
+                    final nextTier = '${hcTierReport['next_tier'] ?? ''}'.trim();
+                    if (nextTier == '👑 王冠 SSS') {
+                      s.showToast('当前手搓卡已达 SSS 传说上限！前往策略资产库启动满 30 交易日孵化即可加冕王冠 SSS');
+                      return;
+                    }
+                    final hint = '${hcTierReport['upgrade_prompt_hint'] ?? ''}'.trim();
+                    final missing = (hcTierReport['missing_requirements'] as List?)
+                            ?.map((e) => '$e')
+                            .join('；') ??
+                        '';
+                    _update(() {
+                      _codeCtrl.text = _hcCodeCtrl.text;
+                      _chatCtrl.text = hint.isNotEmpty
+                          ? hint
+                          : '请基于我的手搓原创脚本定向攻克晋升 $nextTier 级的差值短板：$missing。保留核心逻辑，严禁未来函数。';
+                      _dnaMode = 'lego';
+                    });
+                    s.showToast('🔥 已携带手搓源码切入共创区，点击「▶ 送入闯关」即可让 AI 自动优化冲刺 $nextTier');
+                  },
+                );
+              },
+            ),
+            const SizedBox(height: 10),
             Wrap(
               spacing: 8,
               runSpacing: 7,
@@ -615,7 +653,7 @@ extension _AiLabWorkshops on _AiLabPageState {
                   const SizedBox(height: 8),
                   _traceRow(p, '③ 真实 A 股 T+1 / 涨跌停 / 停牌 / 滑点与佣金印花税撮合', '0 额度消耗', p.emerald),
                   const SizedBox(height: 8),
-                  _traceRow(p, '④ 6 重硬闸门 + DSR 客观定级（SSS / S / A）并 3D 翻牌铸卡入库', '🛠 手搓原创', p.gold),
+                  _traceRow(p, '④ 6 重硬闸门 + DSR 客观 6 阶定级（B / A / S / SS / SSS）并 3D 翻牌铸卡入库', '🛠 手搓原创', p.gold),
                 ],
               ),
             ),
@@ -1115,8 +1153,8 @@ extension _AiLabWorkshops on _AiLabPageState {
               if (res != null && canMint)
                 MiniTag.tone(
                   p,
-                  '评定：${res['suggested_tier']} 级',
-                  res['suggested_tier'] == 'SSS' ? 'gold' : (res['suggested_tier'] == 'S' ? 'green' : 'cyan'),
+                  '评定：${StrategyTierSpec.fullLabel('${res['suggested_tier'] ?? 'B'}')}',
+                  StrategyTierSpec.miniTagTone('${res['suggested_tier'] ?? 'B'}'),
                 ),
             ],
           ),
@@ -1255,6 +1293,19 @@ extension _AiLabWorkshops on _AiLabPageState {
                   ),
                 ),
               ],
+            ),
+            const SizedBox(height: 10),
+            TierPromotionRadar(
+              p: p,
+              compact: true,
+              tierReport: res['tier_report'] is JsonMap
+                  ? res['tier_report'] as JsonMap
+                  : StrategyTierSpec.resolveTierReport({
+                      ...out,
+                      'tier': res['suggested_tier'] ?? 'B',
+                      'cagr': out['cagr_pct'],
+                      'max_dd': out['max_drawdown_pct'],
+                    }),
             ),
           ] else ...[
             Container(

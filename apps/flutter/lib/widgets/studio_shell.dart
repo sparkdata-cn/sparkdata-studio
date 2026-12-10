@@ -25,11 +25,19 @@ class StudioShell extends StatelessWidget {
   Widget build(BuildContext context) {
     final s = store;
     final p = StudioPalette.of(s.isDark);
+
+    if (s.systemShutdownCompleted) {
+      return _buildShutdownCompletedScreen(p);
+    }
+
     final modules = objects(s.dataHub['modules']);
     final enabledCount = modules.where((m) => m['enabled'] == true).length;
     final litCount = modules.isEmpty ? 1 : enabledCount;
     final totalMod = modules.isEmpty ? 8 : modules.length;
-    final sssCnt = s.strategies.where((e) => e['tier'] == 'SSS').length;
+    final dsHealth = s.datasourceHealth;
+    final dsStatus = s.datasourceStatus;
+    final unlockedMod = (dsHealth['unlocked_count'] as num?)?.toInt() ?? 1;
+    final stratSum = s.strategySummaryBadge;
 
     return Scaffold(
       backgroundColor: p.canvas,
@@ -107,13 +115,17 @@ class StudioShell extends StatelessWidget {
                       1,
                       '⇶',
                       '数据枢纽',
-                      badge: s.dataHubState == 'fault'
-                          ? '故障'
-                          : (s.dataHubState == 'running' ? '运行' : '$litCount/$totalMod 亮'),
-                      tone: s.dataHubState == 'fault' ? 'red' : 'green',
+                      badge: s.dataHubState == 'running'
+                          ? '运行'
+                          : (dsStatus == 'red'
+                              ? '故障'
+                              : (dsStatus == 'green' ? '$unlockedMod/$totalMod 全通' : '$unlockedMod/$totalMod 开通')),
+                      tone: s.dataHubState == 'running'
+                          ? 'green'
+                          : (dsStatus == 'red' ? 'red' : (dsStatus == 'green' ? 'green' : 'amber')),
                     ),
                     _navItem(p, s, 2, '◎', 'AI 策略研究室', badge: 'DIY', tone: 'violet'),
-                    _navItem(p, s, 3, '✦', '策略资产库', badge: '$sssCnt SSS', tone: 'gold'),
+                    _navItem(p, s, 3, '✦', '策略资产库', badge: stratSum.text, tone: stratSum.tone),
                     _navItem(p, s, 4, '❖', '风控中心', badge: _circuitLevel(s), tone: _circuitLevel(s) == 'L0' ? 'green' : 'red'),
                     _navItem(p, s, 5, '⚡', '交易执行与账本', badge: '影子盘', tone: s.activeNav == 5 ? 'cyan' : 'muted'),
 
@@ -162,6 +174,12 @@ class StudioShell extends StatelessWidget {
                               ],
                             ),
                           ),
+                          const SizedBox(height: 6),
+                          _ShutdownFootButton(
+                            p: p,
+                            shuttingDown: s.systemShuttingDown,
+                            onTap: () => _confirmShutdownDialog(context, p, s),
+                          ),
                         ],
                       ),
                     ),
@@ -186,7 +204,7 @@ class StudioShell extends StatelessWidget {
                           Expanded(
                             child: SingleChildScrollView(
                               scrollDirection: Axis.horizontal,
-                              child: Row(children: _buildTopbarLeft(p, s, litCount, totalMod, sssCnt)),
+                              child: Row(children: _buildTopbarLeft(p, s, litCount, totalMod, unlockedMod, dsStatus, dsHealth)),
                             ),
                           ),
                           const SizedBox(width: 10),
@@ -469,10 +487,20 @@ class StudioShell extends StatelessWidget {
     return 'L0';
   }
 
-  List<Widget> _buildTopbarLeft(StudioPalette p, StudioStore s, int litCount, int totalMod, int sssCnt) {
+  List<Widget> _buildTopbarLeft(
+    StudioPalette p,
+    StudioStore s,
+    int litCount,
+    int totalMod,
+    int unlockedMod,
+    String dsStatus,
+    JsonMap dsHealth,
+  ) {
     final cbLv = _circuitLevel(s);
     final activeProfile = s.marketProfiles.where((m) => m['active'] == true).firstOrNull;
     final activeProfileName = '${activeProfile?['name'] ?? '中国市场 · ETF与股票'}';
+    final dsDotCol = dsStatus == 'green' ? p.emerald : (dsStatus == 'red' ? p.coral : p.amber);
+    final dsPillTone = dsStatus == 'green' ? 'live' : (dsStatus == 'red' ? 'coral' : 'amber');
     final marketPill = PopupMenuButton<String>(
       tooltip: '切换当前生效市场规则 Profile',
       color: p.surface,
@@ -515,11 +543,19 @@ class StudioShell extends StatelessWidget {
           _topPill(p, prefix: '🔒 ', strong: '实盘锁死', suffix: ' · 熔断 $cbLv', tone: cbLv == 'L0' ? 'default' : 'coral'),
         ];
       case 1:
-        final hubPill = s.dataHubState == 'fault'
-            ? _topPill(p, prefix: '数据枢纽：', strong: '故障', suffix: ' · 传输异常告警', tone: 'coral', dotColor: p.coral, pulse: true)
-            : (s.dataHubState == 'running'
-                ? _topPill(p, prefix: '数据枢纽：', strong: '运行', suffix: ' · 正在采集传输', tone: 'live', dotColor: p.emerald, pulse: true)
-                : _topPill(p, prefix: '数据枢纽：', strong: '静默', suffix: ' · 待命就绪', tone: 'live', dotColor: p.emerald, pulse: false));
+        final hubPill = s.dataHubState == 'running'
+            ? _topPill(p, prefix: '数据枢纽：', strong: '运行', suffix: ' · 正在采集传输', tone: 'live', dotColor: p.emerald, pulse: true)
+            : (dsStatus == 'red'
+                ? _topPill(p, prefix: '数据枢纽：', strong: '故障', suffix: ' · ${dsHealth['label'] ?? '传输异常告警'}', tone: 'coral', dotColor: p.coral, pulse: true)
+                : _topPill(
+                    p,
+                    prefix: '数据枢纽：',
+                    strong: dsStatus == 'green' ? '8/8 全通' : '局部开通',
+                    suffix: ' · ${dsHealth['label'] ?? '$unlockedMod/$totalMod'}',
+                    tone: dsPillTone,
+                    dotColor: dsDotCol,
+                    pulse: false,
+                  ));
         return [
           hubPill,
           const SizedBox(width: 7),
@@ -536,14 +572,26 @@ class StudioShell extends StatelessWidget {
           _topPill(
             p,
             prefix: '数据原料：',
-            strong: s.dataHubState == 'fault' ? '故障 · 本地快照' : 'SparkData $litCount/$totalMod 卡启用',
-            tone: s.dataHubState == 'fault' ? 'coral' : 'default',
-            dotColor: s.dataHubState == 'fault' ? p.coral : p.emerald,
+            strong: dsStatus == 'red'
+                ? '故障 · 本地快照'
+                : (dsStatus == 'green'
+                    ? '8/8 全通 · $litCount 卡启用'
+                    : '局部 $unlockedMod/$totalMod · $litCount 卡启用'),
+            tone: dsPillTone,
+            dotColor: dsDotCol,
           ),
         ];
       case 3:
+        final tierDetail = ' · ✦ ${s.sssCount} SSS · ◆ ${s.ssCount} SS · ◈ ${s.sCount} S${s.crownCount > 0 ? ' · 👑 ${s.crownCount}' : ''}';
         return [
-          _topPill(p, strong: '策略资产库', suffix: ' · $sssCnt 张 SSS 过闸策略卡', tone: 'gold', dotColor: p.gold, pulse: true),
+          _topPill(
+            p,
+            strong: '策略资产库',
+            suffix: tierDetail,
+            tone: s.sssCount > 0 ? 'gold' : (s.ssCount > 0 ? 'violet' : 'live'),
+            dotColor: s.sssCount > 0 ? p.gold : (s.ssCount > 0 ? p.violet : p.emerald),
+            pulse: true,
+          ),
           const SizedBox(width: 7),
           marketPill,
           const SizedBox(width: 7),
@@ -566,8 +614,18 @@ class StudioShell extends StatelessWidget {
           _topPill(p, prefix: '🔒 ', strong: '实盘锁死', suffix: ' · 零券商托管', tone: 'amber'),
         ];
       case 6:
+        final readyExp = s.readyLiveExpertsCount;
+        final totalExp = s.researchExperts.length;
         return [
           _topPill(p, strong: '投研部', suffix: ' · 多智能体深度研究', tone: 'cyan', dotColor: p.cyan, pulse: true),
+          const SizedBox(width: 7),
+          _topPill(
+            p,
+            prefix: '连通就绪：',
+            strong: '专家 $readyExp/$totalExp · 数据源 $unlockedMod/$totalMod',
+            tone: readyExp > 0 && dsStatus == 'green' ? 'live' : (dsStatus == 'red' ? 'coral' : 'amber'),
+            dotColor: readyExp > 0 && dsStatus == 'green' ? p.emerald : (dsStatus == 'red' ? p.coral : p.amber),
+          ),
           const SizedBox(width: 7),
           marketPill,
         ];
@@ -598,11 +656,10 @@ class StudioShell extends StatelessWidget {
           StudioBtn(p: p, label: '＋ 新建 AI 策略', variant: 'cta', onTap: () => s.selectNav(2)),
         ];
       case 1:
-        final hubMods = objects(s.dataHub['modules']);
-        final allLit = s.marketConfigured && hubMods.isNotEmpty && hubMods.every((m) => m['unlocked'] == true);
+        final allUnlocked = s.datasourceStatus == 'green';
         return [
           const SizedBox(width: 8),
-          StudioBtn(p: p, label: allLit ? '⚙ 管理 API Key' : '🔑 填入 API Key', variant: 'emerald', onTap: () => s.selectNav(7)),
+          StudioBtn(p: p, label: allUnlocked ? '⚙ 管理 API Key' : '🔑 填入 API Key', variant: 'emerald', onTap: () => s.selectNav(7)),
           const SizedBox(width: 7),
           StudioBtn(p: p, label: s.busy ? '同步中...' : '⚡ 立即同步', variant: 'cta', onTap: s.busy ? null : () => s.syncDataHub()),
         ];
@@ -707,7 +764,9 @@ class StudioShell extends StatelessWidget {
             p: p,
             label: s.busy ? '研判中...' : '▶ 采数并运行 AI 投研',
             variant: 'cta',
-            onTap: s.busy ? null : () => s.syncAndRunResearch(s.currentResearchSymbol),
+            onTap: s.busy
+                ? null
+                : () => requestStartResearchWithConfirm(context, s, p, s.currentResearchSymbol),
           ),
         ];
       case 8:
@@ -1004,4 +1063,179 @@ class StudioShell extends StatelessWidget {
           ),
         ),
       );
+
+  void _confirmShutdownDialog(BuildContext context, StudioPalette p, StudioStore s) {
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AnimatedBuilder(
+        animation: s,
+        builder: (ctx, _) {
+          final closing = s.systemShuttingDown;
+          return AlertDialog(
+            backgroundColor: p.surface,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(15),
+              side: BorderSide(color: p.coralLine, width: 1.3),
+            ),
+            title: Row(
+              children: [
+                Icon(Icons.power_settings_new_rounded, size: 20, color: p.coral),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    '确认完全关闭 SparkData Studio？',
+                    style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w800, color: p.textPrimary),
+                  ),
+                ),
+              ],
+            ),
+            content: SizedBox(
+              width: 440,
+              child: Text(
+                '将安全落盘本地 SQLite 数据、自动中止运行中的后台研发任务，并立即彻底关闭应用与本地后台服务进程（释放 127.0.0.1:8787 端口）；下次使用时重新打开程序即可同步拉起前后台。',
+                style: TextStyle(fontSize: 12.6, color: p.textSecondary, height: 1.58),
+              ),
+            ),
+            actions: [
+              TextButton(
+                autofocus: true,
+                onPressed: closing ? null : () => Navigator.pop(ctx),
+                child: const Text('取消'),
+              ),
+              FilledButton.icon(
+                style: FilledButton.styleFrom(backgroundColor: p.coral, foregroundColor: Colors.white),
+                onPressed: closing
+                    ? null
+                    : () async {
+                        final ok = await s.shutdownSystem();
+                        if (ok && ctx.mounted) {
+                          Navigator.pop(ctx);
+                        }
+                      },
+                icon: const Icon(Icons.power_settings_new_rounded, size: 15.5),
+                label: Text(closing ? '正在安全关闭…' : '确认完全关闭'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildShutdownCompletedScreen(StudioPalette p) {
+    return Scaffold(
+      backgroundColor: p.canvas,
+      body: Center(
+        child: StudioPanel(
+          p: p,
+          padding: const EdgeInsets.symmetric(horizontal: 34, vertical: 30),
+          borderColor: p.emeraldLine,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 480),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 52,
+                  height: 52,
+                  decoration: BoxDecoration(
+                    color: p.emeraldSoft,
+                    shape: BoxShape.circle,
+                    border: Border.all(color: p.emeraldLine, width: 1.5),
+                  ),
+                  alignment: Alignment.center,
+                  child: Icon(Icons.power_settings_new_rounded, size: 26, color: p.emerald),
+                ),
+                const SizedBox(height: 14),
+                Text(
+                  'SparkData Studio 已完全关闭',
+                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: p.textPrimary),
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  '✓ 本地 SQLite WAL 数据已安全落盘\n'
+                  '✓ 后台调度与研发任务已全部中止（零后台 API 消耗）\n'
+                  '✓ 本地后台服务进程已退出并释放 127.0.0.1:8787 端口',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 12.6, color: p.emerald, fontWeight: FontWeight.w600, height: 1.65),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  '您现在可以安全关闭此页面；下次使用时重新双击启动 SparkData Studio 即可同步拉起前后台。',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 11.8, color: p.textSecondary, height: 1.5),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 侧栏最左下角「⏻ 完全关闭系统」全宽按钮：常态克制细框、鼠标悬停珊瑚红高亮。
+class _ShutdownFootButton extends StatefulWidget {
+  final StudioPalette p;
+  final bool shuttingDown;
+  final VoidCallback onTap;
+
+  const _ShutdownFootButton({
+    required this.p,
+    required this.shuttingDown,
+    required this.onTap,
+  });
+
+  @override
+  State<_ShutdownFootButton> createState() => _ShutdownFootButtonState();
+}
+
+class _ShutdownFootButtonState extends State<_ShutdownFootButton> {
+  bool _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = widget.p;
+    final activeRed = _hover || widget.shuttingDown;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hover = true),
+      onExit: (_) => setState(() => _hover = false),
+      child: GestureDetector(
+        onTap: widget.shuttingDown ? null : widget.onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 140),
+          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7.5),
+          decoration: BoxDecoration(
+            color: activeRed ? p.coralSoft : p.elevated.withValues(alpha: 0.72),
+            borderRadius: BorderRadius.circular(9),
+            border: Border.all(color: activeRed ? p.coralLine : p.borderStrong),
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(
+                Icons.power_settings_new_rounded,
+                size: 14.5,
+                color: activeRed ? p.coral : p.textSecondary,
+              ),
+              const SizedBox(width: 6),
+              Flexible(
+                child: Text(
+                  widget.shuttingDown ? '正在安全关闭…' : '完全关闭系统',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12.2,
+                    fontWeight: activeRed ? FontWeight.w700 : FontWeight.w600,
+                    color: activeRed ? p.coral : p.textSecondary,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }

@@ -142,30 +142,51 @@ class _RiskCenterPageState extends State<RiskCenterPage> {
                                               ? MainAxisAlignment.center
                                               : MainAxisAlignment.spaceBetween,
                                           children: runningStrats.map((item) {
-                                            final isSss = item['tier'] == 'SSS';
+                                            final t = StrategyTierSpec.normalize('${item['tier'] ?? 'B'}');
+                                            final isSss = t == 'SSS';
+                                            final isCrown = isSss && item['crown_verified'] == true;
+                                            final isSs = t == 'SS';
+                                            final incDays = (item['incubation_days'] as num? ?? 0).toInt();
+                                            final proven = !isCrown && (item['proven_30d'] == true || ((t == 'S' || t == 'SS') && incDays >= 30));
+                                            final prefix = isCrown
+                                                ? '👑 '
+                                                : (isSss
+                                                    ? '✦ '
+                                                    : (isSs ? '◆ ' : (t == 'S' ? '◈ ' : '')));
+                                            final borderCol = isSss
+                                                ? p.goldLine
+                                                : (isSs
+                                                    ? p.violetLine
+                                                    : (t == 'S' ? p.emeraldLine : (t == 'A' ? p.cyanLine : p.borderSubtle)));
                                             return Container(
-                                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8.5),
                                               decoration: BoxDecoration(
                                                 gradient: isSss
                                                     ? LinearGradient(colors: [p.goldSoft, p.elevated], stops: const [0.0, 0.72])
-                                                    : null,
-                                                color: isSss ? null : p.elevated,
+                                                    : (isSs
+                                                        ? LinearGradient(colors: [p.violetSoft, p.elevated], stops: const [0.0, 0.72])
+                                                        : null),
+                                                color: (isSss || isSs) ? null : p.elevated,
                                                 borderRadius: BorderRadius.circular(9),
-                                                border: Border.all(color: isSss ? p.goldLine : p.borderSubtle),
+                                                border: Border.all(color: borderCol),
                                               ),
                                               child: Row(
                                                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                                                 children: [
                                                   Expanded(
                                                     child: Text(
-                                                      '${isSss ? '✦ ' : ''}${item['name']}',
+                                                      '$prefix${item['name']}${proven ? ' 🏅' : ''}',
                                                       maxLines: 1,
                                                       overflow: TextOverflow.ellipsis,
-                                                      style: TextStyle(fontSize: 11.6, fontWeight: FontWeight.w600, color: p.textPrimary),
+                                                      style: TextStyle(fontSize: 11.4, fontWeight: FontWeight.w700, color: p.textPrimary),
                                                     ),
                                                   ),
                                                   const SizedBox(width: 6),
-                                                  MiniTag.tone(p, '${item['quota'] ?? 0}%', isSss ? 'gold' : 'green'),
+                                                  MiniTag.tone(
+                                                    p,
+                                                    '${item['quota'] ?? 0}%',
+                                                    StrategyTierSpec.miniTagTone(t, isCrown: isCrown),
+                                                  ),
                                                 ],
                                               ),
                                             );
@@ -173,13 +194,25 @@ class _RiskCenterPageState extends State<RiskCenterPage> {
                                         ),
                                 ),
 
-                                // 3 -> 1 弯曲金/绿流光贝塞尔连线
+                                // 3 -> 1 弯曲多阶色流光贝塞尔连线
                                 Expanded(
                                   child: CurvedArbitrationWires(
                                     converging: true,
                                     trackColor: p.borderSubtle,
-                                    topColor: p.gold,
-                                    bottomColor: p.emerald,
+                                    topColor: runningStrats.isNotEmpty
+                                        ? StrategyTierSpec.accentColor(
+                                            p,
+                                            '${runningStrats.first['tier'] ?? 'S'}',
+                                            isCrown: runningStrats.first['crown_verified'] == true,
+                                          )
+                                        : p.gold,
+                                    bottomColor: runningStrats.length > 1
+                                        ? StrategyTierSpec.accentColor(
+                                            p,
+                                            '${runningStrats.last['tier'] ?? 'S'}',
+                                            isCrown: runningStrats.last['crown_verified'] == true,
+                                          )
+                                        : p.emerald,
                                     height: 158,
                                   ),
                                 ),

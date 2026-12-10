@@ -95,7 +95,7 @@ pub fn mask_api_key(key: &str) -> String {
     format!("{prefix}••••{suffix}")
 }
 
-/// 将独立 0o600 凭据状态安全映射至前端展示字段（零明文回显）。
+/// 将独立 0o600 凭据状态安全映射至前端展示字段（零明文回显），并清洗旧库未测假延迟。
 pub fn hydrate_providers(config: &Config, providers: &mut [LlmProvider]) {
     let keys = load_provider_keys(&config.config_dir);
     for pr in providers {
@@ -104,24 +104,37 @@ pub fn hydrate_providers(config: &Config, providers: &mut [LlmProvider]) {
         if local {
             pr.key_configured = true;
             pr.key_mask = "本机免 Key".into();
-            continue;
+        } else {
+            let matched = keys.get(&pr.id).cloned().or_else(|| {
+                if config.model_base.trim_end_matches('/') == pr.base_url.trim_end_matches('/') {
+                    config.model_key.clone()
+                } else {
+                    None
+                }
+            });
+            match matched {
+                Some(k) => {
+                    pr.key_configured = true;
+                    pr.key_mask = mask_api_key(&k);
+                }
+                None => {
+                    pr.key_configured = false;
+                    pr.key_mask = "未配置（点击配置 Key）".into();
+                }
+            }
         }
-        let matched = keys.get(&pr.id).cloned().or_else(|| {
-            if config.model_base.trim_end_matches('/') == pr.base_url.trim_end_matches('/') {
-                config.model_key.clone()
-            } else {
-                None
-            }
-        });
-        match matched {
-            Some(k) => {
-                pr.key_configured = true;
-                pr.key_mask = mask_api_key(&k);
-            }
-            None => {
-                pr.key_configured = false;
-                pr.key_mask = "未配置（点击配置 Key）".into();
-            }
+
+        // 旧 SQLite 库升级保护：凡无真实测试时间戳、状态非法或已清 Key 却残留 passed 的历史记录，一律回落为 untested 并清零未测假延迟
+        if !matches!(pr.test_status.as_str(), "untested" | "passed" | "failed")
+            || pr.last_tested_at.trim().is_empty()
+            || (!local && !pr.key_configured && pr.test_status == "passed")
+        {
+            pr.test_status = "untested".into();
+            pr.latency_ms = 0;
+            pr.last_tested_at.clear();
+            pr.last_test_message.clear();
+        } else if pr.test_status != "passed" {
+            pr.latency_ms = 0;
         }
     }
 }
@@ -346,6 +359,7 @@ fn extract_google_native_text(raw: &Value) -> String {
 }
 
 /// 调用 Google 原生 generateContent 接口（自动兼容 AI Studio 与 Vertex AI Express Mode 的 `AQ.` / `AIza` 密钥）。
+#[allow(clippy::too_many_arguments)]
 async fn complete_google_native_json(
     client: &reqwest::Client,
     model_id: &str,
@@ -354,6 +368,7 @@ async fn complete_google_native_json(
     user_prompt: &str,
     max_tokens: u32,
     vertex_express: bool,
+    is_ping: bool,
 ) -> Result<Value, AppError> {
     let clean_model = model_id.trim().trim_start_matches("models/");
     let url = if vertex_express {
@@ -379,7 +394,13 @@ async fn complete_google_native_json(
             "responseMimeType": "application/json"
         }
     });
-    let timeout_secs = if is_thinking_model(model_id) { 90 } else { 45 };
+    let timeout_secs = if is_ping {
+        18
+    } else if is_thinking_model(model_id) {
+        90
+    } else {
+        45
+    };
     let resp = client
         .post(&url)
         .header("x-goog-api-key", api_key)
@@ -475,6 +496,7 @@ async fn complete_json_inner(
             user_prompt,
             max_tokens,
             true,
+            is_ping,
         )
         .await;
     }
@@ -492,7 +514,9 @@ async fn complete_json_inner(
     if !target.model_id.to_ascii_lowercase().contains("reasoner") {
         payload["temperature"] = json!(0.25);
     }
-    let timeout_secs = if !is_ping && is_thinking_model(&target.model_id) {
+    let timeout_secs = if is_ping {
+        18
+    } else if is_thinking_model(&target.model_id) {
         90
     } else {
         45
@@ -528,6 +552,7 @@ async fn complete_json_inner(
                 user_prompt,
                 max_tokens,
                 false,
+                is_ping,
             )
             .await
             {
@@ -542,6 +567,7 @@ async fn complete_json_inner(
                     user_prompt,
                     max_tokens,
                     true,
+                    is_ping,
                 )
                 .await
             {
@@ -589,12 +615,32 @@ async fn complete_json_inner(
     })
 }
 
-/// 真实探测单个模型网关连通性（已配 Key 发送最小真实鉴权请求；未配 Key 诚实提示）。
+fn summarize_short_ping_error(err: &AppError) -> String {
+    let msg = err.message.trim();
+    if err.code == "llm_http_401" || msg.contains("401") {
+        "API Key 鉴权失败 (HTTP 401)".into()
+    } else if err.code == "llm_http_403" || msg.contains("403") {
+        "当前 Key 无该模型权限 (HTTP 403)".into()
+    } else if err.code == "llm_http_404" || msg.contains("404") {
+        "模型 ID 或路径不存在 (HTTP 404)".into()
+    } else if err.code == "llm_http_429" || msg.contains("429") {
+        "触发限流或配额不足 (HTTP 429)".into()
+    } else if msg.contains("超时") {
+        "连接模型网关超时".into()
+    } else if msg.contains("无法连接") || msg.contains("无法建立") {
+        "无法连接模型网关".into()
+    } else {
+        msg.chars().take(48).collect()
+    }
+}
+
+/// 真实探测单个模型网关连通性（云端 <= 20s，本地 Ollama <= 4s；未配 Key 云端模型直接诚实标记未配置 API Key）。
+/// 返回 `(reachable, latency_ms, full_message, short_status_message)`。
 pub async fn ping_provider_real(
     client: &reqwest::Client,
     provider: &LlmProvider,
     api_key: Option<&str>,
-) -> (bool, i64, String) {
+) -> (bool, i64, String, String) {
     let started = Instant::now();
     let base = provider.base_url.trim_end_matches('/');
 
@@ -606,19 +652,29 @@ pub async fn ping_provider_real(
             .send()
             .await
             .is_ok_and(|r| r.status().is_success());
-        let ms = (started.elapsed().as_millis() as i64).max(8);
-        let msg = if ok {
-            format!("{} 本机模型服务在线（{}ms）", provider.name, ms)
+        let ms = if ok {
+            (started.elapsed().as_millis() as i64).max(8)
         } else {
-            format!(
-                "{} 本机未检测到运行中服务（请确认 Ollama 已启动并监听 {}）",
-                provider.name, base
+            0
+        };
+        let (msg, short_msg) = if ok {
+            (
+                format!("✓ {} 本机模型服务在线（{}ms）", provider.name, ms),
+                "✓ 测试通过".into(),
+            )
+        } else {
+            (
+                format!(
+                    "✕ {} 本机未检测到运行中服务（请确认 Ollama 已启动并监听 {}）",
+                    provider.name, base
+                ),
+                "本机服务未运行".into(),
             )
         };
-        return (ok, ms, msg);
+        return (ok, ms, msg, short_msg);
     }
 
-    if let Some(key) = api_key {
+    if let Some(key) = api_key.map(str::trim).filter(|s| !s.is_empty()) {
         let target = ResolvedLlm {
             display_name: provider.name.clone(),
             base_url: base.to_owned(),
@@ -640,39 +696,41 @@ pub async fn ping_provider_real(
                 true,
                 ms,
                 format!("✓ {} 真实鉴权与对话连通成功（{}ms）", provider.name, ms),
+                "✓ 测试通过".into(),
             ),
-            Err(e) => (
-                false,
-                ms,
-                format!("✕ {} 鉴权探测未通过：{}", provider.name, e.message),
-            ),
+            Err(e) => {
+                let short_reason = summarize_short_ping_error(&e);
+                (
+                    false,
+                    0,
+                    format!("✕ {} 鉴权探测未通过：{}", provider.name, e.message),
+                    short_reason,
+                )
+            }
         };
     }
 
-    // 未配置 Key：只探网络可达并诚实提醒配置 Key
-    let reachable = client
-        .get(base)
-        .timeout(Duration::from_secs(4))
-        .send()
-        .await
-        .is_ok();
-    let ms = (started.elapsed().as_millis() as i64).max(12);
-    let msg = if reachable {
+    // 未配置 Key 的云端模型：直接标记未配置 API Key（无需阻塞外部探测）
+    (
+        false,
+        0,
         format!(
-            "{} 网关网络可达（{}ms），但尚未配置 API Key，请点击「⚙ 配置 Key」后测真连通",
-            provider.name, ms
-        )
-    } else {
-        format!("{} 网络暂不可达，请检查代理或 Base URL 配置", provider.name)
-    };
-    (false, ms, msg)
+            "✕ {} 尚未配置 API Key，请点击「配置 Key」填入有效密钥后再测试",
+            provider.name
+        ),
+        "未配置 API Key".into(),
+    )
 }
 
-/// A 股中性合规输出净化器：过滤第三方模型可能产出的荐股、评级、目标价或非适用市场敏感词。
+/// A 股中性合规输出净化器：过滤第三方模型可能产出的荐股、评级、目标价、广告法极限词或非适用市场敏感词。
 pub fn sanitize_neutral_research_text(input: &str) -> String {
     const REPLACEMENTS: &[(&str, &str)] = &[
         ("强烈推荐", "客观观察"),
         ("强烈买入", "重点跟踪"),
+        ("建议买入", "纳入观察"),
+        ("建议卖出", "关注风控"),
+        ("推荐买入", "纳入研究"),
+        ("维持买入", "保持跟踪"),
         ("买入评级", "客观研究维度"),
         ("卖出评级", "风险观察维度"),
         ("增持评级", "偏多观察维度"),
@@ -682,10 +740,18 @@ pub fn sanitize_neutral_research_text(input: &str) -> String {
         ("稳赚", "历史回测表现"),
         ("保本", "回撤控制目标"),
         ("翻倍", "阶段弹性"),
+        ("永久免费", "基础免Key体验"),
+        ("零延迟", "低延迟"),
+        ("最全", "丰富"),
+        ("首选", "常用"),
+        ("最优", "较优"),
         ("港股", "跨市场"),
         ("美股", "外部市场"),
         ("港交所", "外部交易所"),
         ("HKEX", "EXT"),
+        ("00700.HK", "示例标的"),
+        ("AAPL", "示例标的"),
+        ("NVDA", "示例标的"),
     ];
     let mut out = input.to_owned();
     for (bad, safe) in REPLACEMENTS {

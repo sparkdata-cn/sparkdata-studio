@@ -732,8 +732,9 @@ class _InfusionPainter extends CustomPainter {
   bool shouldRepaint(covariant _InfusionPainter old) => old.phase != phase || old.accent != accent;
 }
 
-/// 6. 5:7 全息实体典藏策略卡容器（SSS 彩虹流光边框 + 鼠标 3D 立体倾角 ±5.5° + 闲置扫光 + 鼠标跟随虹彩箔/微粒星尘/高光光斑，浅色主题保持深色典藏卡面！）。
+/// 6. 5:7 全息实体典藏策略卡容器（6 阶统一视觉材质：B 冷钢灰 / A 钴蓝冰晶 / S 翡翠晶钻 / SS 幻紫星云电镀流光 / SSS 黑金全息彩虹 / 👑 王冠紫金双辉，深浅双主题保持深色典藏卡面！）。
 class HoloStrategyCardFrame extends StatefulWidget {
+  final String tier;
   final bool isSss;
   final bool isS;
   final bool isArch;
@@ -744,9 +745,10 @@ class HoloStrategyCardFrame extends StatefulWidget {
 
   const HoloStrategyCardFrame({
     super.key,
-    required this.isSss,
-    required this.isS,
-    required this.isArch,
+    this.tier = '',
+    this.isSss = false,
+    this.isS = false,
+    this.isArch = false,
     this.isCrown = false,
     required this.selected,
     required this.onTap,
@@ -762,19 +764,39 @@ class _HoloStrategyCardFrameState extends State<HoloStrategyCardFrame> with Sing
   bool _hovering = false;
   Offset _mouseNorm = const Offset(0.5, 0.5); // 0..1
 
+  String get _resolvedTier {
+    if (widget.tier.isNotEmpty) {
+      return StrategyTierSpec.normalize(widget.tier, isCrown: widget.isCrown, isArchived: widget.isArch);
+    }
+    if (widget.isArch) return 'ARCH';
+    if (widget.isSss) return widget.isCrown ? 'CROWN' : 'SSS';
+    if (widget.isS) return 'S';
+    return 'A';
+  }
+
+  bool get _needsSweepAnim {
+    final t = _resolvedTier;
+    return t == 'CROWN' || t == 'SSS' || t == 'SS';
+  }
+
+  bool get _supports3dTilt {
+    final t = _resolvedTier;
+    return t == 'CROWN' || t == 'SSS' || t == 'SS' || t == 'S';
+  }
+
   @override
   void initState() {
     super.initState();
     _holoCtrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 5200));
-    if (widget.isSss) _holoCtrl.repeat();
+    if (_needsSweepAnim) _holoCtrl.repeat();
   }
 
   @override
   void didUpdateWidget(covariant HoloStrategyCardFrame oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.isSss && !_holoCtrl.isAnimating) {
+    if (_needsSweepAnim && !_holoCtrl.isAnimating) {
       _holoCtrl.repeat();
-    } else if (!widget.isSss && _holoCtrl.isAnimating) {
+    } else if (!_needsSweepAnim && _holoCtrl.isAnimating) {
       _holoCtrl.stop();
     }
   }
@@ -787,15 +809,24 @@ class _HoloStrategyCardFrameState extends State<HoloStrategyCardFrame> with Sing
 
   @override
   Widget build(BuildContext context) {
+    final norm = _resolvedTier;
+    final crownActive = norm == 'CROWN';
+    final isSssLike = crownActive || norm == 'SSS';
+    final isSs = norm == 'SS';
+    final isS = norm == 'S';
+    final isA = norm == 'A';
+    final isArch = norm == 'ARCH';
+
     return LayoutBuilder(
       builder: (context, constraints) {
         final w = constraints.maxWidth.clamp(1.0, 2000.0);
         final h = constraints.maxHeight.clamp(1.0, 2000.0);
-        // 仅在悬停 SSS 卡时做轻量 ±5.5° 立体倾角（不缩放防发虚），离开瞬间复原 Matrix4.identity() 保绝对锐利
-        final tiltX = (widget.isSss && _hovering) ? (0.5 - _mouseNorm.dy) * 0.19 : 0.0;
-        final tiltY = (widget.isSss && _hovering) ? (_mouseNorm.dx - 0.5) * 0.19 : 0.0;
+        // 分阶 3D 悬停倾角：SSS/王冠 ±5.5°(0.19)、SS ±3.8°(0.13)、S ±2.0°(0.07)
+        final maxTilt = isSssLike ? 0.19 : (isSs ? 0.13 : (isS ? 0.07 : 0.0));
+        final tiltX = (_supports3dTilt && _hovering) ? (0.5 - _mouseNorm.dy) * maxTilt : 0.0;
+        final tiltY = (_supports3dTilt && _hovering) ? (_mouseNorm.dx - 0.5) * maxTilt : 0.0;
         final matrix = Matrix4.identity();
-        if (widget.isSss && _hovering) {
+        if (_supports3dTilt && _hovering) {
           matrix
             ..setEntry(3, 2, 0.0012)
             ..rotateX(tiltX)
@@ -810,7 +841,7 @@ class _HoloStrategyCardFrameState extends State<HoloStrategyCardFrame> with Sing
             _mouseNorm = const Offset(0.5, 0.5);
           }),
           onHover: (ev) {
-            if (!widget.isSss) return;
+            if (!_supports3dTilt) return;
             setState(() {
               _mouseNorm = Offset(
                 (ev.localPosition.dx / w).clamp(0.0, 1.0),
@@ -829,54 +860,153 @@ class _HoloStrategyCardFrameState extends State<HoloStrategyCardFrame> with Sing
                 animation: _holoCtrl,
                 builder: (context, _) {
                   final phase = _holoCtrl.value;
-                  final crownActive = widget.isCrown && widget.isSss;
-                  // 彩虹流光边框外壳（SSS 专属；王冠 SSS 升级为紫金双辉星环边框）
                   final borderPadding = crownActive
                       ? (widget.selected ? 2.8 : 2.3)
-                      : (widget.isSss ? (widget.selected ? 2.2 : 1.7) : (widget.selected ? 1.8 : 1.2));
-                  final borderDecoration = widget.isSss
-                      ? BoxDecoration(
-                          borderRadius: BorderRadius.circular(15),
-                          gradient: SweepGradient(
-                            transform: GradientRotation(phase * 2 * math.pi),
-                            colors: crownActive
-                                ? const [
-                                    Color(0xFFFEF08A),
-                                    Color(0xFFA855F7),
-                                    Color(0xFFFACC15),
-                                    Color(0xFF38BDF8),
-                                    Color(0xFFD946EF),
-                                    Color(0xFFFEF08A),
-                                  ]
-                                : const [
-                                    Color(0xFFFEF08A),
-                                    Color(0xFFEAB308),
-                                    Color(0xFF38BDF8),
-                                    Color(0xFFF59E0B),
-                                    Color(0xFFC084FC),
-                                    Color(0xFFFEF08A),
-                                  ],
-                          ),
-                          boxShadow: [
-                            BoxShadow(
-                              color: crownActive
-                                  ? Color(_hovering ? 0x99A855F7 : 0x70A855F7)
-                                  : Color(_hovering ? 0x7AEAB308 : 0x52EAB308),
-                              blurRadius: crownActive ? (_hovering ? 30 : 22) : (_hovering ? 26 : 16),
-                              offset: const Offset(0, 8),
-                            ),
-                            if (crownActive)
-                              const BoxShadow(color: Color(0x66FACC15), blurRadius: 16, offset: Offset(0, -2)),
-                            const BoxShadow(color: Color(0x66070D19), blurRadius: 18, offset: Offset(0, 10)),
-                          ],
+                      : (isSssLike
+                          ? (widget.selected ? 2.2 : 1.7)
+                          : (isSs ? (widget.selected ? 2.1 : 1.6) : (widget.selected ? 1.8 : 1.2)));
+
+                  BoxDecoration borderDecoration;
+                  if (isSssLike) {
+                    borderDecoration = BoxDecoration(
+                      borderRadius: BorderRadius.circular(15),
+                      gradient: SweepGradient(
+                        transform: GradientRotation(phase * 2 * math.pi),
+                        colors: crownActive
+                            ? const [
+                                Color(0xFFFEF08A),
+                                Color(0xFFA855F7),
+                                Color(0xFFFACC15),
+                                Color(0xFF38BDF8),
+                                Color(0xFFD946EF),
+                                Color(0xFFFEF08A),
+                              ]
+                            : const [
+                                Color(0xFFFEF08A),
+                                Color(0xFFEAB308),
+                                Color(0xFF38BDF8),
+                                Color(0xFFF59E0B),
+                                Color(0xFFC084FC),
+                                Color(0xFFFEF08A),
+                              ],
+                      ),
+                      boxShadow: [
+                        BoxShadow(
+                          color: crownActive
+                              ? Color(_hovering ? 0x99A855F7 : 0x70A855F7)
+                              : Color(_hovering ? 0x7AEAB308 : 0x52EAB308),
+                          blurRadius: crownActive ? (_hovering ? 30 : 22) : (_hovering ? 26 : 16),
+                          offset: const Offset(0, 8),
+                        ),
+                        if (crownActive)
+                          const BoxShadow(color: Color(0x66FACC15), blurRadius: 16, offset: Offset(0, -2)),
+                        const BoxShadow(color: Color(0x66070D19), blurRadius: 18, offset: Offset(0, 10)),
+                      ],
+                    );
+                  } else if (isSs) {
+                    // ◆ SS 史诗：幻紫星云电镀流光框（紫青霓虹流光）
+                    borderDecoration = BoxDecoration(
+                      borderRadius: BorderRadius.circular(15),
+                      gradient: SweepGradient(
+                        transform: GradientRotation(phase * 2 * math.pi),
+                        colors: const [
+                          Color(0xFFC084FC),
+                          Color(0xFF38BDF8),
+                          Color(0xFF8B5CF6),
+                          Color(0xFF22D3EE),
+                          Color(0xFFE879F9),
+                          Color(0xFFC084FC),
+                        ],
+                      ),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Color(_hovering ? 0x808B5CF6 : 0x4D8B5CF6),
+                          blurRadius: _hovering ? 22 : 14,
+                          offset: const Offset(0, 7),
+                        ),
+                        const BoxShadow(color: Color(0x55070D19), blurRadius: 15, offset: Offset(0, 9)),
+                      ],
+                    );
+                  } else if (isS) {
+                    // ◈ S 稀有：翡翠晶钻绿框
+                    borderDecoration = BoxDecoration(
+                      borderRadius: BorderRadius.circular(15),
+                      gradient: LinearGradient(
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                        colors: widget.selected
+                            ? const [Color(0xFF6EE7B7), Color(0xFF10B981), Color(0xFF38BDF8)]
+                            : const [Color(0xAA34D399), Color(0x7010B981), Color(0x550D9488)],
+                      ),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Color(_hovering ? 0x4510B981 : 0x2410B981),
+                          blurRadius: _hovering ? 16 : 10,
+                          offset: const Offset(0, 6),
+                        ),
+                      ],
+                    );
+                  } else if (isA) {
+                    // A 精良：钴蓝冰晶金属框（微蓝边缘高光）
+                    borderDecoration = BoxDecoration(
+                      borderRadius: BorderRadius.circular(15),
+                      gradient: LinearGradient(
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                        colors: widget.selected
+                            ? const [Color(0xFF93C5FD), Color(0xFF3B82F6)]
+                            : const [Color(0x7860A5FA), Color(0x3D3B82F6)],
+                      ),
+                      boxShadow: const [BoxShadow(color: Color(0x45070D19), blurRadius: 13, offset: Offset(0, 7))],
+                    );
+                  } else {
+                    // B 原坯 / ARCH：冷钢磨砂灰框（无流光）
+                    borderDecoration = BoxDecoration(
+                      borderRadius: BorderRadius.circular(15),
+                      color: widget.selected
+                          ? const Color(0xFF60A5FA)
+                          : (isArch ? const Color(0x2864748B) : const Color(0x4D64748B)),
+                      boxShadow: const [BoxShadow(color: Color(0x3D070D19), blurRadius: 11, offset: Offset(0, 6))],
+                    );
+                  }
+
+                  final LinearGradient? innerGradient = crownActive
+                      ? const LinearGradient(
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                          colors: [StrategyCardTheme.crownBgTop, StrategyCardTheme.crownBgMid, StrategyCardTheme.crownBgBot],
                         )
-                      : BoxDecoration(
-                          borderRadius: BorderRadius.circular(15),
-                          color: widget.selected
-                              ? const Color(0xFF60A5FA)
-                              : (widget.isS ? const Color(0x6610B981) : const Color(0x338AB4F8)),
-                          boxShadow: const [BoxShadow(color: Color(0x45070D19), blurRadius: 14, offset: Offset(0, 8))],
-                        );
+                      : isSssLike
+                          ? const LinearGradient(
+                              begin: Alignment.topLeft,
+                              end: Alignment.bottomRight,
+                              colors: [StrategyCardTheme.sssBgTop, StrategyCardTheme.sssBgMid, StrategyCardTheme.sssBgBot],
+                            )
+                          : isSs
+                              ? const LinearGradient(
+                                  begin: Alignment.topLeft,
+                                  end: Alignment.bottomRight,
+                                  colors: [StrategyCardTheme.ssBgTop, StrategyCardTheme.ssBgMid, StrategyCardTheme.ssBgBot],
+                                )
+                              : isS
+                                  ? const LinearGradient(
+                                      begin: Alignment.topLeft,
+                                      end: Alignment.bottomRight,
+                                      colors: [StrategyCardTheme.sBgTop, StrategyCardTheme.sBgBot],
+                                    )
+                                  : isA
+                                      ? const LinearGradient(
+                                          begin: Alignment.topLeft,
+                                          end: Alignment.bottomRight,
+                                          colors: [StrategyCardTheme.aBgTop, StrategyCardTheme.aBgBot],
+                                        )
+                                      : (!isArch
+                                          ? const LinearGradient(
+                                              begin: Alignment.topLeft,
+                                              end: Alignment.bottomRight,
+                                              colors: [StrategyCardTheme.bBgTop, StrategyCardTheme.bBgBot],
+                                            )
+                                          : null);
 
                   return Container(
                     padding: EdgeInsets.all(borderPadding),
@@ -885,29 +1015,29 @@ class _HoloStrategyCardFrameState extends State<HoloStrategyCardFrame> with Sing
                       borderRadius: BorderRadius.circular(13.5),
                       child: Container(
                         decoration: BoxDecoration(
-                          gradient: widget.isSss
-                              ? const LinearGradient(
-                                  begin: Alignment.topLeft,
-                                  end: Alignment.bottomRight,
-                                  colors: [StrategyCardTheme.sssBgTop, StrategyCardTheme.sssBgMid, StrategyCardTheme.sssBgBot],
-                                )
-                              : widget.isS
-                                  ? const LinearGradient(
-                                      begin: Alignment.topLeft,
-                                      end: Alignment.bottomRight,
-                                      colors: [StrategyCardTheme.sBgTop, StrategyCardTheme.sBgBot],
-                                    )
-                                  : null,
-                          color: widget.isSss || widget.isS ? null : (widget.isArch ? StrategyCardTheme.archBg : StrategyCardTheme.aBg),
+                          gradient: innerGradient,
+                          color: innerGradient == null ? StrategyCardTheme.archBg : null,
                         ),
                         child: Stack(
                           children: [
-                            // SSS 光学折射层（底层：绝不遮糊文字！）
-                            if (widget.isSss)
+                            // SSS / 王冠 光学折射层（底层：绝不遮糊文字！）
+                            if (isSssLike)
                               Positioned.fill(
                                 child: IgnorePointer(
                                   child: CustomPaint(
                                     painter: _SssHoloOverlayPainter(
+                                      phase: phase,
+                                      hovering: _hovering,
+                                      mouseNorm: _mouseNorm,
+                                    ),
+                                  ),
+                                ),
+                              )
+                            else if (isSs)
+                              Positioned.fill(
+                                child: IgnorePointer(
+                                  child: CustomPaint(
+                                    painter: _SsNebulaOverlayPainter(
                                       phase: phase,
                                       hovering: _hovering,
                                       mouseNorm: _mouseNorm,
@@ -929,6 +1059,58 @@ class _HoloStrategyCardFrameState extends State<HoloStrategyCardFrame> with Sing
       },
     );
   }
+}
+
+class _SsNebulaOverlayPainter extends CustomPainter {
+  final double phase;
+  final bool hovering;
+  final Offset mouseNorm;
+
+  _SsNebulaOverlayPainter({required this.phase, required this.hovering, required this.mouseNorm});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    // 幻紫与青霓虹星云微光 + 细金属星纹
+    canvas.drawCircle(
+      Offset(size.width * 0.86, size.height * 0.12),
+      size.width * 0.52,
+      Paint()
+        ..shader = RadialGradient(
+          colors: [const Color(0x368B5CF6), Colors.transparent],
+        ).createShader(Rect.fromCircle(center: Offset(size.width * 0.86, size.height * 0.12), radius: size.width * 0.52)),
+    );
+    canvas.drawCircle(
+      Offset(size.width * 0.16, size.height * 0.88),
+      size.width * 0.45,
+      Paint()
+        ..shader = RadialGradient(
+          colors: [const Color(0x2422D3EE), Colors.transparent],
+        ).createShader(Rect.fromCircle(center: Offset(size.width * 0.16, size.height * 0.88), radius: size.width * 0.45)),
+    );
+    // 金属星纹斜线底纹
+    final stripePaint = Paint()
+      ..color = const Color(0x12C084FC)
+      ..strokeWidth = 0.8;
+    for (double d = -size.height; d < size.width + size.height; d += 22) {
+      canvas.drawLine(Offset(d, 0), Offset(d - size.height * 0.45, size.height), stripePaint);
+    }
+    if (hovering) {
+      final mx = mouseNorm.dx * size.width;
+      final my = mouseNorm.dy * size.height;
+      canvas.drawCircle(
+        Offset(mx, my),
+        125,
+        Paint()
+          ..shader = RadialGradient(
+            colors: const [Color(0x38F3E8FF), Color(0x1EC084FC), Colors.transparent],
+          ).createShader(Rect.fromCircle(center: Offset(mx, my), radius: 125)),
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _SsNebulaOverlayPainter old) =>
+      old.phase != phase || old.hovering != hovering || old.mouseNorm != mouseNorm;
 }
 
 class _SssHoloOverlayPainter extends CustomPainter {
@@ -1088,13 +1270,14 @@ class _ThinkingPulseDotsState extends State<ThinkingPulseDots> with SingleTicker
   }
 }
 
-/// 8. 具有期待感的多阶段流光进度条（用于投研部「采数辩论中…」与双卡融合「沙箱验真中…」，双主题拉齐）。
+/// 8. 具有期待感的多阶段流光进度条（支持接入后端 `/api/v2/research/{symbol}/progress` 实时 4 阶段真进度与实测耗时）。
 class AnticipationProgressBar extends StatefulWidget {
   final StudioPalette p;
   final List<String> stages;
   final Color accentStart;
   final Color accentEnd;
   final bool compact;
+  final JsonMap? liveProgress;
 
   const AnticipationProgressBar({
     super.key,
@@ -1103,6 +1286,7 @@ class AnticipationProgressBar extends StatefulWidget {
     required this.accentStart,
     required this.accentEnd,
     this.compact = false,
+    this.liveProgress,
   });
 
   @override
@@ -1129,17 +1313,35 @@ class _AnticipationProgressBarState extends State<AnticipationProgressBar> with 
   @override
   Widget build(BuildContext context) {
     final p = widget.p;
+    final lp = widget.liveProgress;
     return AnimatedBuilder(
       animation: _shimmerCtrl,
       builder: (context, _) {
-        final elapsedMs = DateTime.now().difference(_startedAt).inMilliseconds;
-        final elapsedSec = elapsedMs / 1000.0;
-        // 渐近平滑推进至 93%，前期推进迅速营造期待感，后期缓步等待真引擎落笔
-        final progress = (0.14 + 0.79 * (1.0 - math.exp(-elapsedSec / 6.5))).clamp(0.14, 0.93);
-        final stageIdx = widget.stages.isEmpty
-            ? 0
-            : ((elapsedSec / 2.6).floor()).clamp(0, widget.stages.length - 1);
-        final stageText = widget.stages.isEmpty ? '引擎高速推理中…' : widget.stages[stageIdx];
+        final localElapsedMs = DateTime.now().difference(_startedAt).inMilliseconds;
+        final liveStages = lp != null ? objects(lp['stages']) : const <JsonMap>[];
+        final hasLive = lp != null && (lp['running'] == true || liveStages.isNotEmpty);
+
+        double progress;
+        String stageText;
+        double elapsedSec;
+        if (hasLive) {
+          final totalSt = ((lp['total_stages'] as num?)?.toInt() ?? 4).clamp(1, 10);
+          final curIdx = ((lp['stage_index'] as num?)?.toInt() ?? 0).clamp(0, totalSt - 1);
+          final serverElapsedMs = (lp['elapsed_ms'] as num?)?.toInt() ?? localElapsedMs;
+          elapsedSec = math.max(serverElapsedMs, localElapsedMs) / 1000.0;
+          progress = ((curIdx + 0.55) / totalSt).clamp(0.15, 0.96);
+          final rawLabel = '${lp['stage_label'] ?? ''}'.trim();
+          stageText = rawLabel.isNotEmpty
+              ? rawLabel
+              : (widget.stages.isNotEmpty ? widget.stages[curIdx.clamp(0, widget.stages.length - 1)] : '引擎执行中…');
+        } else {
+          elapsedSec = localElapsedMs / 1000.0;
+          progress = (0.14 + 0.79 * (1.0 - math.exp(-elapsedSec / 6.5))).clamp(0.14, 0.93);
+          final stageIdx = widget.stages.isEmpty
+              ? 0
+              : ((elapsedSec / 2.6).floor()).clamp(0, widget.stages.length - 1);
+          stageText = widget.stages.isEmpty ? '引擎高速推理中…' : widget.stages[stageIdx];
+        }
         final pctText = '${(progress * 100).round()}%';
 
         return Container(
@@ -1236,6 +1438,26 @@ class _AnticipationProgressBarState extends State<AnticipationProgressBar> with 
                   );
                 },
               ),
+              if (liveStages.isNotEmpty) ...[
+                const SizedBox(height: 5),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  children: liveStages.map((st) {
+                    final stStatus = '${st['status'] ?? 'pending'}';
+                    final isDone = stStatus == 'done' || stStatus == 'completed';
+                    final isAct = stStatus == 'running' || stStatus == 'active';
+                    final durMs = (st['duration_ms'] as num?)?.toInt() ?? 0;
+                    final durStr = durMs > 0 ? ' (${(durMs / 1000.0).toStringAsFixed(1)}s)' : '';
+                    final prefix = isDone ? '✓ ' : (isAct ? '● ' : '○ ');
+                    return MiniTag.tone(
+                      p,
+                      '$prefix${st['label'] ?? ''}$durStr',
+                      isDone ? 'green' : (isAct ? 'cyan' : 'muted'),
+                    );
+                  }).toList(),
+                ),
+              ],
             ],
           ),
         );
@@ -1244,7 +1466,7 @@ class _AnticipationProgressBarState extends State<AnticipationProgressBar> with 
   }
 }
 
-/// 9. 抽卡游戏式丝滑 3D 翻牌生成新卡 + 自动入库光效组件（双卡融合 & 手搓卡牌共用）。
+/// 9. 分级铸卡 3D 揭晓仪式组件（完整适配 `B / A / S / SS / SSS / 王冠 SSS` 6 阶差异化光效！）。
 class GachaMintedCardReveal extends StatefulWidget {
   final JsonMap card;
   final String badgePrefix;
@@ -1279,17 +1501,49 @@ class _GachaMintedCardRevealState extends State<GachaMintedCardReveal> with Sing
   @override
   Widget build(BuildContext context) {
     final c = widget.card;
-    final tier = '${c['tier'] ?? 'S'}';
-    final isSss = tier == 'SSS';
-    final isS = tier == 'S';
+    final isCrown = c['tier'] == 'SSS' && c['crown_verified'] == true;
+    final norm = StrategyTierSpec.normalize(c['tier'] ?? 'B', isCrown: isCrown);
+    final isSss = norm == 'SSS' || norm == 'CROWN';
+    final isSs = norm == 'SS';
+    final isS = norm == 'S';
+    final isA = norm == 'A';
+    final showBurst = isSss || isSs || isS;
     final cagr = (c['cagr'] as num? ?? 0.0).toDouble();
     final sharpe = (c['oos_sharpe'] as num? ?? 0.0).toDouble();
     final dd = (c['max_dd'] as num? ?? 0.0).toDouble();
     final sparkRaw = (c['spark_points'] as List?)?.map((e) => (e as num).toDouble()).toList() ??
         const [1.0, 1.04, 1.09, 1.14, 1.20];
-    final sparkCol = isSss
-        ? const Color(0xFFFACC15)
-        : (isS ? const Color(0xFF34D399) : const Color(0xFF60A5FA));
+    final sparkCol = StrategyTierSpec.cardSparkColor(norm, isCrown: isCrown);
+
+    final List<Color> borderSweep = isSss
+        ? const [Color(0xFFFEF08A), Color(0xFFA855F7), Color(0xFFFACC15), Color(0xFF38BDF8), Color(0xFFFEF08A)]
+        : isSs
+            ? const [Color(0xFFC084FC), Color(0xFF38BDF8), Color(0xFF8B5CF6), Color(0xFF22D3EE), Color(0xFFC084FC)]
+            : isS
+                ? const [Color(0xFF6EE7B7), Color(0xFF10B981), Color(0xFF38BDF8), Color(0xFF6EE7B7)]
+                : isA
+                    ? const [Color(0xFF93C5FD), Color(0xFF3B82F6), Color(0xFF60A5FA), Color(0xFF93C5FD)]
+                    : const [Color(0xFF64748B), Color(0xFF475569), Color(0xFF64748B)];
+
+    final List<Color> cardBgColors = isSss
+        ? const [StrategyCardTheme.sssBgTop, StrategyCardTheme.sssBgMid, StrategyCardTheme.sssBgBot]
+        : isSs
+            ? const [StrategyCardTheme.ssBgTop, StrategyCardTheme.ssBgMid, StrategyCardTheme.ssBgBot]
+            : isS
+                ? const [StrategyCardTheme.sBgTop, Color(0xFF0E1729), StrategyCardTheme.sBgBot]
+                : isA
+                    ? const [StrategyCardTheme.aBgTop, StrategyCardTheme.aBgBot]
+                    : const [StrategyCardTheme.bBgTop, StrategyCardTheme.bBgBot];
+
+    final badgeTitle = isSss
+        ? '✦ SSS ${widget.badgePrefix}'
+        : isSs
+            ? '◆ SS ${widget.badgePrefix}'
+            : isS
+                ? '◈ S ${widget.badgePrefix}'
+                : isA
+                    ? 'A 精良${widget.badgePrefix}'
+                    : 'B 原坯${widget.badgePrefix}';
 
     return SizedBox(
       width: 196,
@@ -1300,10 +1554,10 @@ class _GachaMintedCardRevealState extends State<GachaMintedCardReveal> with Sing
           final v = _ctrl.value;
           final flipT = Curves.easeOutCubic.transform(((v - 0.06) / 0.56).clamp(0.0, 1.0));
           final scaleT = Curves.easeOutBack.transform(((v - 0.04) / 0.62).clamp(0.0, 1.0));
-          final rotY = (1.0 - flipT) * (math.pi * 0.48);
-          final scale = 0.72 + 0.28 * scaleT;
-          final sheenT = ((v - 0.46) / 0.44).clamp(0.0, 1.0);
-          final badgeFade = Curves.easeOut.transform(((v - 0.62) / 0.32).clamp(0.0, 1.0));
+          final rotY = (1.0 - flipT) * (showBurst ? math.pi * 0.48 : math.pi * 0.18);
+          final scale = (showBurst ? 0.72 : 0.88) + (showBurst ? 0.28 : 0.12) * scaleT;
+          final sheenT = showBurst ? ((v - 0.46) / 0.44).clamp(0.0, 1.0) : 0.0;
+          final badgeFade = Curves.easeOut.transform(((v - 0.52) / 0.36).clamp(0.0, 1.0));
 
           final m = Matrix4.identity()
             ..setEntry(3, 2, 0.0016)
@@ -1313,13 +1567,14 @@ class _GachaMintedCardRevealState extends State<GachaMintedCardReveal> with Sing
             alignment: Alignment.center,
             clipBehavior: Clip.none,
             children: [
-              Positioned.fill(
-                child: IgnorePointer(
-                  child: CustomPaint(
-                    painter: _SharedGachaBurstPainter(progress: v, isSss: isSss),
+              if (showBurst)
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: CustomPaint(
+                      painter: _SharedGachaBurstPainter(progress: v, tier: norm),
+                    ),
                   ),
                 ),
-              ),
               Transform.scale(
                 scale: scale,
                 child: Transform(
@@ -1328,30 +1583,17 @@ class _GachaMintedCardRevealState extends State<GachaMintedCardReveal> with Sing
                   child: Container(
                     width: 178,
                     height: 248,
-                    padding: const EdgeInsets.all(2.2),
+                    padding: EdgeInsets.all(isSss || isSs ? 2.2 : 1.5),
                     decoration: BoxDecoration(
                       borderRadius: BorderRadius.circular(14),
                       gradient: SweepGradient(
-                        transform: GradientRotation(v * math.pi * 1.5),
-                        colors: isSss
-                            ? const [
-                                Color(0xFFFEF08A),
-                                Color(0xFFA855F7),
-                                Color(0xFFFACC15),
-                                Color(0xFF38BDF8),
-                                Color(0xFFFEF08A),
-                              ]
-                            : const [
-                                Color(0xFF34D399),
-                                Color(0xFF38BDF8),
-                                Color(0xFFA855F7),
-                                Color(0xFF34D399),
-                              ],
+                        transform: GradientRotation(v * math.pi * (isSss || isSs ? 1.5 : 0.4)),
+                        colors: borderSweep,
                       ),
                       boxShadow: [
                         BoxShadow(
-                          color: (isSss ? const Color(0xFFFACC15) : const Color(0xFF8B5CF6)).withValues(alpha: 0.45),
-                          blurRadius: 22,
+                          color: sparkCol.withValues(alpha: isSss ? 0.48 : (isSs ? 0.40 : (isS ? 0.28 : 0.16))),
+                          blurRadius: isSss || isSs ? 22 : 12,
                           offset: const Offset(0, 8),
                         ),
                       ],
@@ -1366,9 +1608,7 @@ class _GachaMintedCardRevealState extends State<GachaMintedCardReveal> with Sing
                               gradient: LinearGradient(
                                 begin: Alignment.topLeft,
                                 end: Alignment.bottomRight,
-                                colors: isSss
-                                    ? const [StrategyCardTheme.sssBgTop, StrategyCardTheme.sssBgMid, StrategyCardTheme.sssBgBot]
-                                    : const [StrategyCardTheme.sBgTop, Color(0xFF0E1729), StrategyCardTheme.sBgBot],
+                                colors: cardBgColors,
                               ),
                             ),
                             child: Column(
@@ -1382,24 +1622,29 @@ class _GachaMintedCardRevealState extends State<GachaMintedCardReveal> with Sing
                                       decoration: BoxDecoration(
                                         gradient: isSss
                                             ? const LinearGradient(colors: [Color(0xFFFEF08A), Color(0xFFFACC15), Color(0xFFCA8A04)])
-                                            : null,
-                                        color: isSss ? null : const Color(0x2E10B981),
+                                            : isSs
+                                                ? const LinearGradient(colors: [Color(0xFFE9D5FF), Color(0xFFA855F7), Color(0xFF6366F1)])
+                                                : null,
+                                        color: (isSss || isSs) ? null : sparkCol.withValues(alpha: 0.20),
                                         borderRadius: BorderRadius.circular(99),
-                                        border: isSss ? null : Border.all(color: const Color(0x6610B981)),
+                                        border: (isSss || isSs) ? null : Border.all(color: sparkCol.withValues(alpha: 0.55)),
                                       ),
                                       child: Text(
-                                        isSss ? '✦ SSS ${widget.badgePrefix}' : '$tier 级${widget.badgePrefix}',
+                                        badgeTitle,
                                         style: TextStyle(
                                           fontSize: 9.6,
                                           fontWeight: FontWeight.w900,
-                                          color: isSss ? const Color(0xFF1A1102) : const Color(0xFF6EE7B7),
+                                          color: isSss
+                                              ? const Color(0xFF1A1102)
+                                              : (isSs ? Colors.white : sparkCol),
                                         ),
                                       ),
                                     ),
-                                    const Text(
-                                      'NEW ✦',
-                                      style: TextStyle(fontSize: 9.4, fontWeight: FontWeight.w900, color: Color(0xFFFEF08A)),
-                                    ),
+                                    if (showBurst)
+                                      Text(
+                                        isSss ? 'LEGEND ✦' : (isSs ? 'EPIC ◆' : 'NEW ◈'),
+                                        style: TextStyle(fontSize: 9.0, fontWeight: FontWeight.w900, color: sparkCol),
+                                      ),
                                   ],
                                 ),
                                 const SizedBox(height: 7),
@@ -1464,13 +1709,13 @@ class _GachaMintedCardRevealState extends State<GachaMintedCardReveal> with Sing
                                     padding: const EdgeInsets.symmetric(vertical: 3.5),
                                     alignment: Alignment.center,
                                     decoration: BoxDecoration(
-                                      color: const Color(0x2B10B981),
+                                      color: sparkCol.withValues(alpha: 0.16),
                                       borderRadius: BorderRadius.circular(6),
-                                      border: Border.all(color: const Color(0x6610B981)),
+                                      border: Border.all(color: sparkCol.withValues(alpha: 0.48)),
                                     ),
                                     child: Text(
                                       widget.ribbonText,
-                                      style: const TextStyle(fontSize: 9.8, fontWeight: FontWeight.w800, color: Color(0xFF6EE7B7)),
+                                      style: TextStyle(fontSize: 9.8, fontWeight: FontWeight.w800, color: sparkCol),
                                     ),
                                   ),
                                 ),
@@ -1512,20 +1757,22 @@ class _GachaMintedCardRevealState extends State<GachaMintedCardReveal> with Sing
 
 class _SharedGachaBurstPainter extends CustomPainter {
   final double progress;
-  final bool isSss;
+  final String tier;
 
-  _SharedGachaBurstPainter({required this.progress, required this.isSss});
+  _SharedGachaBurstPainter({required this.progress, required this.tier});
 
   @override
   void paint(Canvas canvas, Size size) {
     final center = Offset(size.width / 2, size.height / 2);
-    final burstCol = isSss ? const Color(0xFFFACC15) : const Color(0xFFA855F7);
-    final secCol = isSss ? const Color(0xFFC084FC) : const Color(0xFF34D399);
+    final isSss = tier == 'SSS' || tier == 'CROWN';
+    final isSs = tier == 'SS';
+    final burstCol = isSss ? const Color(0xFFFACC15) : (isSs ? const Color(0xFFA855F7) : const Color(0xFF10B981));
+    final secCol = isSss ? const Color(0xFFC084FC) : (isSs ? const Color(0xFF38BDF8) : const Color(0xFF34D399));
 
     if (progress < 0.72) {
       final t = (progress / 0.72).clamp(0.0, 1.0);
       final r = 24.0 + t * (size.width * 0.64);
-      final alpha = (1.0 - t) * 0.65;
+      final alpha = (1.0 - t) * (isSss ? 0.72 : 0.52);
       canvas.drawCircle(
         center,
         r,
@@ -1546,8 +1793,9 @@ class _SharedGachaBurstPainter extends CustomPainter {
         ).createShader(Rect.fromCircle(center: center, radius: size.width * 0.62)),
     );
 
-    for (int i = 0; i < 10; i++) {
-      final angle = (i / 10.0) * math.pi * 2 + 0.25;
+    final particleCnt = isSss ? 12 : (isSs ? 9 : 6);
+    for (int i = 0; i < particleCnt; i++) {
+      final angle = (i / particleCnt) * math.pi * 2 + 0.25;
       final pT = ((progress - 0.12) / 0.88).clamp(0.0, 1.0);
       if (pT <= 0) continue;
       final dist = 54.0 + pT * (56.0 + (i % 3) * 14.0);
@@ -1556,13 +1804,13 @@ class _SharedGachaBurstPainter extends CustomPainter {
       canvas.drawCircle(
         pos,
         (i % 2 == 0 ? 2.6 : 1.8) * (1.0 - pT * 0.35),
-        Paint()..color = (i % 2 == 0 ? const Color(0xFFFEF08A) : secCol).withValues(alpha: alpha),
+        Paint()..color = (i % 2 == 0 ? burstCol : secCol).withValues(alpha: alpha),
       );
     }
   }
 
   @override
-  bool shouldRepaint(covariant _SharedGachaBurstPainter old) => old.progress != progress || old.isSss != isSss;
+  bool shouldRepaint(covariant _SharedGachaBurstPainter old) => old.progress != progress || old.tier != tier;
 }
 
 /// 10. 交易执行与账本右下侧「实盘通道隔离拓扑与安全锁」动态卡片（点击弹出风险提示与持牌终端衔接说明）。
@@ -1961,4 +2209,150 @@ class _LiveIsolationTopologyPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _LiveIsolationTopologyPainter old) =>
       old.phase != phase || old.hover != hover || old.p.isDark != p.isDark;
+}
+
+/// 11. 稀有度晋升雷达 + 一键「🔥 冲刺升阶 → 攻克短板」闭环面板（策略资产库 & AI 策略研究室共用）。
+class TierPromotionRadar extends StatelessWidget {
+  final StudioPalette p;
+  final JsonMap tierReport;
+  final bool isCrown;
+  final bool isArchived;
+  final bool compact;
+  final VoidCallback? onSprintUpgrade;
+
+  const TierPromotionRadar({
+    super.key,
+    required this.p,
+    required this.tierReport,
+    this.isCrown = false,
+    this.isArchived = false,
+    this.compact = false,
+    this.onSprintUpgrade,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final curTier = StrategyTierSpec.normalize(tierReport['tier'], isCrown: isCrown, isArchived: isArchived);
+    final nextRaw = '${tierReport['next_tier'] ?? ''}'.trim();
+    final score = (tierReport['tier_score'] as num? ?? 50).toInt();
+    final capReason = '${tierReport['cap_reason'] ?? ''}'.trim();
+    final missing = (tierReport['missing_requirements'] as List?)?.map((e) => '$e').where((s) => s.trim().isNotEmpty).toList() ?? const <String>[];
+    final canSprint = !isArchived &&
+        onSprintUpgrade != null &&
+        (curTier == 'B' || curTier == 'A' || curTier == 'S' || curTier == 'SS');
+
+    final borderCol = curTier == 'CROWN' || curTier == 'SSS'
+        ? p.goldLine
+        : (curTier == 'SS' ? p.violetLine : (curTier == 'S' ? p.emeraldLine : p.borderStrong));
+
+    return Container(
+      padding: EdgeInsets.fromLTRB(12, compact ? 8.5 : 10, 12, compact ? 8.5 : 10),
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [
+            (curTier == 'CROWN' || curTier == 'SSS'
+                    ? p.goldSoft
+                    : (curTier == 'SS' ? p.violetSoft : p.cyanSoft))
+                .withValues(alpha: p.isDark ? 0.36 : 0.55),
+            p.elevated,
+          ],
+        ),
+        borderRadius: BorderRadius.circular(11),
+        border: Border.all(color: borderCol),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Wrap(
+                spacing: 6,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text('🏆 稀有度晋升雷达', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: p.textPrimary)),
+                  MiniTag.tone(
+                    p,
+                    StrategyTierSpec.shortLabel(curTier, isCrown: isCrown, isArchived: isArchived),
+                    StrategyTierSpec.miniTagTone(curTier, isCrown: isCrown, isArchived: isArchived),
+                  ),
+                  if (nextRaw.isNotEmpty && !isCrown && !isArchived) ...[
+                    Text('→', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: p.textMuted)),
+                    MiniTag.tone(
+                      p,
+                      '目标 ${nextRaw.contains('王冠') ? nextRaw : StrategyTierSpec.shortLabel(nextRaw)}',
+                      nextRaw.contains('王冠') || nextRaw == 'SSS' ? 'gold' : (nextRaw == 'SS' ? 'violet' : (nextRaw == 'S' ? 'green' : 'cyan')),
+                    ),
+                  ],
+                ],
+              ),
+              MiniTag.tone(p, '稀缺分 $score/100', score >= 85 ? 'gold' : (score >= 70 ? 'violet' : 'cyan')),
+            ],
+          ),
+          if (capReason.isNotEmpty) ...[
+            const SizedBox(height: 7),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+              decoration: BoxDecoration(
+                color: p.amberSoft.withValues(alpha: p.isDark ? 0.42 : 0.72),
+                borderRadius: BorderRadius.circular(7),
+                border: Border.all(color: p.amberLine),
+              ),
+              child: Text(
+                '⚖ 封顶说明：$capReason',
+                style: TextStyle(fontSize: 10.8, fontWeight: FontWeight.w700, color: p.amber),
+              ),
+            ),
+          ],
+          if (isCrown) ...[
+            const SizedBox(height: 6),
+            Text(
+              '👑 已达成最高神话阶位「王冠 SSS」！策略历经严苛回测与 30 个真实交易日盘后试炼双重加冕。',
+              style: TextStyle(fontSize: 11.2, fontWeight: FontWeight.w700, color: p.isDark ? const Color(0xFFFEF08A) : p.gold),
+            ),
+          ] else if (missing.isNotEmpty) ...[
+            const SizedBox(height: 7),
+            ...missing.take(4).map(
+              (m) => Padding(
+                padding: const EdgeInsets.only(bottom: 3.5),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('△ ', style: TextStyle(fontSize: 10.6, fontWeight: FontWeight.w800, color: p.amber)),
+                    Expanded(
+                      child: Text(
+                        m,
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: p.textSecondary,
+                          height: 1.38,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+          if (canSprint) ...[
+            const SizedBox(height: 8),
+            StudioBtn(
+              p: p,
+              label: '🔥 冲刺升阶 → 攻克短板${nextRaw.isNotEmpty ? '（冲刺 $nextRaw）' : ''}',
+              variant: curTier == 'SS' ? 'gold' : (curTier == 'S' ? 'violet' : 'cta'),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+              onTap: onSprintUpgrade,
+            ),
+          ],
+        ],
+      ),
+    );
+  }
 }

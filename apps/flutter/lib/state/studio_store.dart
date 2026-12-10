@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
 import '../api.dart';
+import 'session_lease_stub.dart' if (dart.library.js_interop) 'session_lease_web.dart';
 
 /// 右下角持久化交互通知条目（不自动消失，需用户阅读后主动点击「好的」或「×」关闭）。
 class StudioNotice {
@@ -74,7 +75,37 @@ class StudioStore extends ChangeNotifier {
   String? pendingLabHint;
   String? pendingLabCode;
   String? pendingLabMode;
+  String? pendingLabSymbol;
+  List<String>? pendingLabModules;
+  String? pendingLabStrategyName;
   String? focusStrategyId;
+
+  /// 会话租约与主动完全关闭系统状态。
+  final StudioSessionLease _sessionLease = createSessionLease();
+  late final String clientId = 'studio_${DateTime.now().microsecondsSinceEpoch}';
+  bool systemShuttingDown = false;
+  bool systemShutdownCompleted = false;
+
+  /// 连通性实时并发体检与配置变更修订号（用于「逐卡实时翻灯」与「今日全绿免打扰」安全边界）。
+  final Set<String> pingingProviderIds = {};
+  bool testingAllConnectivity = false;
+  int testAllCompletedCount = 0;
+  int testAllTotalCount = 0;
+  int configRevision = 0;
+  bool skipResearchConfirmToday = false;
+  String skipResearchConfirmDate = '';
+  int skipResearchConfirmRev = -1;
+
+  /// 标的池批量刷价与投研 4 阶段真进度 / 10 版本历史时间轴状态。
+  bool refreshingQuotes = false;
+  JsonMap lastPoolQuoteMeta = {};
+  JsonMap? researchProgress;
+  Timer? _researchPollTimer;
+  bool _researchPollInFlight = false;
+  List<JsonMap> researchHistory = [];
+  bool viewingHistoricalReport = false;
+  String? viewingHistoryId;
+  JsonMap? _latestReportSnapshot;
 
   /// 风控中心底层硬守卫灯条状态（非核心底线项可点击开关）。
   List<JsonMap> hardGuards = [
@@ -95,6 +126,506 @@ class StudioStore extends ChangeNotifier {
   VoidCallback? onSavePromptTemplate;
   VoidCallback? onOpenCommunitySubmitModal;
   VoidCallback? onSaveSettings;
+  void Function(String symbol)? onRequestStartResearch;
+
+  // ==================== 6 阶策略卡统计（全站同源即时聚合） ====================
+
+  int get crownCount =>
+      strategies.where((e) => e['status'] != 'ARCHIVED' && e['tier'] == 'SSS' && e['crown_verified'] == true).length;
+  int get sssCount =>
+      strategies.where((e) => e['status'] != 'ARCHIVED' && e['tier'] == 'SSS').length;
+  int get ssCount =>
+      strategies.where((e) => e['status'] != 'ARCHIVED' && e['tier'] == 'SS').length;
+  int get sCount =>
+      strategies.where((e) => e['status'] != 'ARCHIVED' && e['tier'] == 'S').length;
+  int get aCount =>
+      strategies.where((e) => e['status'] != 'ARCHIVED' && e['tier'] == 'A').length;
+  int get bCount =>
+      strategies.where((e) => e['status'] != 'ARCHIVED' && (e['tier'] == 'B' || e['tier'] == null)).length;
+  int get passedCount => sssCount + ssCount + sCount;
+
+  /// 侧栏「策略资产库」6 阶智能摘要徽标与色调。
+  ({String text, String tone}) get strategySummaryBadge {
+    if (sssCount > 0) return (text: '✦ $sssCount SSS', tone: 'gold');
+    if (ssCount > 0) return (text: '◆ $ssCount SS', tone: 'violet');
+    return (text: '◈ $passedCount 过闸卡', tone: passedCount > 0 ? 'green' : 'muted');
+  }
+
+  // ==================== 数据源权威三态 & 模型/专家三态实时解析 ====================
+
+  /// 北京时间（Asia/Shanghai, UTC+8）当前日期字符串 `YYYY-MM-DD`。
+  static String chinaTodayDate([DateTime? nowUtc]) {
+    final cn = (nowUtc ?? DateTime.now().toUtc()).toUtc().add(const Duration(hours: 8));
+    return '${cn.year}-${cn.month.toString().padLeft(2, '0')}-${cn.day.toString().padLeft(2, '0')}';
+  }
+
+  /// 北京时间 A 股三时段状态机（盘前 00:00–09:29 / 盘中 09:30–15:00 / 盘后 15:00–23:59 及休市日）。
+  static ({String session, String basis, String title, String ruleHint}) chinaMarketSessionInfo([DateTime? nowUtc]) {
+    final cn = (nowUtc ?? DateTime.now().toUtc()).toUtc().add(const Duration(hours: 8));
+    final isWeekend = cn.weekday == DateTime.saturday || cn.weekday == DateTime.sunday;
+    final mins = cn.hour * 60 + cn.minute;
+    if (isWeekend) {
+      return (
+        session: 'post_close',
+        basis: 'today_close',
+        title: '休市时段',
+        ruleHint: '非交易日休市 · 自动回溯采集最近已收盘交易日收盘行情',
+      );
+    }
+    if (mins < 9 * 60 + 30) {
+      return (
+        session: 'pre_market',
+        basis: 'prev_close',
+        title: '盘前时段（00:00–09:29）',
+        ruleHint: '盘前采集 · 严格采用上一交易日完整收盘行情',
+      );
+    }
+    if (mins <= 15 * 60) {
+      return (
+        session: 'intraday',
+        basis: 'intraday',
+        title: '盘中时段（09:30–15:00）',
+        ruleHint: '盘中采集 · 优先拉取当日日内最新分时成交价与涨跌幅（未开通日内模块则诚实降级上日收盘）',
+      );
+    }
+    return (
+      session: 'post_close',
+      basis: 'today_close',
+      title: '盘后时段（15:00–23:59）',
+      ruleHint: '盘后采集 · 强制绕过盘中旧缓存，采集当日完整收盘行情',
+    );
+  }
+
+  /// 全站唯一权威 SparkData 数据源三态对象（绿 `green` / 黄 `yellow` / 红 `red`），带离线缺省兜底。
+  JsonMap get datasourceHealth {
+    final mods = objects(dataHub['modules']);
+    final totalMod = mods.isEmpty ? 8 : mods.length;
+    final unlockedCnt = mods.isEmpty ? (marketConfigured ? 1 : 1) : mods.where((m) => m['unlocked'] == true).length;
+    final raw = dataHub['datasource_health'] is JsonMap
+        ? Map<String, dynamic>.from(dataHub['datasource_health'] as JsonMap)
+        : null;
+
+    if (dataHubState == 'fault') {
+      return <String, dynamic>{
+        'status': 'red',
+        'tested': true,
+        'mode': marketConfigured ? 'authenticated' : 'public_preview',
+        'unlocked_count': raw?['unlocked_count'] ?? unlockedCnt,
+        'total_modules': totalMod,
+        'label': '连接或鉴权异常 · 快照保护',
+        'detail': dataHubError.isNotEmpty
+            ? dataHubError
+            : '${raw?['detail'] ?? '无法连接数据服务或 API Key 鉴权未通过'}',
+        'last_tested_at': '${raw?['last_tested_at'] ?? ''}',
+      };
+    }
+
+    if (raw != null && raw['status'] != null) {
+      final st = '${raw['status']}'.toLowerCase();
+      final normSt = (st == 'green' || st == 'red') ? st : 'yellow';
+      final uCnt = (raw['unlocked_count'] as num?)?.toInt() ?? unlockedCnt;
+      final tCnt = (raw['total_modules'] as num?)?.toInt() ?? totalMod;
+      return <String, dynamic>{
+        ...raw,
+        'status': normSt,
+        'unlocked_count': uCnt,
+        'total_modules': tCnt,
+        'label': '${raw['label'] ?? (normSt == 'green' ? '全部权限开通 $uCnt/$tCnt' : (normSt == 'red' ? '鉴权失败或无权限' : '权限局部开通 $uCnt/$tCnt'))}',
+        'detail': '${raw['detail'] ?? ''}',
+      };
+    }
+
+    // 缺省兜底：8/8 且已配置 Key -> green；否则 -> yellow（局部开通或免 Key 公开预览 1/8）
+    if (marketConfigured && unlockedCnt >= totalMod && totalMod >= 8) {
+      return <String, dynamic>{
+        'status': 'green',
+        'tested': true,
+        'mode': 'authenticated',
+        'unlocked_count': unlockedCnt,
+        'total_modules': totalMod,
+        'label': '全部权限开通 $unlockedCnt/$totalMod',
+        'detail': '已验证有效 API Key · 全部 $unlockedCnt/$totalMod 模块权限已开通',
+        'last_tested_at': '',
+      };
+    }
+    if (marketConfigured) {
+      return <String, dynamic>{
+        'status': 'yellow',
+        'tested': true,
+        'mode': 'authenticated',
+        'unlocked_count': unlockedCnt,
+        'total_modules': totalMod,
+        'label': '权限局部开通 $unlockedCnt/$totalMod',
+        'detail': '连接正常 · 当前账号已开通 $unlockedCnt/$totalMod 模块权限',
+        'last_tested_at': '',
+      };
+    }
+    final previewUnlocked = unlockedCnt.clamp(1, totalMod);
+    return <String, dynamic>{
+      'status': 'yellow',
+      'tested': false,
+      'mode': 'public_preview',
+      'unlocked_count': previewUnlocked,
+      'total_modules': totalMod,
+      'label': '权限局部开通 · 公开预览 $previewUnlocked/$totalMod',
+      'detail': '免 Key 公开预览模式（已开通 $previewUnlocked/$totalMod 基础行情）',
+      'last_tested_at': '',
+    };
+  }
+
+  String get datasourceStatus => '${datasourceHealth['status'] ?? 'yellow'}';
+
+  String get datasourceTone => switch (datasourceStatus) {
+        'green' => 'green',
+        'red' => 'red',
+        _ => 'amber',
+      };
+
+  bool get intradayModuleReady {
+    final mods = objects(dataHub['modules']);
+    return mods.any((m) => '${m['code']}' == 'intraday' && m['unlocked'] == true && m['enabled'] == true);
+  }
+
+  /// 解析单张 `provider` 卡片的严格三态（`untested` 黄 / `failed` 红 / `passed` 绿；未测时延迟强制 0，彻底清除假延迟！）。
+  ({
+    String status,
+    int latencyMs,
+    String message,
+    String badgeText,
+    String tone,
+    String providerId,
+  }) resolveProviderStatus(JsonMap pr) {
+    final raw = '${pr['test_status'] ?? 'untested'}'.trim().toLowerCase();
+    final status = (raw == 'passed' || raw == 'failed') ? raw : 'untested';
+    final lat = status == 'passed' ? ((pr['latency_ms'] as num?)?.toInt() ?? 0) : 0;
+    final msg = '${pr['last_test_message'] ?? ''}'.trim();
+    final pid = '${pr['id'] ?? ''}';
+    if (status == 'passed') {
+      return (
+        status: 'passed',
+        latencyMs: lat,
+        message: msg,
+        badgeText: lat > 0 ? '✓ 测试通过 · ${lat}ms' : '✓ 测试通过',
+        tone: 'green',
+        providerId: pid,
+      );
+    }
+    if (status == 'failed') {
+      return (
+        status: 'failed',
+        latencyMs: 0,
+        message: msg.isNotEmpty ? msg : '连通测试未通过',
+        badgeText: '✕ 测试未通过',
+        tone: 'red',
+        providerId: pid,
+      );
+    }
+    final isLocal = pr['is_local'] == true;
+    return (
+      status: 'untested',
+      latencyMs: 0,
+      message: msg,
+      badgeText: isLocal ? '本机 · 待测试' : '● 未经测试',
+      tone: 'amber',
+      providerId: pid,
+    );
+  }
+
+  static String _providerFamily(JsonMap pr) {
+    final s = '${pr['id'] ?? ''} ${pr['name'] ?? ''} ${pr['base_url'] ?? ''} ${pr['model_id'] ?? ''}'.toLowerCase();
+    if (s.contains('deepseek')) return 'deepseek';
+    if (s.contains('gemini') || s.contains('google')) return 'gemini';
+    if (s.contains('qwen') || s.contains('dashscope') || s.contains('tongyi')) return 'qwen';
+    if (s.contains('ollama') || s.contains('127.0.0.1') || s.contains('localhost')) return 'local';
+    if (s.contains('moonshot') || s.contains('kimi')) return 'moonshot';
+    if (s.contains('glm') || s.contains('zhipu')) return 'zhipu';
+    return '${pr['id'] ?? pr['name'] ?? 'custom'}'.toLowerCase();
+  }
+
+  static String _stripModelSuffix(String raw) {
+    final idx1 = raw.indexOf('（');
+    final idx2 = raw.indexOf('(');
+    int cut = -1;
+    if (idx1 > 0 && idx2 > 0) {
+      cut = idx1 < idx2 ? idx1 : idx2;
+    } else if (idx1 > 0) {
+      cut = idx1;
+    } else if (idx2 > 0) {
+      cut = idx2;
+    }
+    return (cut > 0 ? raw.substring(0, cut) : raw).trim().toLowerCase();
+  }
+
+  /// 按模型名称（含 `"Qwen-Max（通义千问）"` 变体与 `"异构双模型"`）实时匹配设置页网关三态。
+  ({
+    String status,
+    int latencyMs,
+    String message,
+    String shortTag,
+    String tone,
+    String providerId,
+  }) resolveModelNameStatus(String modelName) {
+    final clean = modelName.trim();
+    if (providers.isEmpty) {
+      return (
+        status: 'untested',
+        latencyMs: 0,
+        message: '待连通测试',
+        shortTag: '待测',
+        tone: 'amber',
+        providerId: '',
+      );
+    }
+    if (clean.contains('异构双模型')) {
+      final passedFamilies = <String>{};
+      final possibleFamilies = <String>{};
+      for (final pr in providers) {
+        final st = resolveProviderStatus(pr);
+        final fam = _providerFamily(pr);
+        if (st.status == 'passed') {
+          passedFamilies.add(fam);
+          possibleFamilies.add(fam);
+        } else if (st.status == 'untested') {
+          possibleFamilies.add(fam);
+        }
+      }
+      if (passedFamilies.length >= 2) {
+        return (
+          status: 'passed',
+          latencyMs: 0,
+          message: '已测通 ${passedFamilies.length} 个异构模型家族',
+          shortTag: '异构已通',
+          tone: 'green',
+          providerId: '',
+        );
+      }
+      if (possibleFamilies.length < 2) {
+        return (
+          status: 'failed',
+          latencyMs: 0,
+          message: '可用异构模型不足 2 个，请修复或测通至少 2 个不同模型',
+          shortTag: '异构不足',
+          tone: 'red',
+          providerId: '',
+        );
+      }
+      return (
+        status: 'untested',
+        latencyMs: 0,
+        message: '需测通至少 2 个不同厂商模型',
+        shortTag: '待测',
+        tone: 'amber',
+        providerId: '',
+      );
+    }
+
+    final normTarget = _stripModelSuffix(clean);
+    JsonMap? matched;
+    for (final pr in providers) {
+      final n = '${pr['name'] ?? ''}'.trim();
+      if (n.toLowerCase() == clean.toLowerCase() || _stripModelSuffix(n) == normTarget) {
+        matched = pr;
+        break;
+      }
+    }
+    if (matched == null && normTarget.isNotEmpty) {
+      for (final pr in providers) {
+        final n = _stripModelSuffix('${pr['name'] ?? ''}');
+        if (n.isNotEmpty && (n.contains(normTarget) || normTarget.contains(n))) {
+          matched = pr;
+          break;
+        }
+      }
+    }
+    if (matched == null) {
+      return (
+        status: 'failed',
+        latencyMs: 0,
+        message: '所绑模型已被移除，请重新指派',
+        shortTag: '未绑定',
+        tone: 'red',
+        providerId: '',
+      );
+    }
+    final st = resolveProviderStatus(matched);
+    final shortTag = st.status == 'passed'
+        ? (st.latencyMs > 0 ? '${st.latencyMs}ms' : '已通')
+        : (st.status == 'failed' ? '未通' : '待测');
+    return (
+      status: st.status,
+      latencyMs: st.latencyMs,
+      message: st.message,
+      shortTag: shortTag,
+      tone: st.tone,
+      providerId: st.providerId,
+    );
+  }
+
+  /// 解析投研部专家团成员的「数据原料 × 绑定模型」联合真实三态（设置页与投研部 100% 同源）。
+  ({
+    bool enabled,
+    bool moduleActive,
+    String moduleName,
+    String modelName,
+    String modelStatus,
+    int latencyMs,
+    String modelErrorHint,
+    bool readyForLiveDebate,
+    String statusLine,
+    String actionLabel,
+    int actionNav,
+    String providerId,
+  }) resolveExpertStatus(JsonMap exp) {
+    final enabled = exp['enabled'] == true;
+    final reqMod = '${exp['required_module'] ?? 'basic'}';
+    final hubMods = objects(dataHub['modules']);
+    final foundMod = hubMods.where((m) => '${m['code']}' == reqMod).firstOrNull;
+    final modName = '${foundMod?['name'] ?? exp['module_name'] ?? '基础行情'}';
+    final modActive = foundMod != null
+        ? (foundMod['unlocked'] == true && foundMod['enabled'] == true)
+        : (exp['module_unlocked'] == true && exp['module_enabled'] == true);
+
+    final modelName = '${exp['model'] ?? 'DeepSeek-R1'}';
+    String mStatus;
+    int lat = 0;
+    String mHint = '';
+    String pId = '${exp['provider_id'] ?? ''}';
+
+    if (providers.isNotEmpty) {
+      final ms = resolveModelNameStatus(modelName);
+      mStatus = ms.status;
+      lat = ms.latencyMs;
+      mHint = ms.message;
+      if (ms.providerId.isNotEmpty) pId = ms.providerId;
+    } else {
+      final rawBackend = '${exp['model_status'] ?? 'untested'}'.toLowerCase();
+      mStatus = (rawBackend == 'passed' || rawBackend == 'failed') ? rawBackend : 'untested';
+      mHint = '${exp['model_error_hint'] ?? exp['model_status_label'] ?? ''}'.trim();
+    }
+
+    if (!enabled) {
+      return (
+        enabled: false,
+        moduleActive: modActive,
+        moduleName: modName,
+        modelName: modelName,
+        modelStatus: mStatus,
+        latencyMs: lat,
+        modelErrorHint: mHint,
+        readyForLiveDebate: false,
+        statusLine: '已停用 · 依赖「$modName」',
+        actionLabel: '',
+        actionNav: 7,
+        providerId: pId,
+      );
+    }
+    if (!modActive) {
+      return (
+        enabled: true,
+        moduleActive: false,
+        moduleName: modName,
+        modelName: modelName,
+        modelStatus: mStatus,
+        latencyMs: lat,
+        modelErrorHint: mHint,
+        readyForLiveDebate: false,
+        statusLine: '需点亮「$modName」原料卡唤醒',
+        actionLabel: '去点亮 ↗',
+        actionNav: 1,
+        providerId: pId,
+      );
+    }
+    if (mStatus == 'passed') {
+      return (
+        enabled: true,
+        moduleActive: true,
+        moduleName: modName,
+        modelName: modelName,
+        modelStatus: 'passed',
+        latencyMs: lat,
+        modelErrorHint: '',
+        readyForLiveDebate: true,
+        statusLine: '✓ 数据与模型均已就绪${lat > 0 ? ' (${lat}ms)' : ''}',
+        actionLabel: '',
+        actionNav: 7,
+        providerId: pId,
+      );
+    }
+    if (mStatus == 'failed') {
+      final reason = mHint.isNotEmpty ? mHint : '连通测试未通过';
+      return (
+        enabled: true,
+        moduleActive: true,
+        moduleName: modName,
+        modelName: modelName,
+        modelStatus: 'failed',
+        latencyMs: 0,
+        modelErrorHint: reason,
+        readyForLiveDebate: false,
+        statusLine: '模型未通：$reason',
+        actionLabel: '去修复 ↗',
+        actionNav: 7,
+        providerId: pId,
+      );
+    }
+    return (
+      enabled: true,
+      moduleActive: true,
+      moduleName: modName,
+      modelName: modelName,
+      modelStatus: 'untested',
+      latencyMs: 0,
+      modelErrorHint: '尚未执行连通测试',
+      readyForLiveDebate: false,
+      statusLine: '数据已亮 · 绑定模型待连通测试',
+      actionLabel: '去测试 ↗',
+      actionNav: 7,
+      providerId: pId,
+    );
+  }
+
+  /// 当前已就绪可真模型参会的专家人数。
+  int get readyLiveExpertsCount =>
+      researchExperts.where((e) => resolveExpertStatus(e).readyForLiveDebate).length;
+
+  /// 设置「今日连通全绿时不再重复弹窗」勾选态。
+  void setSkipResearchConfirmToday(bool value) {
+    skipResearchConfirmToday = value;
+    if (value) {
+      skipResearchConfirmDate = chinaTodayDate();
+      skipResearchConfirmRev = configRevision;
+    } else {
+      skipResearchConfirmDate = '';
+      skipResearchConfirmRev = -1;
+    }
+    notifyListeners();
+  }
+
+  /// 严格校验是否允许静默跳过投研启动前确认弹窗：
+  /// 仅当今日已勾选、未改配置、数据源非红灯（全绿或已测知情放行）、且全部参会专家模型均为 🟢 passed 时放行！
+  bool canSilentSkipResearchConfirm() {
+    if (!skipResearchConfirmToday) return false;
+    if (skipResearchConfirmDate != chinaTodayDate()) return false;
+    if (skipResearchConfirmRev != configRevision) return false;
+    if (datasourceStatus == 'red') return false;
+    if (datasourceStatus != 'green' && datasourceHealth['tested'] != true) return false;
+    final activeParticipants = researchExperts.where((e) {
+      final st = resolveExpertStatus(e);
+      return st.enabled && st.moduleActive;
+    }).toList();
+    if (activeParticipants.isEmpty) return false;
+    for (final exp in activeParticipants) {
+      if (resolveExpertStatus(exp).modelStatus != 'passed') {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /// 标记模型或数据源配置发生变更，使「今日免弹窗」安全失效以强制重新确认。
+  void _bumpConfigRevision() {
+    configRevision += 1;
+  }
 
   /// 全站统一动态模型列表（自动合并设置页已配置的全部模型网关与自定义接口）。
   List<String> get availableModelNames {
@@ -129,6 +660,7 @@ class StudioStore extends ChangeNotifier {
   Future<void> _persistHardGuards() async {
     try {
       await api.request('/api/v2/risk/hard-guards', method: 'POST', body: {'hard_guards': hardGuards});
+      await syncAllStatePreservingUi();
     } catch (_) {}
   }
 
@@ -245,13 +777,36 @@ class StudioStore extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// 携带源码/思路跳转至「AI 策略研究室」指定模式（lego / prompt / handcraft）。
-  void jumpToLabWithCode({String? code, String? hint, String? mode}) {
+  /// 增强版跳转「AI 策略研究室」：统一服务「投研报告满血送入研究室」与「策略卡冲刺升阶」两条闭环！
+  void jumpToLab({
+    String? symbol,
+    List<String>? dataModules,
+    String? strategyName,
+    String? code,
+    String? hint,
+    String? mode,
+    String? toastMessage,
+  }) {
+    if (symbol != null && symbol.trim().isNotEmpty) pendingLabSymbol = symbol.trim();
+    if (dataModules != null && dataModules.isNotEmpty) {
+      pendingLabModules = List<String>.from(dataModules);
+    }
+    if (strategyName != null && strategyName.trim().isNotEmpty) {
+      pendingLabStrategyName = strategyName.trim();
+    }
     if (code != null && code.isNotEmpty) pendingLabCode = code;
     if (hint != null && hint.isNotEmpty) pendingLabHint = hint;
     if (mode != null && mode.isNotEmpty) pendingLabMode = mode;
     activeNav = 2;
     notifyListeners();
+    if (toastMessage != null && toastMessage.trim().isNotEmpty) {
+      showToast(toastMessage.trim());
+    }
+  }
+
+  /// 携带源码/思路跳转至「AI 策略研究室」指定模式（向后兼容快捷入口）。
+  void jumpToLabWithCode({String? code, String? hint, String? mode}) {
+    jumpToLab(code: code, hint: hint, mode: mode);
   }
 
   /// 更新数据枢纽真实运行态并通知视图刷新（供传输生命周期与单测使用）。
@@ -271,10 +826,12 @@ class StudioStore extends ChangeNotifier {
   Future<void> loadBootstrap() async {
     loading = true;
     notifyListeners();
+    _sessionLease.start(api.base, clientId);
     try {
       final data = await api.request('/api/v2/bootstrap');
-      _applyBootstrap(data);
+      _applyBootstrap(data, preserveUiPrefs: false, preserveActiveReport: false);
       unawaited(refreshLatestBoundedJob(silent: true));
+      unawaited(loadResearchHistory(currentResearchSymbol, silent: true));
     } catch (_) {
       _applyOfflineFallback();
     } finally {
@@ -283,20 +840,48 @@ class StudioStore extends ChangeNotifier {
     }
   }
 
-  void _applyBootstrap(JsonMap data) {
+  /// 无刷新同步全站业务与连接状态，严格锁定内存中的 `isDark`、`pnlIntl`、`activeNav`、`currentResearchSymbol` 及当前正在阅读的 `currentReport`！
+  Future<void> syncAllStatePreservingUi({bool preserveActiveReport = true}) async {
+    try {
+      final data = await api.request('/api/v2/bootstrap');
+      _applyBootstrap(
+        data,
+        preserveUiPrefs: true,
+        preserveActiveReport: preserveActiveReport,
+      );
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  void _applyBootstrap(
+    JsonMap data, {
+    bool preserveUiPrefs = false,
+    bool preserveActiveReport = false,
+  }) {
+    final savedIsDark = isDark;
+    final savedPnlIntl = pnlIntl;
+    final savedActiveNav = activeNav;
+    final savedResearchSym = currentResearchSymbol;
+    final savedReport = Map<String, dynamic>.from(currentReport);
+    final savedSyncedAt = researchSyncedAt;
+
     marketConfigured = data['market_configured'] == true;
     dataDir = '${data['data_dir'] ?? './studio_data'}';
     final prefs = data['preferences'] is JsonMap ? data['preferences'] as JsonMap : <String, dynamic>{};
-    // 1B 规则：每次开启/刷新页面强制默认以「暖纸浅」主题启动（当前会话内仍可随时切换深空蓝）
-    pnlIntl = prefs['pnl_scheme'] == 'intl';
+    if (!preserveUiPrefs) {
+      // 首次启动遵循默认暖纸浅主题与偏好涨跌色
+      pnlIntl = prefs['pnl_scheme'] == 'intl';
+    }
     overview = data['overview'] is JsonMap ? Map<String, dynamic>.from(data['overview']) : {};
     symbolPool = objects(data['symbol_pool']);
     dataHub = data['data_hub'] is JsonMap ? Map<String, dynamic>.from(data['data_hub']) : {};
     if (!hubTransferring) {
       final sync = dataHub['sync'] is JsonMap ? dataHub['sync'] as JsonMap : <String, dynamic>{};
+      final ds = dataHub['datasource_health'] is JsonMap ? dataHub['datasource_health'] as JsonMap : <String, dynamic>{};
       final rawState = '${sync['state'] ?? sync['status'] ?? 'idle'}';
-      dataHubState = rawState == 'fault' ? 'fault' : 'idle';
-      dataHubError = '${sync['error_message'] ?? ''}';
+      final isRed = rawState == 'fault' || '${ds['status'] ?? ''}' == 'red';
+      dataHubState = isRed ? 'fault' : 'idle';
+      dataHubError = '${sync['error_message'] ?? (isRed ? ds['detail'] ?? '' : '')}';
       failedHubModules = (sync['failed_modules'] as List?)?.map((e) => '$e').toList() ?? [];
     }
     strategies = objects(data['strategies']);
@@ -318,7 +903,18 @@ class StudioStore extends ChangeNotifier {
     }
     final res = data['research'] is JsonMap ? data['research'] as JsonMap : <String, dynamic>{};
     researchExperts = objects(res['experts']);
-    currentReport = res['default_report'] is JsonMap ? Map<String, dynamic>.from(res['default_report']) : {};
+    if (preserveActiveReport && savedReport.isNotEmpty) {
+      currentReport = savedReport;
+      researchSyncedAt = savedSyncedAt;
+    } else {
+      currentReport = res['default_report'] is JsonMap ? Map<String, dynamic>.from(res['default_report']) : {};
+    }
+    if (preserveUiPrefs) {
+      isDark = savedIsDark;
+      pnlIntl = savedPnlIntl;
+      activeNav = savedActiveNav;
+      currentResearchSymbol = savedResearchSym;
+    }
     researchInPool = symbolPool.any((s) => s['symbol'] == currentResearchSymbol);
     final set = data['settings'] is JsonMap ? data['settings'] as JsonMap : <String, dynamic>{};
     providers = objects(set['providers']);
@@ -479,7 +1075,7 @@ class StudioStore extends ChangeNotifier {
     return customGates;
   }
 
-  /// 实时判定当前闸门配置是否具备冲刺 SSS 级卡牌的公平性资格（与 Rust 后端完全一致）。
+  /// 实时判定当前闸门配置是否具备冲刺 S / SS / SSS 级卡牌的公平性资格（拆除/敞开/放宽官方基准闸门最高封顶 A 级！）。
   ({bool sssEligible, String reason, bool isModifiedFromDefault}) evaluateGatesFairness() {
     final gates = customGates.isEmpty ? defaultBaselineGates() : customGates;
     final baseline = defaultBaselineGates();
@@ -494,7 +1090,7 @@ class StudioStore extends ChangeNotifier {
       if (matched == null) {
         return (
           sssEligible: false,
-          reason: '已拆除官方基准闸门「${base['name']}」，最高仅可评定 S 级（恢复默认可重开 SSS）',
+          reason: '已拆除官方基准闸门「${base['name']}」，公平性封顶最高 A 级（恢复默认可重开 S / SS / SSS 资格）',
           isModifiedFromDefault: true,
         );
       }
@@ -503,7 +1099,7 @@ class StudioStore extends ChangeNotifier {
       if (!isLocked && !isEnabled) {
         return (
           sssEligible: false,
-          reason: '已将官方基准闸门「${base['name']}」设为大门敞开，最高仅可评定 S 级（恢复默认可重开 SSS）',
+          reason: '已将官方基准闸门「${base['name']}」设为大门敞开，公平性封顶最高 A 级（恢复默认可重开 S / SS / SSS 资格）',
           isModifiedFromDefault: true,
         );
       }
@@ -514,14 +1110,14 @@ class StudioStore extends ChangeNotifier {
       if (op == '>=' && curTh + 1e-6 < baseTh) {
         return (
           sssEligible: false,
-          reason: '放宽了官方基准闸门「${base['name']}」阈值，最高仅可评定 S 级（恢复默认可重开 SSS）',
+          reason: '放宽了官方基准闸门「${base['name']}」阈值，公平性封顶最高 A 级（恢复默认可重开 S / SS / SSS 资格）',
           isModifiedFromDefault: true,
         );
       }
       if (op == '<=' && curTh - 1e-6 > baseTh) {
         return (
           sssEligible: false,
-          reason: '放宽了官方基准闸门「${base['name']}」阈值，最高仅可评定 S 级（恢复默认可重开 SSS）',
+          reason: '放宽了官方基准闸门「${base['name']}」阈值，公平性封顶最高 A 级（恢复默认可重开 S / SS / SSS 资格）',
           isModifiedFromDefault: true,
         );
       }
@@ -578,7 +1174,7 @@ class StudioStore extends ChangeNotifier {
       showToast(
         fair.sssEligible
             ? '🔓 已将自创闸门「${g['name']}」设为大门敞开并落盘（闯关时自动跳过）'
-            : '🔓 已将「${g['name']}」设为大门敞开并落盘 · 公平性规则生效：当前考场最高仅可评定 S 级',
+            : '🔓 已将「${g['name']}」设为大门敞开并落盘 · 公平性规则生效：当前考场最高仅封顶 A 级',
       );
     } else {
       g['enabled'] = true;
@@ -617,16 +1213,16 @@ class StudioStore extends ChangeNotifier {
     showToast(
       fair.sssEligible
           ? '已拆除自创闸门「$removedName」并同步保存'
-          : '已拆除官方闸门「$removedName」· 公平性封顶最高 S 级（随时可一键恢复默认闸门）',
+          : '已拆除官方闸门「$removedName」· 公平性封顶最高 A 级（随时可一键恢复默认重开 S / SS / SSS 资格）',
     );
   }
 
-  /// 一键恢复全部 6 道官方标准闭合闸门（同步落盘 SQLite 并重开 SSS 级冲刺资格）。
+  /// 一键恢复全部 6 道官方标准闭合闸门（同步落盘 SQLite 并重开 S / SS / SSS 级冲刺资格）。
   void resetDefaultGates() {
     customGates = defaultBaselineGates();
     notifyListeners();
     unawaited(api.request('/api/v2/lab/gates/reset', method: 'POST').catchError((_) => <String, dynamic>{}));
-    showToast('✓ 已一键恢复并保存 6 道官方标准闸门（全闭合 · 重新解锁 SSS 级冲刺资格）');
+    showToast('✓ 已一键恢复并保存 6 道官方标准闸门（全闭合 · 重新解锁 S / SS / SSS 级冲刺资格）');
   }
 
   /// 持久化用户自创/修改的 Prompt DNA 基因模板列表至 SQLite。
@@ -670,9 +1266,42 @@ class StudioStore extends ChangeNotifier {
       final res = await api.request('/api/v2/symbol-pool/${Uri.encodeComponent(symbol)}', method: 'DELETE');
       symbolPool = objects(res['items']);
       researchInPool = symbolPool.any((s) => s['symbol'] == currentResearchSymbol);
+      notifyListeners();
       showToast('已从标的池移除 $symbol');
     } catch (e) {
       showToast('$e');
+    }
+  }
+
+  /// 一键批量刷新全局标的池全员最新价格与涨跌幅（遵循北京时间盘前/盘中/盘后分时段规则）。
+  Future<void> refreshSymbolPoolQuotes({bool silent = false}) async {
+    if (refreshingQuotes) return;
+    refreshingQuotes = true;
+    notifyListeners();
+    try {
+      final res = await api.request('/api/v2/symbol-pool/refresh-quotes', method: 'POST');
+      if (res['items'] is List) {
+        symbolPool = objects(res['items']);
+      }
+      lastPoolQuoteMeta = <String, dynamic>{
+        'market_session': '${res['market_session'] ?? ''}',
+        'price_basis': '${res['price_basis'] ?? ''}',
+        'price_as_of': '${res['price_as_of'] ?? ''}',
+        'updated_count': (res['updated_count'] as num?)?.toInt() ?? symbolPool.length,
+      };
+      researchInPool = symbolPool.any((s) => s['symbol'] == currentResearchSymbol);
+      if (!silent) {
+        final cnt = lastPoolQuoteMeta['updated_count'] ?? symbolPool.length;
+        final asOf = '${res['price_as_of'] ?? ''}'.trim();
+        showToast('✓ 已批量刷新全池 $cnt 只标的最新行情${asOf.isNotEmpty ? '（$asOf）' : ''}');
+      }
+    } catch (e) {
+      if (!silent) {
+        showToast('刷新全池行情失败：$e');
+      }
+    } finally {
+      refreshingQuotes = false;
+      notifyListeners();
     }
   }
 
@@ -686,8 +1315,8 @@ class StudioStore extends ChangeNotifier {
     notifyListeners();
     try {
       final res = await api.request('/api/v2/data-hub/sync', method: 'POST');
-      // 保留至少 1.2s 真实流动视觉反馈，避免极快响应一闪而过
-      final remain = 1200 - sw.elapsedMilliseconds;
+      // 保留至少 900ms 真实流动视觉反馈，避免极快响应一闪而过
+      final remain = 900 - sw.elapsedMilliseconds;
       if (remain > 0) {
         await Future<void>.delayed(Duration(milliseconds: remain));
       }
@@ -697,19 +1326,22 @@ class StudioStore extends ChangeNotifier {
         dataHub['sync'] = res;
       }
       final syncObj = dataHub['sync'] is JsonMap ? dataHub['sync'] as JsonMap : res;
+      final dsObj = dataHub['datasource_health'] is JsonMap ? dataHub['datasource_health'] as JsonMap : const <String, dynamic>{};
       final isFault = syncObj['state'] == 'fault' ||
           syncObj['status'] == 'fault' ||
-          syncObj['live_online'] == false;
+          syncObj['live_online'] == false ||
+          dsObj['status'] == 'red';
       if (isFault) {
         dataHubState = 'fault';
-        dataHubError = '${syncObj['error_message'] ?? 'SparkData 数据传输异常，已切换本地快照保护'}';
+        dataHubError = '${syncObj['error_message'] ?? dsObj['detail'] ?? 'SparkData 数据传输异常，已切换本地快照保护'}';
         failedHubModules = (syncObj['failed_modules'] as List?)?.map((e) => '$e').toList() ?? [];
         showToast('✕ 数据传输故障：$dataHubError');
       } else {
         dataHubState = 'idle';
         dataHubError = '';
         failedHubModules = [];
-        unawaited(_refreshBootstrapSoft());
+        unawaited(refreshSymbolPoolQuotes(silent: true));
+        await syncAllStatePreservingUi();
         showToast('✓ 传输完成并转入静默待命（${syncObj['latency_ms'] ?? res['latency_ms']}ms · 采集 ${syncObj['live_rows'] ?? res['live_rows']} 条样本）');
       }
     } catch (e) {
@@ -1206,6 +1838,7 @@ class StudioStore extends ChangeNotifier {
         communityMeta = Map<String, dynamic>.from(comm);
         communityCards = objects(comm['items']);
       }
+      await syncAllStatePreservingUi();
       showToast('${res['message'] ?? '社区开源索引已刷新'}');
     } catch (e) {
       showToast('同步开源索引失败：$e');
@@ -1295,7 +1928,7 @@ class StudioStore extends ChangeNotifier {
         'summary': summary,
       });
       risk['modules'] = res['modules'];
-      notifyListeners();
+      await syncAllStatePreservingUi();
       showToast('已新增 DIY 风控防线「$name」');
     } catch (e) {
       showToast('$e');
@@ -1306,7 +1939,7 @@ class StudioStore extends ChangeNotifier {
     try {
       final res = await api.request('/api/v2/risk/modules/$id/toggle', method: 'POST');
       risk['modules'] = res['modules'];
-      notifyListeners();
+      await syncAllStatePreservingUi();
       showToast('风控防线启停状态已更新');
     } catch (e) {
       showToast('$e');
@@ -1317,7 +1950,7 @@ class StudioStore extends ChangeNotifier {
     try {
       final res = await api.request('/api/v2/risk/modules/$id', method: 'DELETE');
       risk['modules'] = res['modules'];
-      notifyListeners();
+      await syncAllStatePreservingUi();
       showToast('已删除 DIY 风控防线');
     } catch (e) {
       showToast('$e');
@@ -1418,8 +2051,20 @@ class StudioStore extends ChangeNotifier {
     } catch (_) {}
   }
 
+  /// 统一请求启动投研（若挂载了前置确认弹窗入口且不满足今日全绿静默条件，则自动拉起确认弹窗）。
+  void triggerStartResearch(String symbol) {
+    if (onRequestStartResearch != null) {
+      onRequestStartResearch!(symbol);
+      return;
+    }
+    unawaited(syncAndRunResearch(symbol));
+  }
+
   Future<void> loadResearch(String symbol) async {
     currentResearchSymbol = symbol;
+    viewingHistoricalReport = false;
+    viewingHistoryId = null;
+    _latestReportSnapshot = null;
     notifyListeners();
     try {
       final res = await api.request('/api/v2/research/${Uri.encodeComponent(symbol)}');
@@ -1428,9 +2073,84 @@ class StudioStore extends ChangeNotifier {
       researchInPool = res['in_pool'] == true;
       researchExperts = objects(res['experts']);
       notifyListeners();
+      unawaited(loadResearchHistory(symbol, silent: true));
     } catch (e) {
       showToast('$e');
     }
+  }
+
+  /// 查询指定标的最近 10 份历史研报时间轴摘要列表。
+  Future<void> loadResearchHistory(String symbol, {bool silent = false}) async {
+    try {
+      final res = await api.request('/api/v2/research/${Uri.encodeComponent(symbol)}/history');
+      if (currentResearchSymbol == symbol) {
+        researchHistory = objects(res['items']);
+        notifyListeners();
+      }
+    } catch (e) {
+      if (!silent) showToast('读取历史研报列表失败：$e');
+    }
+  }
+
+  /// 切换回看指定历史版本的完整 6 章节研报档案。
+  Future<void> selectHistoricalReport(String symbol, String reportId) async {
+    try {
+      final res = await api.request(
+        '/api/v2/research/${Uri.encodeComponent(symbol)}/history/${Uri.encodeComponent(reportId)}',
+      );
+      if (res['report'] is JsonMap) {
+        if (!viewingHistoricalReport && currentReport.isNotEmpty) {
+          _latestReportSnapshot = Map<String, dynamic>.from(currentReport);
+        }
+        currentReport = Map<String, dynamic>.from(res['report'] as JsonMap);
+        viewingHistoricalReport = true;
+        viewingHistoryId = reportId;
+        notifyListeners();
+      }
+    } catch (e) {
+      showToast('读取历史研报快照失败：$e');
+    }
+  }
+
+  /// 从历史回看态一键回到当前最新研报。
+  void returnToLatestReport() {
+    if (!viewingHistoricalReport) return;
+    if (_latestReportSnapshot != null && _latestReportSnapshot!.isNotEmpty) {
+      currentReport = Map<String, dynamic>.from(_latestReportSnapshot!);
+      _latestReportSnapshot = null;
+      viewingHistoricalReport = false;
+      viewingHistoryId = null;
+      notifyListeners();
+    } else {
+      unawaited(loadResearch(currentResearchSymbol));
+    }
+  }
+
+  void _startResearchPoller(String symbol) {
+    _stopResearchPoller();
+    researchProgress = null;
+    _researchPollTimer = Timer.periodic(const Duration(milliseconds: 750), (_) async {
+      if (_researchPollInFlight || !researchRunning) return;
+      _researchPollInFlight = true;
+      try {
+        final res = await api.request('/api/v2/research/${Uri.encodeComponent(symbol)}/progress');
+        if (researchRunning) {
+          researchProgress = Map<String, dynamic>.from(res);
+          notifyListeners();
+        }
+      } catch (_) {
+        // 离线或旧接口时平滑保留本地流光进度条
+      } finally {
+        _researchPollInFlight = false;
+      }
+    });
+  }
+
+  void _stopResearchPoller() {
+    _researchPollTimer?.cancel();
+    _researchPollTimer = null;
+    _researchPollInFlight = false;
+    researchProgress = null;
   }
 
   Future<void> syncAndRunResearch(String symbol) async {
@@ -1438,6 +2158,11 @@ class StudioStore extends ChangeNotifier {
     researchRunning = true;
     hubTransferring = true;
     dataHubState = 'running';
+    currentResearchSymbol = symbol;
+    viewingHistoricalReport = false;
+    viewingHistoryId = null;
+    _latestReportSnapshot = null;
+    _startResearchPoller(symbol);
     notifyListeners();
     try {
       final res = await api.request('/api/v2/research/${Uri.encodeComponent(symbol)}/sync-and-run', method: 'POST');
@@ -1450,14 +2175,17 @@ class StudioStore extends ChangeNotifier {
       }
       dataHubState = 'idle';
       dataHubError = '';
+      unawaited(loadResearchHistory(symbol, silent: true));
+      unawaited(syncAllStatePreservingUi(preserveActiveReport: true));
       showToast(res['debate_mode'] == 'live_llm'
-          ? '✦ 已通过数据枢纽精准采数并完成真模型多空辩论（${res['latency_ms']}ms）'
-          : '✓ 已通过数据枢纽精准采数并完成多专家客观研判（${res['latency_ms']}ms）');
+          ? '✦ 已通过数据枢纽精准采数并完成 6 章节深度投研与多空辩论（${res['latency_ms']}ms）'
+          : '✓ 已通过数据枢纽精准采数并生成 6 章节结构化量化研报（${res['latency_ms']}ms）');
     } catch (e) {
       dataHubState = 'fault';
       dataHubError = '投研前置采数异常：$e';
       showToast('$e');
     } finally {
+      _stopResearchPoller();
       busy = false;
       researchRunning = false;
       hubTransferring = false;
@@ -1469,7 +2197,7 @@ class StudioStore extends ChangeNotifier {
     try {
       final res = await api.request('/api/v2/settings/research-experts/$id', method: 'POST', body: {'enabled': enabled});
       researchExperts = objects(res['experts']);
-      notifyListeners();
+      await syncAllStatePreservingUi();
       showToast('投研部成员状态已双向同步');
     } catch (e) {
       showToast('$e');
@@ -1477,10 +2205,11 @@ class StudioStore extends ChangeNotifier {
   }
 
   Future<void> updateResearchExpertModel(String id, String model) async {
+    _bumpConfigRevision();
     try {
       final res = await api.request('/api/v2/settings/research-experts/$id', method: 'POST', body: {'model': model});
       researchExperts = objects(res['experts']);
-      notifyListeners();
+      await syncAllStatePreservingUi();
       showToast('投研成员绑定模型已更新为 $model（同步生效）');
     } catch (e) {
       showToast('$e');
@@ -1488,6 +2217,7 @@ class StudioStore extends ChangeNotifier {
   }
 
   Future<void> addResearchExpert(String name, String roleDesc, String model, {String requiredModule = 'basic'}) async {
+    _bumpConfigRevision();
     try {
       final res = await api.request('/api/v2/settings/research-experts', method: 'POST', body: {
         'name': name,
@@ -1496,7 +2226,7 @@ class StudioStore extends ChangeNotifier {
         'required_module': requiredModule,
       });
       researchExperts = objects(res['experts']);
-      notifyListeners();
+      await syncAllStatePreservingUi();
       showToast('已新增投研部成员「$name」并双向同步');
     } catch (e) {
       showToast('$e');
@@ -1504,10 +2234,11 @@ class StudioStore extends ChangeNotifier {
   }
 
   Future<void> deleteResearchExpert(String id) async {
+    _bumpConfigRevision();
     try {
       final res = await api.request('/api/v2/settings/research-experts/$id', method: 'DELETE');
       researchExperts = objects(res['experts']);
-      notifyListeners();
+      await syncAllStatePreservingUi();
       showToast('已移除自定义投研成员');
     } catch (e) {
       showToast('$e');
@@ -1519,6 +2250,7 @@ class StudioStore extends ChangeNotifier {
       showToast('AI 模型网关最多支持配置 8 个，请先删除任意模型卡片或点击「恢复默认」');
       return;
     }
+    _bumpConfigRevision();
     try {
       final res = await api.request('/api/v2/settings/providers', method: 'POST', body: {
         'name': name,
@@ -1528,8 +2260,8 @@ class StudioStore extends ChangeNotifier {
         'api_key': keyHint,
       });
       providers = objects(res['providers']);
-      notifyListeners();
-      showToast('已接入自定义模型接口：$name（${providers.length}/8 · 凭据已加密落盘本机）');
+      await syncAllStatePreservingUi();
+      showToast('已接入自定义模型接口：$name（${providers.length}/8 · 待连通测试）');
     } catch (e) {
       showToast('$e');
     }
@@ -1540,13 +2272,14 @@ class StudioStore extends ChangeNotifier {
       showToast('至少须保留 1 个 AI 模型网关，无法全部删除');
       return false;
     }
+    _bumpConfigRevision();
     try {
       final res = await api.request('/api/v2/settings/providers/${Uri.encodeComponent(id)}', method: 'DELETE');
       providers = objects(res['providers']);
       if (res['role_routes'] is JsonMap) {
         roleRoutes = Map<String, dynamic>.from(res['role_routes'] as JsonMap);
       }
-      notifyListeners();
+      await syncAllStatePreservingUi();
       showToast('已删除 AI 模型网关「$name」（剩余 ${providers.length}/8，角色路由已自动校准）');
       return true;
     } catch (e) {
@@ -1556,14 +2289,15 @@ class StudioStore extends ChangeNotifier {
   }
 
   Future<void> resetDefaultProviders() async {
+    _bumpConfigRevision();
     try {
       final res = await api.request('/api/v2/settings/providers/reset', method: 'POST');
       providers = objects(res['providers']);
       if (res['role_routes'] is JsonMap) {
         roleRoutes = Map<String, dynamic>.from(res['role_routes'] as JsonMap);
       }
-      notifyListeners();
-      showToast('✓ 已一键恢复默认 AI 模型网关（${providers.length}/8 · 已保留匹配内置网关的本机密钥配置）');
+      await syncAllStatePreservingUi();
+      showToast('✓ 已一键恢复默认 AI 模型网关（${providers.length}/8 · 已重置为待测试状态）');
     } catch (e) {
       showToast('$e');
     }
@@ -1576,6 +2310,7 @@ class StudioStore extends ChangeNotifier {
     String? apiKey,
     bool clearKey = false,
   }) async {
+    _bumpConfigRevision();
     try {
       final res = await api.request('/api/v2/settings/providers/$id/credentials', method: 'PUT', body: {
         if (baseUrl != null && baseUrl.trim().isNotEmpty) 'base_url': baseUrl.trim(),
@@ -1584,8 +2319,8 @@ class StudioStore extends ChangeNotifier {
         'clear_key': clearKey,
       });
       providers = objects(res['providers']);
-      notifyListeners();
-      showToast(clearKey ? '已清除该模型网关本机 API Key' : '✓ 模型网关配置与密钥已安全落盘本机（0o600）');
+      await syncAllStatePreservingUi();
+      showToast(clearKey ? '已清除该模型网关本机 API Key（状态已重置为待测试）' : '✓ 模型网关配置已落盘本机（0o600 · 请执行连通测试验证）');
       return true;
     } catch (e) {
       showToast('$e');
@@ -1593,12 +2328,149 @@ class StudioStore extends ChangeNotifier {
     }
   }
 
-  Future<void> pingProvider(String id) async {
+  /// 单卡连通测试：测完立即就地翻绿/翻红并展示真实延迟 `ms`，随后无刷新同步全站且锁死主题。
+  Future<JsonMap?> pingProvider(
+    String id, {
+    bool silentToast = false,
+    bool syncAfter = true,
+  }) async {
+    pingingProviderIds.add(id);
+    notifyListeners();
     try {
-      final res = await api.request('/api/v2/settings/providers/$id/ping', method: 'POST');
-      showToast('${res['message']}');
+      final res = await api.request('/api/v2/settings/providers/${Uri.encodeComponent(id)}/ping', method: 'POST');
+      if (res['providers'] is List) {
+        providers = objects(res['providers']);
+      } else {
+        final reachable = res['reachable'] == true;
+        final st = '${res['test_status'] ?? (reachable ? 'passed' : 'failed')}';
+        final lat = (res['latency_ms'] as num?)?.toInt() ?? 0;
+        final msg = '${res['message'] ?? ''}';
+        providers = providers.map((pr) {
+          if ('${pr['id']}' != id) return pr;
+          return <String, dynamic>{
+            ...pr,
+            'test_status': st,
+            'latency_ms': st == 'passed' ? lat : 0,
+            'last_test_message': msg,
+          };
+        }).toList();
+      }
+      if (res['experts'] is List) {
+        researchExperts = objects(res['experts']);
+      }
+      pingingProviderIds.remove(id);
+      notifyListeners();
+      if (syncAfter) {
+        await syncAllStatePreservingUi();
+      }
+      if (!silentToast) {
+        showToast('${res['message'] ?? '模型连通测试完成'}');
+      }
+      return res;
     } catch (e) {
-      showToast('$e');
+      providers = providers.map((pr) {
+        if ('${pr['id']}' != id) return pr;
+        return <String, dynamic>{
+          ...pr,
+          'test_status': 'failed',
+          'latency_ms': 0,
+          'last_test_message': '$e',
+        };
+      }).toList();
+      pingingProviderIds.remove(id);
+      notifyListeners();
+      if (!silentToast) {
+        showToast('$e');
+      }
+      return null;
+    }
+  }
+
+  /// 前端并发逐项实时亮灯一键测试（飞机起飞前仪表自检体验：谁先返回谁立即就地翻灯，全部收束后保主题全站同步！）。
+  Future<void> runConcurrentConnectivityCheck({List<String>? onlyProviderIds}) async {
+    if (testingAllConnectivity) return;
+    final targets = onlyProviderIds != null
+        ? providers.where((pr) => onlyProviderIds.contains('${pr['id']}')).toList()
+        : List<JsonMap>.from(providers);
+
+    testingAllConnectivity = true;
+    testAllCompletedCount = 0;
+    testAllTotalCount = 1 + targets.length;
+    hubTransferring = true;
+    dataHubState = 'running';
+    dataHubError = '';
+    for (final pr in targets) {
+      final pid = '${pr['id'] ?? ''}';
+      if (pid.isNotEmpty) pingingProviderIds.add(pid);
+    }
+    notifyListeners();
+
+    Future<void> testDatasourceTask() async {
+      try {
+        final res = await api.request('/api/v2/data-hub/sync', method: 'POST');
+        if (res['modules'] is List) {
+          dataHub = Map<String, dynamic>.from(res);
+        } else {
+          dataHub['sync'] = res;
+        }
+        final syncObj = dataHub['sync'] is JsonMap ? dataHub['sync'] as JsonMap : res;
+        final dsObj = dataHub['datasource_health'] is JsonMap ? dataHub['datasource_health'] as JsonMap : const <String, dynamic>{};
+        final isFault = syncObj['state'] == 'fault' ||
+            syncObj['status'] == 'fault' ||
+            syncObj['live_online'] == false ||
+            dsObj['status'] == 'red';
+        dataHubState = isFault ? 'fault' : 'idle';
+        dataHubError = isFault ? '${syncObj['error_message'] ?? dsObj['detail'] ?? '数据源连接或鉴权异常'}' : '';
+      } catch (e) {
+        dataHubState = 'fault';
+        dataHubError = '$e';
+      } finally {
+        hubTransferring = false;
+        testAllCompletedCount += 1;
+        notifyListeners();
+      }
+    }
+
+    Future<void> testOneProviderTask(String pid) async {
+      await pingProvider(pid, silentToast: true, syncAfter: false);
+      testAllCompletedCount += 1;
+      notifyListeners();
+    }
+
+    try {
+      await Future.wait([
+        testDatasourceTask(),
+        for (final pr in targets)
+          if ('${pr['id'] ?? ''}'.isNotEmpty) testOneProviderTask('${pr['id']}'),
+      ]);
+      unawaited(refreshSymbolPoolQuotes(silent: true));
+      await syncAllStatePreservingUi();
+      // 若用户此前已勾选今日免弹窗，刷新其配置修订号快照使测通结果即刻生效
+      if (skipResearchConfirmToday) {
+        skipResearchConfirmDate = chinaTodayDate();
+        skipResearchConfirmRev = configRevision;
+      }
+      final passedCnt = providers.where((p) => resolveProviderStatus(p).status == 'passed').length;
+      final failedCnt = providers.where((p) => resolveProviderStatus(p).status == 'failed').length;
+      final dsLabel = '${datasourceHealth['label'] ?? ''}';
+      showToast('✓ 连通性体检完成：模型 $passedCnt 通过 / $failedCnt 未通过 · 数据源：$dsLabel');
+    } finally {
+      testingAllConnectivity = false;
+      hubTransferring = false;
+      pingingProviderIds.clear();
+      notifyListeners();
+    }
+  }
+
+  /// 后端聚合并发连通测试接口（保留供单次 API 聚合体检调用）。
+  Future<JsonMap?> testAllConnectivityAggregated() async {
+    try {
+      final res = await api.request('/api/v2/settings/connectivity/test-all', method: 'POST');
+      await syncAllStatePreservingUi();
+      return res;
+    } catch (e) {
+      showToast('聚合连通测试失败：$e');
+      return null;
     }
   }
 
@@ -1608,6 +2480,7 @@ class StudioStore extends ChangeNotifier {
     notifyListeners();
     try {
       await api.request('/api/v2/settings/routes', method: 'POST', body: routes);
+      await syncAllStatePreservingUi();
       showToast('模型路由与门禁设置已保存');
     } catch (e) {
       roleRoutes = prev;
@@ -1620,6 +2493,7 @@ class StudioStore extends ChangeNotifier {
     try {
       final res = await api.request('/api/v2/settings/smoke-test', method: 'POST');
       final checks = objects(res['checks']);
+      await syncAllStatePreservingUi();
       showToast(res['passed'] == true ? '✓ 5 题黄金冒烟回归 100% 通过' : '部分冒烟项未通过，请排查');
       return checks;
     } catch (e) {
@@ -1629,15 +2503,16 @@ class StudioStore extends ChangeNotifier {
   }
 
   Future<void> saveSparkDataKey(String key) async {
+    _bumpConfigRevision();
     try {
       final trimmed = key.trim();
       await api.request('/api/v1/settings', method: 'PUT', body: trimmed.isEmpty ? {'clear_market_key': true} : {'market_key': trimmed});
       await syncDataHub();
-      await _refreshBootstrapSoft();
+      await syncAllStatePreservingUi();
       final unlockedCount = objects(dataHub['modules']).where((m) => m['unlocked'] == true).length;
       final totalCount = objects(dataHub['modules']).length;
       showToast(trimmed.isEmpty
-          ? '已切回免 Key 公开预览模式'
+          ? '已切回免 Key 公开预览模式（局部开通 1/8）'
           : '✓ SparkData API Key 已核验落盘（已开通 $unlockedCount/$totalCount 个模块）');
     } catch (e) {
       showToast('$e');
@@ -1653,7 +2528,7 @@ class StudioStore extends ChangeNotifier {
         'main_limit_pct': limitPct,
       });
       marketProfiles = objects(res['market_profiles']);
-      notifyListeners();
+      await syncAllStatePreservingUi();
       showToast('已添加自定义市场规则 Profile：$name');
     } catch (e) {
       showToast('$e');
@@ -1664,7 +2539,7 @@ class StudioStore extends ChangeNotifier {
     try {
       final res = await api.request('/api/v2/settings/market-profiles/$id/activate', method: 'POST');
       marketProfiles = objects(res['market_profiles']);
-      notifyListeners();
+      await syncAllStatePreservingUi();
       final act = marketProfiles.where((m) => m['active'] == true).firstOrNull;
       showToast('✓ 已切换当前生效市场规则：${act?['name'] ?? id}');
     } catch (e) {
@@ -1676,7 +2551,7 @@ class StudioStore extends ChangeNotifier {
     try {
       final res = await api.request('/api/v2/settings/market-profiles/$id', method: 'DELETE');
       marketProfiles = objects(res['market_profiles']);
-      notifyListeners();
+      await syncAllStatePreservingUi();
       showToast('✓ 已删除自定义市场规则');
     } catch (e) {
       showToast('$e');
@@ -1704,7 +2579,7 @@ class StudioStore extends ChangeNotifier {
       if (notifyDailySummary != null) body['notify_daily_summary'] = notifyDailySummary;
       final res = await api.request('/api/v2/settings/webhook', method: 'PUT', body: body);
       webhookConfig = Map<String, dynamic>.from(res);
-      notifyListeners();
+      await syncAllStatePreservingUi();
       showToast(clearUrl ? '✓ 已清除本机 Webhook 配置' : '✓ L1 本机 Webhook 通知配置已加密落盘 (0o600)');
       return true;
     } catch (e) {
@@ -1719,6 +2594,7 @@ class StudioStore extends ChangeNotifier {
       if (channel != null && channel.isNotEmpty) body['channel'] = channel;
       if (url != null && url.trim().isNotEmpty) body['url'] = url.trim();
       final res = await api.request('/api/v2/settings/webhook/test', method: 'POST', body: body);
+      await syncAllStatePreservingUi();
       showToast('✓ ${res['message'] ?? '测试消息已发送'}');
     } catch (e) {
       showToast('Webhook 测试失败：$e');
@@ -1811,7 +2687,7 @@ class StudioStore extends ChangeNotifier {
           if (!silent) {
             final name = '${job['last_promoted_name'] ?? '新策略卡'}';
             final tier = '${job['last_promoted_tier'] ?? 'S'}';
-            final cap = job['sss_eligible'] == false ? '（自定义考场公平性封顶 S 级）' : '';
+            final cap = job['sss_eligible'] == false ? '（自定义考场公平性封顶 A 级）' : '';
             showToast('🏆 后台闯关破闸胜利！「$name」（$tier 级$cap）已自动入库策略资产库');
           }
         }
@@ -1867,17 +2743,36 @@ class StudioStore extends ChangeNotifier {
     _boundedPollTimer = null;
   }
 
-  Future<void> _refreshBootstrapSoft() async {
+  Future<void> _refreshBootstrapSoft() => syncAllStatePreservingUi(preserveActiveReport: true);
+
+  /// 主动完全关闭系统：先断开 SSE 会话租约与轮询器，再调用 `POST /api/v2/system/shutdown` 安全落盘并彻底退出进程释放 8787 端口。
+  Future<bool> shutdownSystem() async {
+    if (systemShuttingDown || systemShutdownCompleted) return true;
+    systemShuttingDown = true;
+    notifyListeners();
+    _sessionLease.stop();
+    _stopBoundedPoller();
+    _stopResearchPoller();
     try {
-      final data = await api.request('/api/v2/bootstrap');
-      _applyBootstrap(data);
+      await api.request('/api/v2/system/shutdown', method: 'POST', body: {'confirm': true});
+      systemShuttingDown = false;
+      systemShutdownCompleted = true;
       notifyListeners();
-    } catch (_) {}
+      _sessionLease.tryCloseWindow();
+      return true;
+    } catch (e) {
+      systemShuttingDown = false;
+      notifyListeners();
+      showToast('关闭系统请求失败：$e');
+      return false;
+    }
   }
 
   @override
   void dispose() {
+    _sessionLease.stop();
     _stopBoundedPoller();
+    _stopResearchPoller();
     api.close();
     super.dispose();
   }

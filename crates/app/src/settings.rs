@@ -188,96 +188,107 @@ async fn save(
     body: Result<Json<SettingsPatch>, JsonRejection>,
 ) -> Result<Json<Value>, AppError> {
     let Json(patch) = body.map_err(|_| invalid())?;
-    let mut runtime = state.runtime.write().unwrap_or_else(|e| e.into_inner());
-    let mut saved = runtime.config.saved();
-    let base_changed = patch
-        .model_base
-        .as_ref()
-        .is_some_and(|v| v.trim().trim_end_matches('/') != saved.model_base);
-    let switching_to_local = patch
-        .model_base
-        .as_deref()
-        .is_some_and(|v| is_loopback_url(v.trim()));
-    if base_changed
-        && saved.model_key.is_some()
-        && patch.model_key.as_ref().is_none_or(|v| v.trim().is_empty())
-        && !patch.clear_model_key
-        && !switching_to_local
-    {
-        return Err(AppError::bad(
-            "key_required_for_new_endpoint",
-            "更换服务地址时请重新输入API Key，或清除原Key",
-        ));
-    }
-    if (patch.clear_model_key
-        && patch
-            .model_key
+    let (response, market_key_changed, has_new_market_key, store) = {
+        let mut runtime = state.runtime.write().unwrap_or_else(|e| e.into_inner());
+        let mut saved = runtime.config.saved();
+        let prev_market_key = saved.market_key.clone();
+        let base_changed = patch
+            .model_base
             .as_ref()
-            .is_some_and(|v| !v.trim().is_empty()))
-        || (patch.clear_market_key
+            .is_some_and(|v| v.trim().trim_end_matches('/') != saved.model_base);
+        let switching_to_local = patch
+            .model_base
+            .as_deref()
+            .is_some_and(|v| is_loopback_url(v.trim()));
+        if base_changed
+            && saved.model_key.is_some()
+            && patch.model_key.as_ref().is_none_or(|v| v.trim().is_empty())
+            && !patch.clear_model_key
+            && !switching_to_local
+        {
+            return Err(AppError::bad(
+                "key_required_for_new_endpoint",
+                "更换服务地址时请重新输入API Key，或清除原Key",
+            ));
+        }
+        if (patch.clear_model_key
             && patch
-                .market_key
+                .model_key
                 .as_ref()
                 .is_some_and(|v| !v.trim().is_empty()))
-    {
-        return Err(invalid());
-    }
-    macro_rules! update {
-        ($field:ident) => {
-            if let Some(value) = patch.$field {
-                saved.$field = value.trim().to_string();
-            }
-        };
-    }
-    update!(model_provider);
-    update!(model_base);
-    update!(model_name);
-    update!(codex_model);
-    update!(workbuddy_model);
-    update!(theme);
-    saved.model_base = saved.model_base.trim_end_matches('/').to_string();
-    if let Some(value) = patch.refresh_seconds {
-        saved.refresh_seconds = value;
-    }
-    // 切换至本机 Ollama 等免密端点时，自动清除原远端密钥防止跨端发送。
-    let clear_model = patch.clear_model_key
-        || (base_changed
-            && switching_to_local
-            && patch.model_key.as_ref().is_none_or(|v| v.trim().is_empty()));
-    for (value, clear, target) in [
-        (patch.model_key, clear_model, &mut saved.model_key),
-        (
-            patch.market_key,
-            patch.clear_market_key,
-            &mut saved.market_key,
-        ),
-    ] {
-        if clear {
-            *target = None;
-        } else if let Some(value) = value.filter(|v| !v.trim().is_empty()) {
-            *target = Some(value.trim().into());
+            || (patch.clear_market_key
+                && patch
+                    .market_key
+                    .as_ref()
+                    .is_some_and(|v| !v.trim().is_empty()))
+        {
+            return Err(invalid());
         }
+        macro_rules! update {
+            ($field:ident) => {
+                if let Some(value) = patch.$field {
+                    saved.$field = value.trim().to_string();
+                }
+            };
+        }
+        update!(model_provider);
+        update!(model_base);
+        update!(model_name);
+        update!(codex_model);
+        update!(workbuddy_model);
+        update!(theme);
+        saved.model_base = saved.model_base.trim_end_matches('/').to_string();
+        if let Some(value) = patch.refresh_seconds {
+            saved.refresh_seconds = value;
+        }
+        // 切换至本机 Ollama 等免密端点时，自动清除原远端密钥防止跨端发送。
+        let clear_model = patch.clear_model_key
+            || (base_changed
+                && switching_to_local
+                && patch.model_key.as_ref().is_none_or(|v| v.trim().is_empty()));
+        for (value, clear, target) in [
+            (patch.model_key, clear_model, &mut saved.model_key),
+            (
+                patch.market_key,
+                patch.clear_market_key,
+                &mut saved.market_key,
+            ),
+        ] {
+            if clear {
+                *target = None;
+            } else if let Some(value) = value.filter(|v| !v.trim().is_empty()) {
+                *target = Some(value.trim().into());
+            }
+        }
+        validate(&saved)?;
+        if saved.model_provider != "api"
+            && crate::model_gateway::executable(&saved.model_provider).is_none()
+        {
+            return Err(AppError::bad(
+                "cli_not_installed",
+                "未检测到所选本机工具，请安装后重新检测",
+            ));
+        }
+        let market_changed = saved.market_key != prev_market_key;
+        let has_market = saved.market_key.is_some();
+        let mut config = (*runtime.config).clone();
+        storage::write_json(
+            &config.config_dir.join("settings.json"),
+            &serde_json::to_value(&saved).map_err(|_| invalid())?,
+        )?;
+        config.apply(saved);
+        let response = public(&config);
+        let store = config.data_runtime.store.clone();
+        runtime.config = Arc::new(config);
+        // 新请求与进行中的旧任务使用不同缓存，避免旧凭据的响应覆盖新配置。
+        runtime.cache = Arc::new(Mutex::new(HashMap::new()));
+        runtime.hub_cache = Arc::new(Mutex::new(HashMap::new()));
+        (response, market_changed, has_market, store)
+    };
+    if market_key_changed {
+        let _ =
+            crate::studio_api::reset_datasource_health_in_store(&store, has_new_market_key).await;
     }
-    validate(&saved)?;
-    if saved.model_provider != "api"
-        && crate::model_gateway::executable(&saved.model_provider).is_none()
-    {
-        return Err(AppError::bad(
-            "cli_not_installed",
-            "未检测到所选本机工具，请安装后重新检测",
-        ));
-    }
-    let mut config = (*runtime.config).clone();
-    storage::write_json(
-        &config.config_dir.join("settings.json"),
-        &serde_json::to_value(&saved).map_err(|_| invalid())?,
-    )?;
-    config.apply(saved);
-    let response = public(&config);
-    runtime.config = Arc::new(config);
-    // 新请求与进行中的旧任务使用不同缓存，避免旧凭据的响应覆盖新配置。
-    runtime.cache = Arc::new(Mutex::new(HashMap::new()));
-    runtime.hub_cache = Arc::new(Mutex::new(HashMap::new()));
     Ok(Json(response))
 }
 

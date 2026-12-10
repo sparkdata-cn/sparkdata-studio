@@ -395,10 +395,12 @@ async fn build_daily_summary_text(app: &AppState) -> Result<String, AppError> {
         .to_string();
     lines.push(format!("日期：{today}（盘后自选摘要，数据来源 SparkData）"));
     if app.config.market_key.is_some() {
-        let raw = crate::market::fetch(
+        let raw = crate::market::fetch_quotes_via_session_bars(
             &app.config,
-            "/v1/market-data/quotes/latest",
-            &[("symbols", symbols.join(","))],
+            &symbols,
+            Utc::now(),
+            true,
+            false,
         )
         .await?;
         let norm = crate::hub::normalize_quotes(&raw, &watch, Utc::now());

@@ -25,10 +25,14 @@ class CollectibleSharePoster extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final tier = '${card['tier'] ?? 'S'}';
-    final isSss = tier == 'SSS';
-    final isCrown = isSss && card['crown_verified'] == true;
-    final isS = tier == 'S';
+    final rawTier = '${card['tier'] ?? 'B'}';
+    final isCrown = rawTier == 'SSS' && card['crown_verified'] == true;
+    final proven30d = !isCrown && card['proven_30d'] == true;
+    final norm = StrategyTierSpec.normalize(rawTier, isCrown: isCrown);
+    final isSss = norm == 'SSS' || norm == 'CROWN';
+    final isSs = norm == 'SS';
+    final isS = norm == 'S';
+    final isA = norm == 'A';
     final name = '${card['name'] ?? '策略卡'}';
     final dna = '${card['prompt_dna'] ?? 'SparkData Studio 策略基因'}';
     final origin = '${card['origin_tag'] ?? '自研过闸'}';
@@ -41,10 +45,34 @@ class CollectibleSharePoster extends StatelessWidget {
 
     final sparkRaw = (card['spark_points'] as List?)?.map((e) => (e as num).toDouble()).toList() ??
         const [1.0, 1.04, 1.08, 1.12, 1.18, 1.24, 1.30];
-    final accent = isCrown
-        ? const Color(0xFFD946EF)
-        : (isSss ? const Color(0xFFFACC15) : (isS ? const Color(0xFF34D399) : const Color(0xFF60A5FA)));
+    final accent = StrategyTierSpec.cardSparkColor(norm, isCrown: isCrown);
     final shortHash = checksumSha256.length >= 12 ? checksumSha256.substring(0, 12) : 'LOCAL-VERIFIED';
+
+    final List<Color> borderGradient = isCrown
+        ? const [Color(0xFFFEF08A), Color(0xFFA855F7), Color(0xFFFACC15), Color(0xFF38BDF8)]
+        : isSss
+            ? const [Color(0xFFFEF08A), Color(0xFFEAB308), Color(0xFF38BDF8), Color(0xFFCA8A04)]
+            : isSs
+                ? const [Color(0xFFC084FC), Color(0xFF38BDF8), Color(0xFF8B5CF6), Color(0xFF22D3EE)]
+                : isS
+                    ? const [Color(0xFF6EE7B7), Color(0xFF10B981), Color(0xFF1E3A5F)]
+                    : isA
+                        ? const [Color(0xFF93C5FD), Color(0xFF3B82F6), Color(0xFF1E293B)]
+                        : const [Color(0xFF94A3B8), Color(0xFF475569), Color(0xFF1E293B)];
+
+    final List<Color> bgGradient = isCrown
+        ? const [StrategyCardTheme.crownBgTop, StrategyCardTheme.crownBgMid, StrategyCardTheme.crownBgBot]
+        : isSss
+            ? const [StrategyCardTheme.sssBgTop, StrategyCardTheme.sssBgMid, StrategyCardTheme.sssBgBot]
+            : isSs
+                ? const [StrategyCardTheme.ssBgTop, StrategyCardTheme.ssBgMid, StrategyCardTheme.ssBgBot]
+                : isS
+                    ? const [StrategyCardTheme.sBgTop, Color(0xFF0B1426), Color(0xFF070D19)]
+                    : isA
+                        ? const [StrategyCardTheme.aBgTop, StrategyCardTheme.aBgBot, Color(0xFF090E1A)]
+                        : const [StrategyCardTheme.bBgTop, StrategyCardTheme.bBgBot, Color(0xFF090D16)];
+
+    final posterBadgeText = StrategyTierSpec.fullLabel(norm, isCrown: isCrown);
 
     return SizedBox(
       width: 360,
@@ -56,11 +84,7 @@ class CollectibleSharePoster extends StatelessWidget {
           gradient: LinearGradient(
             begin: Alignment.topLeft,
             end: Alignment.bottomRight,
-            colors: isCrown
-                ? const [Color(0xFFFEF08A), Color(0xFFA855F7), Color(0xFFFACC15), Color(0xFF38BDF8)]
-                : (isSss
-                    ? const [Color(0xFFFEF08A), Color(0xFFEAB308), Color(0xFF38BDF8), Color(0xFFCA8A04)]
-                    : const [Color(0xFF34D399), Color(0xFF38BDF8), Color(0xFF1E3A5F)]),
+            colors: borderGradient,
           ),
           boxShadow: [
             BoxShadow(color: accent.withValues(alpha: 0.35), blurRadius: 22, offset: const Offset(0, 8)),
@@ -73,11 +97,7 @@ class CollectibleSharePoster extends StatelessWidget {
             gradient: LinearGradient(
               begin: Alignment.topLeft,
               end: Alignment.bottomRight,
-              colors: isCrown
-                  ? const [Color(0xFF1E132B), Color(0xFF12101F), Color(0xFF0A0F1D)]
-                  : (isSss
-                      ? const [StrategyCardTheme.sssBgTop, StrategyCardTheme.sssBgMid, StrategyCardTheme.sssBgBot]
-                      : const [StrategyCardTheme.sBgTop, Color(0xFF0B1426), Color(0xFF070D19)]),
+              colors: bgGradient,
             ),
           ),
           child: Column(
@@ -114,26 +134,48 @@ class CollectibleSharePoster extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(width: 6),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
-                    decoration: BoxDecoration(
-                      gradient: isCrown
-                          ? const LinearGradient(colors: [Color(0xFFFEF08A), Color(0xFFC084FC), Color(0xFFFACC15)])
-                          : (isSss
-                              ? const LinearGradient(colors: [Color(0xFFFEF9C3), Color(0xFFFACC15), Color(0xFFCA8A04)])
-                              : null),
-                      color: isSss ? null : accent.withValues(alpha: 0.2),
-                      borderRadius: BorderRadius.circular(99),
-                      border: isSss ? null : Border.all(color: accent.withValues(alpha: 0.65)),
-                    ),
-                    child: Text(
-                      isCrown ? '👑 王冠 SSS' : (isSss ? '✦ SSS 典藏' : '$tier 级策略卡'),
-                      style: TextStyle(
-                        fontSize: 10.4,
-                        fontWeight: FontWeight.w900,
-                        color: isSss ? const Color(0xFF1A1102) : accent,
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (proven30d) ...[
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 6.5, vertical: 2.5),
+                          decoration: BoxDecoration(
+                            color: const Color(0x33F59E0B),
+                            borderRadius: BorderRadius.circular(99),
+                            border: Border.all(color: const Color(0x99FBBF24)),
+                          ),
+                          child: const Text(
+                            '🏅 30日实证',
+                            style: TextStyle(fontSize: 9.4, fontWeight: FontWeight.w800, color: Color(0xFFFDE047)),
+                          ),
+                        ),
+                        const SizedBox(width: 5),
+                      ],
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+                        decoration: BoxDecoration(
+                          gradient: isCrown
+                              ? const LinearGradient(colors: [Color(0xFFFEF08A), Color(0xFFC084FC), Color(0xFFFACC15)])
+                              : (isSss
+                                  ? const LinearGradient(colors: [Color(0xFFFEF9C3), Color(0xFFFACC15), Color(0xFFCA8A04)])
+                                  : (isSs
+                                      ? const LinearGradient(colors: [Color(0xFFE9D5FF), Color(0xFFA855F7), Color(0xFF6366F1)])
+                                      : null)),
+                          color: (isSss || isSs) ? null : accent.withValues(alpha: 0.2),
+                          borderRadius: BorderRadius.circular(99),
+                          border: (isSss || isSs) ? null : Border.all(color: accent.withValues(alpha: 0.65)),
+                        ),
+                        child: Text(
+                          posterBadgeText,
+                          style: TextStyle(
+                            fontSize: 10.4,
+                            fontWeight: FontWeight.w900,
+                            color: isSss ? const Color(0xFF1A1102) : (isSs ? Colors.white : accent),
+                          ),
+                        ),
                       ),
-                    ),
+                    ],
                   ),
                 ],
               ),
@@ -217,8 +259,8 @@ class CollectibleSharePoster extends StatelessWidget {
                   Expanded(
                     child: _kpiTile(
                       '盘后真实孵化',
-                      isCrown ? '👑 $incDays 日认证' : '$incDays / 30 交易日',
-                      isCrown ? const Color(0xFFFDE047) : StrategyCardTheme.textPrimary,
+                      isCrown ? '👑 $incDays 日认证' : (proven30d ? '🏅 $incDays 日实证' : '$incDays / 30 交易日'),
+                      (isCrown || proven30d) ? const Color(0xFFFDE047) : StrategyCardTheme.textPrimary,
                     ),
                   ),
                 ],
@@ -381,9 +423,10 @@ Future<bool> copySharePosterPngToClipboard(Uint8List pngBytes) =>
 /// 生成遵循中性研究口径的微信好友 / 群聊分享配文（含数据原料配方与中性免责声明）。
 String buildWeChatShareCopy(JsonMap card, List<String> requiredModuleNames) {
   final name = '${card['name'] ?? '策略卡'}';
-  final tier = '${card['tier'] ?? 'S'}';
+  final tier = '${card['tier'] ?? 'B'}';
   final isCrown = tier == 'SSS' && card['crown_verified'] == true;
-  final tierText = isCrown ? '👑 王冠 SSS' : (tier == 'SSS' ? '✦ SSS 典藏' : '$tier 级策略卡');
+  final proven30d = !isCrown && card['proven_30d'] == true;
+  final tierText = '${StrategyTierSpec.fullLabel(tier, isCrown: isCrown)}${proven30d ? ' · 🏅 30日实证' : ''}';
   final cagr = (card['cagr'] as num? ?? card['verified_metrics']?['cagr_pct'] as num? ?? 0.0).toDouble();
   final sharpe = (card['oos_sharpe'] as num? ?? card['verified_metrics']?['oos_sharpe'] as num? ?? 0.0).toDouble();
   final maxDd = (card['max_dd'] as num? ?? card['verified_metrics']?['max_dd_pct'] as num? ?? 0.0).toDouble();
@@ -392,7 +435,7 @@ String buildWeChatShareCopy(JsonMap card, List<String> requiredModuleNames) {
   final cagrStr = '${cagr >= 0 ? '+' : ''}${cagr.toStringAsFixed(1)}%';
   final incNote = isCrown
       ? ' · 盘后真实孵化 $incDays 日王冠认证'
-      : (incDays > 0 ? ' · 盘后真实孵化 $incDays/30 交易日' : '');
+      : (proven30d ? ' · 盘后真实孵化 $incDays 日实证' : (incDays > 0 ? ' · 盘后真实孵化 $incDays/30 交易日' : ''));
   return '【SparkData Studio 策略卡研究分享】$tierText · $name\n'
       '历史样本外回测：年化 $cagrStr ｜ OOS 夏普 ${sharpe.toStringAsFixed(2)} ｜ 最大回撤 ${maxDd.toStringAsFixed(1)}%$incNote\n'
       'SparkData 数据原料配方：$mods（零密钥脱敏 .sdcard.json 本机生成）\n'

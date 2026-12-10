@@ -555,10 +555,12 @@ pub async fn execute(
             for s in &q.symbols {
                 symbol(s)?;
             }
-            let raw = market::fetch(
+            let raw = market::fetch_quotes_via_session_bars(
                 &app.config,
-                "/v1/market-data/quotes/latest",
-                &[("symbols", q.symbols.join(","))],
+                &q.symbols,
+                chrono::Utc::now(),
+                true,
+                false,
             )
             .await?;
             Ok(compact_quotes(&raw))

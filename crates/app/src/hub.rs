@@ -202,21 +202,15 @@ async fn quote_batch(
     if state.config.market_key.is_none() {
         return public_quote_batch(state, symbols).await;
     }
-    let ids = symbols
-        .iter()
-        .map(|(s, _)| s.as_str())
-        .collect::<Vec<_>>()
-        .join(",");
+    let sym_ids: Vec<String> = symbols.iter().map(|(s, _)| s.clone()).collect();
+    let ids = sym_ids.join(",");
     let key = format!("hub-quotes:{ids}");
     if !refresh && let Some(v) = cache_get(state, &key, 15).await {
         return Ok(v);
     }
-    let raw = market::fetch(
-        &state.config,
-        "/v1/market-data/quotes/latest",
-        &[("symbols", ids)],
-    )
-    .await?;
+    let raw =
+        market::fetch_quotes_via_session_bars(&state.config, &sym_ids, Utc::now(), true, refresh)
+            .await?;
     let result = normalize_quotes(&raw, symbols, Utc::now());
     cache_put(state, key, &result).await;
     Ok(result)

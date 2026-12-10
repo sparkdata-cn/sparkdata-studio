@@ -80,11 +80,13 @@ impl Store {
           CREATE INDEX IF NOT EXISTS agent_memory_scope ON agent_memories(scope);
           CREATE VIRTUAL TABLE IF NOT EXISTS agent_memory_fts USING fts5(tokens);
           CREATE TABLE IF NOT EXISTS studio_kv(key TEXT PRIMARY KEY, value_json TEXT NOT NULL, updated_at TEXT NOT NULL);
-          CREATE TABLE IF NOT EXISTS symbol_pool(symbol TEXT PRIMARY KEY, name TEXT NOT NULL, category TEXT NOT NULL, source TEXT NOT NULL, price TEXT NOT NULL, chg TEXT NOT NULL, is_neg INTEGER NOT NULL DEFAULT 0, added_at TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS symbol_pool(symbol TEXT PRIMARY KEY, name TEXT NOT NULL, category TEXT NOT NULL, source TEXT NOT NULL, price TEXT NOT NULL, chg TEXT NOT NULL, is_neg INTEGER NOT NULL DEFAULT 0, added_at TEXT NOT NULL, price_basis TEXT NOT NULL DEFAULT '', price_as_of TEXT NOT NULL DEFAULT '');
           CREATE TABLE IF NOT EXISTS market_profiles(id TEXT PRIMARY KEY, body_json TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 0);
           CREATE TABLE IF NOT EXISTS llm_providers(id TEXT PRIMARY KEY, body_json TEXT NOT NULL, sort_order INTEGER NOT NULL DEFAULT 0);
           CREATE TABLE IF NOT EXISTS research_experts(id TEXT PRIMARY KEY, body_json TEXT NOT NULL, sort_order INTEGER NOT NULL DEFAULT 0);
           CREATE TABLE IF NOT EXISTS research_reports(symbol TEXT PRIMARY KEY, body_json TEXT NOT NULL, synced_at TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS research_report_history(id TEXT PRIMARY KEY, symbol TEXT NOT NULL, synced_at TEXT NOT NULL, market_session TEXT NOT NULL, price TEXT NOT NULL, chg TEXT NOT NULL, engine_mode TEXT NOT NULL, body_json TEXT NOT NULL);
+          CREATE INDEX IF NOT EXISTS research_report_history_sym ON research_report_history(symbol, synced_at DESC);
           CREATE TABLE IF NOT EXISTS strategy_cards(id TEXT PRIMARY KEY, body_json TEXT NOT NULL, created_at TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS backtest_runs(id TEXT PRIMARY KEY, strategy_id TEXT NOT NULL, symbol TEXT NOT NULL, result_json TEXT NOT NULL, created_at TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS risk_modules(id TEXT PRIMARY KEY, body_json TEXT NOT NULL, sort_order INTEGER NOT NULL DEFAULT 0);
@@ -114,6 +116,27 @@ impl Store {
         if !columns.iter().any(|c| c == "receipt") {
             db.execute_batch("ALTER TABLE observations ADD COLUMN receipt TEXT;")
                 .map_err(|_| "cannot upgrade runtime schema")?;
+        }
+        let pool_columns = {
+            let mut s = db
+                .prepare("PRAGMA table_info(symbol_pool)")
+                .map_err(|_| "cannot inspect symbol_pool schema")?;
+            s.query_map([], |r| r.get::<_, String>(1))
+                .map_err(|_| "cannot inspect symbol_pool schema")?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|_| "cannot inspect symbol_pool schema")?
+        };
+        if !pool_columns.iter().any(|c| c == "price_basis") {
+            db.execute_batch(
+                "ALTER TABLE symbol_pool ADD COLUMN price_basis TEXT NOT NULL DEFAULT '';",
+            )
+            .map_err(|_| "cannot upgrade symbol_pool price_basis column")?;
+        }
+        if !pool_columns.iter().any(|c| c == "price_as_of") {
+            db.execute_batch(
+                "ALTER TABLE symbol_pool ADD COLUMN price_as_of TEXT NOT NULL DEFAULT '';",
+            )
+            .map_err(|_| "cannot upgrade symbol_pool price_as_of column")?;
         }
         db.pragma_update(None, "user_version", 8)
             .map_err(|_| "cannot record runtime schema version")?;
@@ -150,6 +173,17 @@ impl Store {
         })
         .await
         .map_err(|_| failure())?
+    }
+
+    /// 停机前执行 SQLite WAL 截断落盘检查点，确保主库与边车文件完整收束。
+    pub async fn checkpoint_wal(self: &Arc<Self>) {
+        let store = self.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            if let Ok(db) = store.connection.lock() {
+                let _ = db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+            }
+        })
+        .await;
     }
 }
 pub fn decode(body: &str) -> Result<Value, AppError> {

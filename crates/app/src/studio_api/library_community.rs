@@ -295,6 +295,7 @@ pub(super) fn advance_card_incubation_with_bars(
         .max(card.incubation_nav.max(1.0));
     let mut advanced = 0u32;
     let was_crown = card.crown_verified;
+    let was_proven = card.proven_30d;
 
     for idx in pending_indices {
         let prev_close = bars[idx - 1].close;
@@ -338,13 +339,24 @@ pub(super) fn advance_card_incubation_with_bars(
         advanced += 1;
     }
 
-    if card.tier == "SSS" && card.incubation_days >= 30 && card.incubation_max_dd >= -12.0 {
-        card.crown_verified = true;
+    if card.incubation_days >= 30 && card.incubation_max_dd >= -12.0 {
+        if card.tier == "SSS" {
+            card.crown_verified = true;
+            card.proven_30d = true;
+        } else if card.tier == "SS" || card.tier == "S" {
+            card.proven_30d = true;
+        }
     }
     let newly_crowned = !was_crown && card.crown_verified;
+    let newly_proven = !was_proven && card.proven_30d && !newly_crowned;
     let msg = if newly_crowned {
         format!(
             "👑 恭喜！「{}」已完成 {} 个真实交易日盘后试炼且回撤守住红线，正式加冕王冠 SSS！",
+            card.name, card.incubation_days
+        )
+    } else if newly_proven {
+        format!(
+            "🏅 恭喜！「{}」已完成 {} 个真实交易日盘后试炼且回撤守住红线，正式获得 30 日实证徽章！",
             card.name, card.incubation_days
         )
     } else {
@@ -440,6 +452,7 @@ pub(super) async fn post_incubate_strategy(
         "incubation_max_dd": card.incubation_max_dd,
         "incubation_last_date": card.incubation_last_date,
         "crown_verified": card.crown_verified,
+        "proven_30d": card.proven_30d,
         "data_source": data_source,
         "message": message,
         "strategies": cards
@@ -528,6 +541,9 @@ pub(crate) async fn run_auto_post_close_settlement(
     bj_date: &str,
     force: bool,
 ) -> Result<Value, AppError> {
+    if !force && state.is_api_frozen() {
+        return Ok(json!({ "skipped": true, "reason": "api_frozen" }));
+    }
     let bj_date_owned = bj_date.to_owned();
     let (enabled, last_settled_date, mut all_cards) = store_of(state)
         .run(move |db| {
@@ -681,6 +697,7 @@ pub(super) fn build_sanitized_sdcard_envelope(card: &StrategyCard) -> (Value, us
         "name": studio_llm::sanitize_neutral_research_text(&clean_name),
         "tier": card.tier,
         "crown_verified": card.crown_verified,
+        "proven_30d": card.proven_30d,
         "origin_tag": card.origin_tag,
         "gates_label": card.gates_label,
         "prompt_dna": studio_llm::sanitize_neutral_research_text(&clean_dna),
@@ -819,9 +836,9 @@ pub(super) async fn post_import_strategy_card(
     }
     let deps_label = format_module_deps_label(&req_mods);
 
-    // 诚实定级铁律：任何外部 .sdcard 导入卡未经本机实测过闸前一律暂定 A 级，严禁直接虚戴金色 SSS/S 标与上升金线
+    // 诚实定级铁律：任何外部 .sdcard 导入卡未经本机实测过闸前一律暂定 B 级（原坯），严禁直接虚戴高阶标与上升金线
     let orig_ref_tier = card_v["tier"].as_str().unwrap_or("待实测");
-    let tier = "A".to_owned();
+    let tier = "B".to_owned();
     let id = format!("imp_{}", &Uuid::new_v4().simple().to_string()[..6]);
     let new_card = StrategyCard {
         id: id.clone(),
@@ -829,7 +846,7 @@ pub(super) async fn post_import_strategy_card(
         name: safe_name,
         // AUD-02 / AUD-03：社区导入卡强制 READY、配额 0%、孵化归零、王冠归零（必须本机复验）
         status: "READY".into(),
-        gates_label: format!("待本机实测定级（原标注 {orig_ref_tier} · AST 已过）"),
+        gates_label: format!("待本机实测定级（原标注 {orig_ref_tier} · AST 已过 · 暂列 B 原坯）"),
         prompt_dna: studio_llm::sanitize_neutral_research_text(&clean_dna)
             .chars()
             .take(80)
@@ -854,6 +871,7 @@ pub(super) async fn post_import_strategy_card(
         incubation_last_date: String::new(),
         incubation_log: vec![],
         crown_verified: false,
+        proven_30d: false,
         origin_tag: "📥 导入自 .sdcard".into(),
         community_source_id: String::new(),
     };
@@ -1162,6 +1180,7 @@ pub(super) async fn post_fuse_strategies(
             incubation_last_date: String::new(),
             incubation_log: vec![],
             crown_verified: false,
+            proven_30d: false,
             origin_tag: origin,
             community_source_id: String::new(),
         };
@@ -1183,6 +1202,7 @@ pub(super) async fn post_fuse_strategies(
         updated_strategies = Some(cards);
     }
 
+    let tier_report = outcome.tier_report.clone();
     Ok(Json(json!({
         "parent_a": {
             "id": parent_a.id,
@@ -1208,6 +1228,8 @@ pub(super) async fn post_fuse_strategies(
         "fused_name": fused_name,
         "fused_code": fused_code,
         "can_commit": can_commit,
+        "suggested_tier": if can_commit { outcome.suggested_tier.clone() } else { "REJECTED".into() },
+        "tier_report": tier_report,
         "outcome": outcome,
         "committed_id": committed_id,
         "strategies": updated_strategies
@@ -1387,12 +1409,14 @@ pub(super) async fn post_import_community_card(
             let new_id = format!("comm_{}", &Uuid::new_v4().simple().to_string()[..6]);
             let new_card = StrategyCard {
                 id: new_id.clone(),
-                // 诚实定级铁律：社区克隆卡未经本机回测过闸前统一暂定 A 级、平直线，杜绝未验真先戴 SSS 金标
-                tier: "A".into(),
+                // 诚实定级铁律：社区克隆卡未经本机回测过闸前统一暂定 B 级（原坯）、平直线，杜绝未验真先戴高阶标
+                tier: "B".into(),
                 name: found["name"].as_str().unwrap_or("社区开源策略").to_owned(),
                 // 强制安全初始态：待启动、配额 0%、孵化归零、王冠归零
                 status: "READY".into(),
-                gates_label: format!("待本机实测定级（社区参考 {ref_tier} · AST 已过）"),
+                gates_label: format!(
+                    "待本机实测定级（社区参考 {ref_tier} · AST 已过 · 暂列 B 原坯）"
+                ),
                 prompt_dna: found["prompt_dna"]
                     .as_str()
                     .unwrap_or("开源社区策略配方")
@@ -1423,6 +1447,7 @@ pub(super) async fn post_import_community_card(
                 incubation_last_date: String::new(),
                 incubation_log: vec![],
                 crown_verified: false,
+                proven_30d: false,
                 origin_tag: format!("🌐 社区卡牌库 · {author}"),
                 community_source_id: cid_target,
             };

@@ -13,14 +13,124 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     net::SocketAddr,
     path::PathBuf,
-    sync::{Arc, RwLock},
+    sync::{
+        Arc, RwLock,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
-use tokio::sync::{Mutex, Semaphore};
+use tokio::sync::{Mutex, Notify, Semaphore};
 use tower_http::services::ServeDir;
+
+pub type WindowFocusHook = Arc<dyn Fn() + Send + Sync>;
+
+/// 前后台生命周期、活跃前端会话租约与外部 API 调度冻结控制器（支持原生 WebView 窗体与系统浏览器双模式无缝对接）。
+#[derive(Clone)]
+pub struct LifecycleController {
+    pub shutdown_notify: Arc<Notify>,
+    pub api_frozen: Arc<AtomicBool>,
+    pub active_clients: Arc<std::sync::Mutex<HashSet<String>>>,
+    pub auto_exit_on_close: bool,
+    pub allow_process_exit: bool,
+    pub grace_generation: Arc<AtomicU64>,
+    pub ever_connected: Arc<AtomicBool>,
+    pub window_focus_hook: Arc<std::sync::Mutex<Option<WindowFocusHook>>>,
+}
+
+impl LifecycleController {
+    pub fn new(auto_exit_on_close: bool) -> Self {
+        Self {
+            shutdown_notify: Arc::new(Notify::new()),
+            api_frozen: Arc::new(AtomicBool::new(false)),
+            active_clients: Arc::new(std::sync::Mutex::new(HashSet::new())),
+            auto_exit_on_close,
+            allow_process_exit: !cfg!(test),
+            grace_generation: Arc::new(AtomicU64::new(0)),
+            ever_connected: Arc::new(AtomicBool::new(false)),
+            window_focus_hook: Arc::new(std::sync::Mutex::new(None)),
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn set_window_focus_hook(&self, hook: WindowFocusHook) {
+        if let Ok(mut guard) = self.window_focus_hook.lock() {
+            *guard = Some(hook);
+        }
+    }
+
+    pub fn has_window_focus_hook(&self) -> bool {
+        self.window_focus_hook
+            .lock()
+            .map(|g| g.is_some())
+            .unwrap_or(false)
+    }
+
+    /// 取消关停宽限计时、解冻外部 API 调度，并在注册了原生窗口置顶钩子时将其前置激活。
+    pub fn trigger_window_focus(&self) -> bool {
+        self.grace_generation.fetch_add(1, Ordering::SeqCst);
+        self.api_frozen.store(false, Ordering::SeqCst);
+        let hook = self.window_focus_hook.lock().ok().and_then(|g| g.clone());
+        if let Some(cb) = hook {
+            cb();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn is_api_frozen(&self) -> bool {
+        self.api_frozen.load(Ordering::SeqCst)
+    }
+
+    pub fn active_client_count(&self) -> usize {
+        self.active_clients
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .len()
+    }
+
+    pub fn current_grace_generation(&self) -> u64 {
+        self.grace_generation.load(Ordering::SeqCst)
+    }
+
+    pub fn register_client(&self, client_id: &str) -> usize {
+        self.ever_connected.store(true, Ordering::SeqCst);
+        self.grace_generation.fetch_add(1, Ordering::SeqCst);
+        self.api_frozen.store(false, Ordering::SeqCst);
+        let mut set = self
+            .active_clients
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        set.insert(client_id.to_owned());
+        set.len()
+    }
+
+    /// 移除离开的客户端；当活跃客户端数由 `>0` 归 `0` 时立即冻结后台 API 调度，并在开启随窗自动退出时返回新宽限代次。
+    pub fn unregister_client(&self, client_id: &str) -> (usize, bool, Option<u64>) {
+        let mut set = self
+            .active_clients
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let existed = set.remove(client_id);
+        let remaining = set.len();
+        drop(set);
+        if existed && remaining == 0 {
+            self.api_frozen.store(true, Ordering::SeqCst);
+            let next_gen = self.grace_generation.fetch_add(1, Ordering::SeqCst) + 1;
+            let schedule_grace = if self.auto_exit_on_close {
+                Some(next_gen)
+            } else {
+                None
+            };
+            (0, true, schedule_grace)
+        } else {
+            (remaining, false, None)
+        }
+    }
+}
 
 #[derive(Clone)]
 pub(crate) struct AppState {
@@ -34,11 +144,17 @@ pub(crate) struct AppState {
     watchlist_lock: Arc<Mutex<()>>,
     pub(crate) review_lock: Arc<Mutex<()>>,
     pub(crate) batch_limit: Arc<Semaphore>,
-    port: u16,
+    pub(crate) port: u16,
     pub(crate) webhook: Arc<crate::webhook::Runtime>,
     pub(crate) memory: Arc<crate::agent_memory::Embedder>,
+    pub(crate) lifecycle: LifecycleController,
+    pub(crate) research_progress: Arc<std::sync::Mutex<HashMap<String, Value>>>,
 }
 impl AppState {
+    pub(crate) fn is_api_frozen(&self) -> bool {
+        self.lifecycle.is_api_frozen()
+    }
+
     pub(crate) fn invalidate_shared_caches(&self) {
         let mut runtime = self.runtime.write().unwrap_or_else(|e| e.into_inner());
         runtime.cache = Arc::new(Mutex::new(HashMap::new()));
@@ -360,24 +476,98 @@ async fn research(
     Ok(Json(report))
 }
 
+/// 严格校验待移交系统浏览器的 HTTP(S) URL，拒绝控制字符、空白字符、引号与非 HTTP(S) 协议，阻断命令行注入风险。
+pub(crate) fn validate_safe_external_http_url(url: &str) -> Option<String> {
+    let trimmed = url.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 2048
+        || trimmed
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '"' | '\'' | '`'))
+    {
+        return None;
+    }
+    let parsed = reqwest::Url::parse(trimmed).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return None;
+    }
+    Some(parsed.to_string())
+}
+
+pub(crate) fn open_system_browser_now(url: &str) {
+    let Some(safe_url) = validate_safe_external_http_url(url) else {
+        return;
+    };
+    #[cfg(target_os = "windows")]
+    {
+        // 直接调用 Win32 原生协议处理器，绕过 cmd.exe 以彻底消除 `&` 查询参数截断与 Shell 元字符命令注入（CWE-78）
+        let _ = std::process::Command::new("rundll32.exe")
+            .args(["url.dll,FileProtocolHandler", &safe_url])
+            .spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open").arg(&safe_url).spawn();
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = std::process::Command::new("xdg-open")
+            .arg(&safe_url)
+            .spawn();
+    }
+}
+
 fn spawn_browser_delayed(url: String) {
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(650)).await;
-        #[cfg(target_os = "windows")]
-        {
-            let _ = std::process::Command::new("cmd")
-                .args(["/C", "start", "", &url])
-                .spawn();
-        }
-        #[cfg(target_os = "macos")]
-        {
-            let _ = std::process::Command::new("open").arg(&url).spawn();
-        }
-        #[cfg(all(unix, not(target_os = "macos")))]
-        {
-            let _ = std::process::Command::new("xdg-open").arg(&url).spawn();
-        }
+        open_system_browser_now(&url);
     });
+}
+
+/// 启动绑定前 900ms 快速探测本机同端口是否已有运行中的 SparkData Studio 实例；若已运行则唤醒置顶之。
+pub(crate) async fn try_focus_existing_instance(port: u16, open_browser: bool) -> bool {
+    let Ok(client) = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_millis(900))
+        .build()
+    else {
+        return false;
+    };
+    let host_hdr = format!("127.0.0.1:{port}");
+    let status_url = format!("http://{host_hdr}/api/v1/status");
+    let Ok(resp) = client
+        .get(&status_url)
+        .header("Host", &host_hdr)
+        .send()
+        .await
+    else {
+        return false;
+    };
+    if !resp.status().is_success() {
+        return false;
+    }
+    let Ok(body) = resp.json::<Value>().await else {
+        return false;
+    };
+    if body["app_name"].as_str() != Some("SparkData Studio") {
+        return false;
+    }
+    let focus_url = format!("http://{host_hdr}/api/v2/system/focus");
+    let _ = client
+        .post(&focus_url)
+        .header("Host", &host_hdr)
+        .json(&json!({}))
+        .send()
+        .await;
+    if open_browser {
+        open_system_browser_now(&format!("http://{host_hdr}"));
+        tokio::time::sleep(Duration::from_millis(120)).await;
+    }
+    println!(
+        "SparkData Studio is already running at http://{host_hdr}; activated existing instance."
+    );
+    true
 }
 
 pub async fn serve(
@@ -386,12 +576,45 @@ pub async fn serve(
     web_root: Option<PathBuf>,
     open_browser: bool,
 ) -> Result<(), String> {
+    serve_with_lifecycle(config, address, web_root, open_browser, None).await
+}
+
+pub async fn serve_with_lifecycle(
+    config: Config,
+    address: SocketAddr,
+    web_root: Option<PathBuf>,
+    open_browser: bool,
+    custom_lifecycle: Option<LifecycleController>,
+) -> Result<(), String> {
     let allow_container = std::env::var("SPARKDATA_ALLOW_CONTAINER_BIND")
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
         .unwrap_or(false);
     if !(address.ip().is_loopback() || (allow_container && address.ip().is_unspecified())) {
         return Err("SparkData Studio only supports loopback binding".into());
     }
+    let suppress_browser = std::env::var("SPARKDATA_NO_BROWSER")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    let no_auto_exit = std::env::var("SPARKDATA_NO_AUTO_EXIT")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    let has_custom_window = custom_lifecycle
+        .as_ref()
+        .is_some_and(|lc| lc.has_window_focus_hook());
+    let interactive_desktop = (open_browser && !suppress_browser) || has_custom_window;
+
+    // 桌面交互启动时先探测单实例：若已有本机实例在线，直接唤醒旧实例并安静返回 Ok(())，彻底避免端口占用报错
+    if interactive_desktop
+        && address.ip().is_loopback()
+        && try_focus_existing_instance(address.port(), open_browser && !suppress_browser).await
+    {
+        return Ok(());
+    }
+
+    let auto_exit_on_close = open_browser && !suppress_browser && !no_auto_exit;
+    let lifecycle =
+        custom_lifecycle.unwrap_or_else(|| LifecycleController::new(auto_exit_on_close));
+
     let webhook = crate::webhook::Runtime::new(&config.config_dir)?;
     let config = Arc::new(config);
     let cache = Arc::new(Mutex::new(HashMap::new()));
@@ -415,6 +638,8 @@ pub async fn serve(
         port: address.port(),
         webhook,
         memory: crate::agent_memory::Embedder::new(),
+        lifecycle,
+        research_progress: Arc::new(std::sync::Mutex::new(HashMap::new())),
     });
     let worker_state = state.0.clone();
     let base_router = Router::new()
@@ -496,22 +721,51 @@ pub async fn serve(
     // 旧版盘中监控后台任务默认关闭，仅在显式开启兼容开关时运行。
     if std::env::var("SPARKDATA_ENABLE_LEGACY_WATCH").is_ok_and(|v| v == "1") {
         crate::board_review::start(worker_state.clone());
-        crate::watch::start(worker_state);
+        crate::watch::start(worker_state.clone());
     }
     let listen_url = format!("http://{address}");
     println!(
         "SparkData Studio v{} listening at {listen_url} [UI: {web_mode_label}]",
         env!("CARGO_PKG_VERSION")
     );
-    let suppress_browser = std::env::var("SPARKDATA_NO_BROWSER")
-        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-        .unwrap_or(false);
     if open_browser && !suppress_browser {
         spawn_browser_delayed(listen_url);
     }
+    // 浏览器模式下若冷启动 120 秒内始终无任何前端会话接入，自动安全退出防止孤儿后台常驻
+    if worker_state.lifecycle.auto_exit_on_close {
+        let cold_state = worker_state.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(120)).await;
+            let never_joined = !cold_state.lifecycle.ever_connected.load(Ordering::SeqCst);
+            let empty_now = cold_state
+                .lifecycle
+                .active_clients
+                .lock()
+                .map(|s| s.is_empty())
+                .unwrap_or(false);
+            if never_joined && empty_now {
+                cold_state
+                    .lifecycle
+                    .api_frozen
+                    .store(true, Ordering::SeqCst);
+                crate::studio_api::prepare_graceful_shutdown(&cold_state).await;
+                cold_state.lifecycle.shutdown_notify.notify_waiters();
+            }
+        });
+    }
+    let shutdown_notify = worker_state.lifecycle.shutdown_notify.clone();
+    let shutdown_worker = worker_state.clone();
     axum::serve(listener, app)
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
+        .with_graceful_shutdown(async move {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = shutdown_notify.notified() => {}
+            }
+            shutdown_worker
+                .lifecycle
+                .api_frozen
+                .store(true, Ordering::SeqCst);
+            crate::studio_api::prepare_graceful_shutdown(&shutdown_worker).await;
         })
         .await
         .map_err(|_| "server failed".into())
@@ -550,4 +804,24 @@ pub(crate) async fn agent_update_watchlist(
     }
     storage::write_json(&state.config.data_dir.join("watchlist.json"), &value)?;
     Ok(value)
+}
+
+#[cfg(test)]
+mod browser_url_tests {
+    use super::validate_safe_external_http_url;
+
+    #[test]
+    fn browser_url_validator_blocks_non_http_and_injection_chars_while_keeping_query_ampersands() {
+        assert_eq!(
+            validate_safe_external_http_url("https://spark-data.cn/plans?tier=pro&from=studio")
+                .as_deref(),
+            Some("https://spark-data.cn/plans?tier=pro&from=studio")
+        );
+        assert!(validate_safe_external_http_url("http://127.0.0.1:8787").is_some());
+        assert!(validate_safe_external_http_url("file:///C:/Windows/System32/calc.exe").is_none());
+        assert!(validate_safe_external_http_url("javascript:alert(1)").is_none());
+        assert!(validate_safe_external_http_url("cmd /c calc.exe").is_none());
+        assert!(validate_safe_external_http_url("https://example.com/?a=\"&calc").is_none());
+        assert!(validate_safe_external_http_url("https://example.com/\r\ncalc").is_none());
+    }
 }

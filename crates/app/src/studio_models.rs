@@ -11,6 +11,10 @@ pub struct SymbolPoolItem {
     pub chg: String,
     pub is_neg: bool,
     pub added_at: String,
+    #[serde(default)]
+    pub price_basis: String,
+    #[serde(default)]
+    pub price_as_of: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -30,6 +34,10 @@ pub struct MarketProfile {
     pub summary: String,
 }
 
+pub fn default_untested_status() -> String {
+    "untested".into()
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct LlmProvider {
     pub id: String,
@@ -42,6 +50,12 @@ pub struct LlmProvider {
     pub key_mask: String,
     pub latency_ms: i64,
     pub enabled: bool,
+    #[serde(default = "default_untested_status")]
+    pub test_status: String, // "untested" | "passed" | "failed"
+    #[serde(default)]
+    pub last_tested_at: String,
+    #[serde(default)]
+    pub last_test_message: String,
 }
 
 fn default_basic_module() -> String {
@@ -92,7 +106,7 @@ pub struct IncubationPoint {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct StrategyCard {
     pub id: String,
-    pub tier: String, // "SSS" | "S" | "A" | "ARCH"
+    pub tier: String, // "B" | "A" | "S" | "SS" | "SSS"
     pub name: String,
     pub status: String, // "ACTIVE" | "READY" | "PAUSED" | "ARCHIVED"
     pub gates_label: String,
@@ -123,6 +137,8 @@ pub struct StrategyCard {
     pub incubation_log: Vec<IncubationPoint>,
     #[serde(default)]
     pub crown_verified: bool,
+    #[serde(default)]
+    pub proven_30d: bool,
     #[serde(default = "default_origin_tag")]
     pub origin_tag: String,
     #[serde(default)]
@@ -208,6 +224,8 @@ pub fn default_symbol_pool() -> Vec<SymbolPoolItem> {
             chg: "-0.35%".into(),
             is_neg: true,
             added_at: "2026-12-06".into(),
+            price_basis: String::new(),
+            price_as_of: String::new(),
         },
         SymbolPoolItem {
             symbol: "XSHG:518880".into(),
@@ -218,6 +236,8 @@ pub fn default_symbol_pool() -> Vec<SymbolPoolItem> {
             chg: "+0.62%".into(),
             is_neg: false,
             added_at: "2026-12-06".into(),
+            price_basis: String::new(),
+            price_as_of: String::new(),
         },
         SymbolPoolItem {
             symbol: "XSHG:510880".into(),
@@ -228,6 +248,8 @@ pub fn default_symbol_pool() -> Vec<SymbolPoolItem> {
             chg: "+0.48%".into(),
             is_neg: false,
             added_at: "2026-12-06".into(),
+            price_basis: String::new(),
+            price_as_of: String::new(),
         },
         SymbolPoolItem {
             symbol: "XSHG:600519".into(),
@@ -238,6 +260,8 @@ pub fn default_symbol_pool() -> Vec<SymbolPoolItem> {
             chg: "+1.42%".into(),
             is_neg: false,
             added_at: "2026-12-07".into(),
+            price_basis: String::new(),
+            price_as_of: String::new(),
         },
         SymbolPoolItem {
             symbol: "XSHE:300750".into(),
@@ -248,6 +272,8 @@ pub fn default_symbol_pool() -> Vec<SymbolPoolItem> {
             chg: "+2.15%".into(),
             is_neg: false,
             added_at: "2026-12-07".into(),
+            price_basis: String::new(),
+            price_as_of: String::new(),
         },
         SymbolPoolItem {
             symbol: "XSHE:159915".into(),
@@ -258,6 +284,8 @@ pub fn default_symbol_pool() -> Vec<SymbolPoolItem> {
             chg: "+0.94%".into(),
             is_neg: false,
             added_at: "2026-12-07".into(),
+            price_basis: String::new(),
+            price_as_of: String::new(),
         },
     ]
 }
@@ -291,8 +319,11 @@ pub fn default_llm_providers() -> Vec<LlmProvider> {
             is_local: false,
             key_configured: false,
             key_mask: "未配置（可点击编辑）".into(),
-            latency_ms: 420,
+            latency_ms: 0,
             enabled: true,
+            test_status: "untested".into(),
+            last_tested_at: String::new(),
+            last_test_message: String::new(),
         },
         LlmProvider {
             id: "gemini".into(),
@@ -303,8 +334,11 @@ pub fn default_llm_providers() -> Vec<LlmProvider> {
             is_local: false,
             key_configured: false,
             key_mask: "未配置（可点击编辑）".into(),
-            latency_ms: 580,
+            latency_ms: 0,
             enabled: true,
+            test_status: "untested".into(),
+            last_tested_at: String::new(),
+            last_test_message: String::new(),
         },
         LlmProvider {
             id: "qwen".into(),
@@ -315,8 +349,11 @@ pub fn default_llm_providers() -> Vec<LlmProvider> {
             is_local: false,
             key_configured: false,
             key_mask: "未配置（可点击编辑）".into(),
-            latency_ms: 310,
+            latency_ms: 0,
             enabled: true,
+            test_status: "untested".into(),
+            last_tested_at: String::new(),
+            last_test_message: String::new(),
         },
         LlmProvider {
             id: "ollama".into(),
@@ -327,8 +364,11 @@ pub fn default_llm_providers() -> Vec<LlmProvider> {
             is_local: true,
             key_configured: true,
             key_mask: "本机免 Key".into(),
-            latency_ms: 18,
+            latency_ms: 0,
             enabled: true,
+            test_status: "untested".into(),
+            last_tested_at: String::new(),
+            last_test_message: String::new(),
         },
     ]
 }
@@ -536,10 +576,10 @@ pub fn default_strategy_cards() -> Vec<StrategyCard> {
     vec![
         StrategyCard {
             id: "rot_v2".into(),
-            tier: "SSS".into(),
+            tier: "S".into(),
             name: "跨资产波动率轮动 v2".into(),
             status: "READY".into(),
-            gates_label: "5/5 严苛过闸".into(),
+            gates_label: "6/6 标准过闸".into(),
             prompt_dna: "Prompt #P-018".into(),
             models: "DeepSeek-R1 × Gemini × Qwen".into(),
             data_deps: "SparkData (基础行情 · 指数与板块 · 基金与 ETF)".into(),
@@ -594,15 +634,16 @@ def generate_signals(bars, params):
             incubation_last_date: String::new(),
             incubation_log: vec![],
             crown_verified: false,
+            proven_30d: false,
             origin_tag: "自研过闸".into(),
             community_source_id: String::new(),
         },
         StrategyCard {
             id: "mr_v3".into(),
-            tier: "SSS".into(),
+            tier: "A".into(),
             name: "非空头低波均值回归 v3".into(),
             status: "ACTIVE".into(),
-            gates_label: "5/5 严苛过闸".into(),
+            gates_label: "5/6 精良观察".into(),
             prompt_dna: "Prompt #P-011".into(),
             models: "Gemini 2.5 Pro × DeepSeek-R1".into(),
             data_deps: "SparkData (基础行情 · 财务与基本面 · 估值与因子)".into(),
@@ -654,15 +695,16 @@ def generate_signals(bars, params):
             incubation_last_date: String::new(),
             incubation_log: vec![],
             crown_verified: false,
+            proven_30d: false,
             origin_tag: "自研过闸".into(),
             community_source_id: String::new(),
         },
         StrategyCard {
             id: "div_v1".into(),
-            tier: "S".into(),
+            tier: "A".into(),
             name: "红利低波防守增强 v1".into(),
             status: "ACTIVE".into(),
-            gates_label: "自定 4/4 过闸".into(),
+            gates_label: "4/6 精良观察".into(),
             prompt_dna: "Prompt #P-009".into(),
             models: "DeepSeek-R1 单模型".into(),
             data_deps: "SparkData (基础行情 · 基金与 ETF)".into(),
@@ -705,15 +747,16 @@ def generate_signals(bars, params):
             incubation_last_date: String::new(),
             incubation_log: vec![],
             crown_verified: false,
+            proven_30d: false,
             origin_tag: "自研过闸".into(),
             community_source_id: String::new(),
         },
         StrategyCard {
             id: "sec_v1".into(),
-            tier: "S".into(),
+            tier: "B".into(),
             name: "行业动量轮动实验 v1".into(),
             status: "ACTIVE".into(),
-            gates_label: "自定 3/3 过闸".into(),
+            gates_label: "3/6 原坯待磨".into(),
             prompt_dna: "Prompt #P-021".into(),
             models: "Qwen-Max × DeepSeek".into(),
             data_deps: "SparkData (基础行情 · 指数与板块)".into(),
@@ -753,15 +796,16 @@ def generate_signals(bars, params):
             incubation_last_date: String::new(),
             incubation_log: vec![],
             crown_verified: false,
+            proven_30d: false,
             origin_tag: "自研过闸".into(),
             community_source_id: String::new(),
         },
         StrategyCard {
             id: "ma_base".into(),
-            tier: "A".into(),
+            tier: "B".into(),
             name: "双均线趋势基线".into(),
             status: "PAUSED".into(),
-            gates_label: "内置对照基线".into(),
+            gates_label: "内置对照原坯".into(),
             prompt_dna: "内置模板".into(),
             models: "Rust 原生引擎".into(),
             data_deps: "SparkData (基础行情)".into(),
@@ -804,12 +848,13 @@ def generate_signals(bars, params):
             incubation_last_date: String::new(),
             incubation_log: vec![],
             crown_verified: false,
+            proven_30d: false,
             origin_tag: "内置基线".into(),
             community_source_id: String::new(),
         },
         StrategyCard {
             id: "hf_old".into(),
-            tier: "ARCH".into(),
+            tier: "B".into(),
             name: "高频 3 日短线反转旧版".into(),
             status: "ARCHIVED".into(),
             gates_label: "摩擦压测退化".into(),
@@ -841,6 +886,7 @@ def generate_signals(bars, params):
             incubation_last_date: String::new(),
             incubation_log: vec![],
             crown_verified: false,
+            proven_30d: false,
             origin_tag: "历史归档".into(),
             community_source_id: String::new(),
         },
@@ -981,13 +1027,17 @@ pub fn sparkdata_module_catalog(
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or(d.name);
             let unlocked = if d.free_included {
-                true
+                if authenticated {
+                    unlocked_codes.is_none_or(|list| list.iter().any(|c| c == d.code))
+                } else {
+                    true
+                }
             } else if !authenticated {
                 false
             } else if let Some(list) = unlocked_codes {
                 list.iter().any(|c| c == d.code)
             } else {
-                true
+                false
             };
             let enabled = unlocked && enabled_codes.iter().any(|c| c == d.code);
             json!({
@@ -1007,9 +1057,9 @@ pub fn sparkdata_module_catalog(
         .collect()
 }
 
-/// 默认中性客观投研档案（标准 A 股/ETF、零荐股、零买卖评级、零目标价；结构与前端 100% 统一）。
+/// 默认中性客观投研档案（标准 A 股/ETF、零荐股、零买卖评级、零目标价；结构与前端 100% 统一，内置规范 6 章节基线）。
 pub fn default_research_report(symbol: &str, name: &str) -> Value {
-    match symbol {
+    let mut rep = match symbol {
         "XSHG:600519" => json!({
             "symbol": "XSHG:600519",
             "name": "贵州茅台",
@@ -1271,5 +1321,391 @@ pub fn default_research_report(symbol: &str, name: &str) -> Value {
                 "curve": []
             })
         }
+    };
+    populate_baseline_6_sections(&mut rep);
+    rep
+}
+
+/// 统计研报总字数（中文字符 + 连续英数单词计数）。
+pub fn count_report_words(markdown: &str) -> usize {
+    let mut cnt = 0usize;
+    let mut in_ascii_word = false;
+    for ch in markdown.chars() {
+        if ch.is_ascii_alphanumeric() {
+            if !in_ascii_word {
+                cnt += 1;
+                in_ascii_word = true;
+            }
+        } else {
+            in_ascii_word = false;
+            if !ch.is_whitespace() && !matches!(ch, '#' | '|' | '-' | '*' | '>' | '`') {
+                cnt += 1;
+            }
+        }
     }
+    cnt
+}
+
+/// 由结构化 6 章节研报对象统一渲染完整长版 Markdown 档案（附精简中性技术说明）。
+pub fn build_full_markdown_from_report(rep: &Value) -> String {
+    let sym = rep["symbol"].as_str().unwrap_or("—");
+    let name = rep["name"].as_str().unwrap_or(sym);
+    let sector = rep["sector"].as_str().unwrap_or("中国 A 股 / 场内 ETF");
+    let price = rep["price"].as_str().unwrap_or("—");
+    let chg = rep["chg"].as_str().unwrap_or("0.00%");
+    let basis_label = rep["price_basis_label"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("历史参考快照");
+    let engine_label = rep["engine_label"]
+        .as_str()
+        .or_else(|| rep["debate_models"].as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("量化数据研报");
+    let data_src = rep["data_source"].as_str().unwrap_or("sparkdata");
+
+    let mut md = String::with_capacity(4096);
+    md.push_str(&format!("# {name}（{sym}）多模块客观投研档案\n\n"));
+    md.push_str("| 维度 | 事实记录 |\n| --- | --- |\n");
+    md.push_str(&format!("| 标的身份 | {name}（`{sym}`） · {sector} |\n"));
+    md.push_str(&format!(
+        "| 最新行情与口径 | {price}（{chg}） · {basis_label} |\n"
+    ));
+    md.push_str(&format!("| 研报生成引擎 | {engine_label} |\n"));
+    md.push_str(&format!("| 数据源通道 | `{data_src}` |\n"));
+    if let Some(cov) = rep["module_coverage"].as_array()
+        && !cov.is_empty()
+    {
+        let tags: Vec<String> = cov
+            .iter()
+            .map(|c| {
+                let is_cov = c["covered"]
+                    .as_bool()
+                    .or_else(|| c["collected"].as_bool())
+                    .unwrap_or(false);
+                let mark = if is_cov { "✓" } else { "○" };
+                let nm = c["name"].as_str().unwrap_or("");
+                let dt = c["detail"].as_str().unwrap_or("");
+                if dt.is_empty() {
+                    format!("{mark} {nm}")
+                } else {
+                    format!("{mark} {nm}（{dt}）")
+                }
+            })
+            .collect();
+        md.push_str(&format!("| 数据模块覆盖 | {} |\n", tags.join(" · ")));
+    }
+    md.push('\n');
+
+    if let Some(sections) = rep["report_sections"].as_array() {
+        for sec in sections {
+            let title = sec["title"].as_str().unwrap_or("章节");
+            let tag = sec["module_tag"]
+                .as_str()
+                .or_else(|| sec["badge"].as_str())
+                .unwrap_or("");
+            let expert = sec["expert"].as_str().unwrap_or("");
+            md.push_str(&format!("## {title}\n\n"));
+            if !tag.is_empty() || !expert.is_empty() {
+                md.push_str(&format!("> 数据维度：{tag} ｜ 执笔角色：{expert}\n\n"));
+            }
+            if let Some(metrics) = sec["key_metrics"]
+                .as_array()
+                .or_else(|| sec["metrics"].as_array())
+                && !metrics.is_empty()
+            {
+                let caps: Vec<String> = metrics
+                    .iter()
+                    .filter_map(|m| {
+                        let l = m["label"].as_str()?;
+                        let v = m["value"].as_str()?;
+                        Some(format!("**{l}**：{v}"))
+                    })
+                    .collect();
+                if !caps.is_empty() {
+                    md.push_str(&format!("{}\n\n", caps.join(" ｜ ")));
+                }
+            }
+            if let Some(paras) = sec["paragraphs"].as_array() {
+                for p in paras.iter().filter_map(Value::as_str) {
+                    if !p.trim().is_empty() {
+                        md.push_str(p.trim());
+                        md.push_str("\n\n");
+                    }
+                }
+            }
+            if let Some(bullets) = sec["bullets"]
+                .as_array()
+                .or_else(|| sec["highlights"].as_array())
+                && !bullets.is_empty()
+            {
+                for b in bullets.iter().filter_map(Value::as_str) {
+                    if !b.trim().is_empty() {
+                        md.push_str(&format!("- {}\n", b.trim()));
+                    }
+                }
+                md.push('\n');
+            }
+        }
+    }
+
+    if let Some(fin_rows) = rep["fin_rows"].as_array()
+        && !fin_rows.is_empty()
+    {
+        md.push_str("### 附：财务与结构指标切片表\n\n");
+        md.push_str("| 报告期 / 维度 | 营收同比 | 归母净利同比 | ROE | 现金流/净利比 |\n");
+        md.push_str("| --- | --- | --- | --- | --- |\n");
+        for r in fin_rows {
+            md.push_str(&format!(
+                "| {} | {} | {} | {} | {} |\n",
+                r["period"].as_str().unwrap_or("—"),
+                r["rev"].as_str().unwrap_or("—"),
+                r["net"].as_str().unwrap_or("—"),
+                r["roe"].as_str().unwrap_or("—"),
+                r["ocf"].as_str().unwrap_or("—"),
+            ));
+        }
+        md.push('\n');
+    }
+
+    if let Some(hint) = rep["lab_hypothesis_prompt"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+    {
+        md.push_str("### 可量化回测验证假设（AI 策略研究室联动）\n\n");
+        md.push_str(&format!("```text\n{}\n```\n\n", hint.trim()));
+    }
+
+    md.push_str("---\n\n说明：本文仅讨论数据接口与开发工程实践，示例代码与标的仅作技术演示，不构成投资建议。\n");
+    md
+}
+
+/// 为冷启动默认投研报告补齐规范 6 章节、模块覆盖芯片组、完整 Markdown 与价格口径基线。
+pub fn populate_baseline_6_sections(rep: &mut Value) {
+    let sym = rep["symbol"].as_str().unwrap_or("XSHG:600519").to_owned();
+    let name = rep["name"].as_str().unwrap_or(&sym).to_owned();
+    let sector = rep["sector"]
+        .as_str()
+        .unwrap_or("中国 A 股观察标的")
+        .to_owned();
+    let price = rep["price"].as_str().unwrap_or("待同步").to_owned();
+    let chg = rep["chg"].as_str().unwrap_or("0.00%").to_owned();
+    let hv20 = rep["hv20"].as_str().unwrap_or("待实算").to_owned();
+    let zone = rep["zone_tag"].as_str().unwrap_or("待同步").to_owned();
+    let pe = rep["pe"].as_str().unwrap_or("—").to_owned();
+    let pb = rep["pb"].as_str().unwrap_or("—").to_owned();
+    let roe = rep["roe"].as_str().unwrap_or("—").to_owned();
+    let pros = rep["pros"].as_str().unwrap_or("").to_owned();
+    let risks = rep["risks"].as_str().unwrap_or("").to_owned();
+    let judge = rep["judge"].as_str().unwrap_or("").to_owned();
+    let thesis = rep["memo_thesis"].as_str().unwrap_or("").to_owned();
+    let qhint = rep["memo_quant_hint"].as_str().unwrap_or("").to_owned();
+    let is_pending = rep["debate_mode"].as_str() == Some("pending_sync");
+
+    if rep.get("market_session").is_none() {
+        rep["market_session"] = json!("post_close");
+    }
+    if rep.get("price_basis").is_none() {
+        rep["price_basis"] = json!(if is_pending {
+            "pending_sync"
+        } else {
+            "today_close"
+        });
+    }
+    if rep.get("price_basis_label").is_none() {
+        rep["price_basis_label"] = json!(if is_pending {
+            "待点击同步拉取最新行情"
+        } else {
+            "公开预览基线收盘"
+        });
+    }
+    if rep.get("price_as_of").is_none() {
+        rep["price_as_of"] = json!(if is_pending { "" } else { "2026-12-07" });
+    }
+    if rep.get("price_degraded").is_none() {
+        rep["price_degraded"] = json!(false);
+    }
+    if rep.get("price_notice").is_none() {
+        rep["price_notice"] = json!("");
+    }
+    if rep.get("engine_mode").is_none() {
+        rep["engine_mode"] = rep["debate_mode"].clone();
+    }
+    if rep.get("engine_label").is_none() {
+        rep["engine_label"] = json!(if is_pending {
+            "待同步实采"
+        } else {
+            "量化数据研报（配置并测通 LLM 解锁深度自然语言论述）"
+        });
+    }
+    if rep.get("data_modules_used").is_none() {
+        rep["data_modules_used"] = json!(["basic"]);
+    }
+    if rep.get("module_coverage").is_none() {
+        rep["module_coverage"] = json!([
+            {"code": "basic", "name": "基础行情", "covered": !is_pending, "collected": !is_pending, "status": if is_pending { "pending" } else { "collected" }, "detail": if is_pending { "待同步" } else { "公开日线基线" }},
+            {"code": "index_sector", "name": "指数与板块", "covered": false, "collected": false, "status": "skipped_unlit", "detail": "未点亮"},
+            {"code": "financial", "name": "财务与基本面", "covered": false, "collected": false, "status": "skipped_unlit", "detail": "未点亮"},
+            {"code": "valuation", "name": "估值与因子", "covered": false, "collected": false, "status": "skipped_unlit", "detail": "未点亮"},
+            {"code": "capital", "name": "资金与交易", "covered": false, "collected": false, "status": "skipped_unlit", "detail": "未点亮"},
+            {"code": "research", "name": "一致预期与评级", "covered": false, "collected": false, "status": "skipped_unlit", "detail": "未点亮"}
+        ]);
+    }
+    if rep.get("lab_hypothesis_prompt").is_none() {
+        rep["lab_hypothesis_prompt"] = json!(format!(
+            "针对 {name}（{sym}）构建确定性因果量化策略：{}",
+            if qhint.is_empty() {
+                "采用 20/60 日均线多头过滤叠加 20 日年化波动率倒数定权，跌破近 60 日支撑位执行硬止损，严格遵守 A 股 T+1 与无未来函数约束。"
+            } else {
+                qhint.as_str()
+            }
+        ));
+    }
+    if rep.get("report_sections").is_none() {
+        let bull_bullets: Vec<String> = rep["bulls"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|b| {
+                let t = b["title"].as_str()?;
+                let d = b["body"].as_str().unwrap_or("");
+                Some(format!("多方观察 · {t}：{d}"))
+            })
+            .collect();
+        let bear_bullets: Vec<String> = rep["bears"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|b| {
+                let t = b["title"].as_str()?;
+                let d = b["body"].as_str().unwrap_or("");
+                Some(format!("空方审视 · {t}：{d}"))
+            })
+            .collect();
+        let mut debate_bullets = bull_bullets;
+        debate_bullets.extend(bear_bullets);
+
+        rep["report_sections"] = json!([
+            {
+                "id": "sec_1_summary",
+                "title": "一、执行摘要与标的画像",
+                "module_tag": "基础行情 · 画像",
+                "expert": "量价与技术分析师",
+                "summary": if pros.is_empty() { format!("{name}（{sym}）客观基线档案") } else { pros.clone() },
+                "paragraphs": [
+                    format!("{name}（{sym}）归属维度为「{sector}」，当前记录参考价格 {price}（涨跌幅 {chg}）。本档案为冷启动客观基线，点击右上角「重采并启动辩论」即可按当前北京时间交易时段拉取最新真实行情与已点亮模块数据。"),
+                    if thesis.is_empty() { "研究视角聚焦于如何将标的特征转化为可回测、有风控边界的确定性量化规则，不做任何主观涨跌预测。".into() } else { thesis.clone() }
+                ],
+                "bullets": [
+                    format!("标的定位：{name}（{sym}） · {sector}"),
+                    format!("当前快照：{price}（{chg}）"),
+                    "研究原则：仅基于实采客观数据提取策略因子，零主观荐股与零目标价"
+                ],
+                "key_metrics": [
+                    {"label": "参考价格", "value": price},
+                    {"label": "涨跌幅", "value": chg},
+                    {"label": "所属分类", "value": sector}
+                ]
+            },
+            {
+                "id": "sec_2_price_vol",
+                "title": "二、量价趋势、波动率与关键区间结构",
+                "module_tag": "基础行情 · 量价",
+                "expert": "量价与技术分析师",
+                "summary": format!("20 日年化波动率 {hv20} · {zone}"),
+                "paragraphs": [
+                    format!("量价结构层面，当前 20 日年化波动率记录为 {hv20}，客观价格区间锚定于「{zone}」。触发实时重采后，后端将自动补全近 5/20/60/120/250 日多周期涨跌幅、5/20 日均量比、近 20 日阳线占比及距阶段高点回撤幅度。"),
+                    "在个人量化交易系统中，波动率与区间支撑位直接决定单标的仓位上限与硬止损触发距离。"
+                ],
+                "bullets": [
+                    format!("已实现波动率（HV20）：{hv20}"),
+                    format!("近 60 日关键区间：{zone}"),
+                    "点击同步后将按盘前 / 盘中 / 盘后北京时间状态机自动校准最新 K 线与分时口径"
+                ],
+                "key_metrics": [
+                    {"label": "HV20 年化波", "value": hv20},
+                    {"label": "关键区间", "value": zone}
+                ]
+            },
+            {
+                "id": "sec_3_financial_pit",
+                "title": "三、财务质量与 PIT 趋势体检",
+                "module_tag": "财务与基本面",
+                "expert": "财报 PIT 排雷专家",
+                "summary": format!("参考 ROE {roe} · 在数据枢纽点亮「财务与基本面」可实采近 4～8 期 PIT 报表"),
+                "paragraphs": [
+                    "财务基本面分析严格遵循公告披露日（Point-in-Time, PIT）对齐原则，区分报告期末日与实际公告披露日，杜绝在回测与研究中提前偷看未披露财报。",
+                    "当前尚未执行实时付费模块拉取；在「数据枢纽」开通并点亮「财务与基本面」模块后，重采将自动提取近 4～8 个报告期的营收同比、归母净利同比、ROE、利润率、资产负债率及经营现金流含金量趋势。"
+                ],
+                "bullets": [
+                    format!("基线 ROE 记录：{roe}"),
+                    "防未来函数约束：财报因子仅在真实披露公告日次一交易日起生效",
+                    "未点亮模块严格保持诚实留白，绝不编造未采财务数字"
+                ],
+                "key_metrics": [
+                    {"label": "ROE 参考", "value": roe},
+                    {"label": "PIT 状态", "value": "待点亮实采"}
+                ]
+            },
+            {
+                "id": "sec_4_val_cap_cons",
+                "title": "四、估值水位、资金流向与一致预期",
+                "module_tag": "估值 · 资金 · 预期",
+                "expert": "估值分位分析师 · 资金与筹码追踪官",
+                "summary": format!("PE {pe} / PB {pb} · 点亮估值/资金/预期模块可实算历史分位与主力分档净流向"),
+                "paragraphs": [
+                    format!("当前估值基线显示 PE 为 {pe}、PB 为 {pb}。在数据枢纽点亮「估值与因子」后，系统将基于历史估值序列实算真实 PE/PB 历史分位，替代静态参考值。"),
+                    "点亮「资金与交易」与「一致预期与评级」模块后，系统将进一步采集近 5～10 日主力分档净买入额（超大单+大单净额）与连续净流入天数，以及多年度机构盈利预测覆盖概况（全程经合规净化过滤任何评级与目标价字眼）。"
+                ],
+                "bullets": [
+                    format!("估值快照：PE {pe} ｜ PB {pb}"),
+                    "主力资金口径：严格采信超大单+大单分档净买入额，绝不将双边总成交额误读为主动买盘",
+                    "一致预期口径：仅提取客观盈利预测增速与覆盖机构家数，0 评级诱导"
+                ],
+                "key_metrics": [
+                    {"label": "PE 参考", "value": pe},
+                    {"label": "PB 参考", "value": pb}
+                ]
+            },
+            {
+                "id": "sec_5_debate_judge",
+                "title": "五、多空核心分歧与裁判客观综述",
+                "module_tag": "多空异构交锋",
+                "expert": "多空协调裁判席",
+                "summary": if judge.is_empty() { "多空双方围绕趋势持续性与波动回撤边界展开客观交叉审视".into() } else { judge.clone() },
+                "paragraphs": [
+                    if judge.is_empty() { "多空交锋聚焦于当前量价趋势结构的稳定性与潜在回撤风险。".into() } else { judge.clone() },
+                    "当您在「模型与数据源设置」中配置并测通 ≥ 2 个异构大模型后，系统将自动分派主笔模型与独立红队模型开展无自审幻觉的深度异构辩论。"
+                ],
+                "bullets": debate_bullets,
+                "key_metrics": [
+                    {"label": "辩论引擎", "value": "量化基线待唤醒 LLM"}
+                ]
+            },
+            {
+                "id": "sec_6_actionable",
+                "title": "六、风险观察清单与可量化策略转化路径",
+                "module_tag": "风控 · 策略转化",
+                "expert": "量化策略转化官",
+                "summary": if qhint.is_empty() { "提取均线趋势过滤与波动率倒数定仓规则送入 AI 策略研究室样本外回测".into() } else { qhint.clone() },
+                "paragraphs": [
+                    if risks.is_empty() { "任何单维度指标均存在阶段失效可能，必须配合最大回撤硬红线与单标的仓位上限执行。".into() } else { risks.clone() },
+                    format!("策略转化路径：{} 可直接点击下方「提取逻辑送入 AI 策略研究室」一键带入当前标的、已采数据模块与结构化策略假设进行沙箱回测验真。", if qhint.is_empty() { "建议以中期均线作为多头环境滤网，按 20 日已实现波动率倒数动态缩放目标仓位。" } else { qhint.as_str() })
+                ],
+                "bullets": [
+                    "趋势失效保护：跌破关键均线或近 60 日区间支撑边界时果断收缩敞口",
+                    "仓位风控联动：单票敞口严格受「风控中心」当前激活档位硬红线约束",
+                    "闭环验证：一切逻辑须经样本外 OOS 夏普、偏严滑点压测与 DSR 防过拟合闸门实测"
+                ],
+                "key_metrics": [
+                    {"label": "转化目标", "value": "AI 策略研究室沙箱验真"},
+                    {"label": "制度约束", "value": "A股 T+1 · 整手 · 滑点税费"}
+                ]
+            }
+        ]);
+    }
+    let full_md = build_full_markdown_from_report(rep);
+    let wc = count_report_words(&full_md);
+    rep["word_count"] = json!(wc);
+    rep["full_markdown"] = json!(full_md);
 }
