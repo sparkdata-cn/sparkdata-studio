@@ -5,6 +5,8 @@
 
 mod agent_memory;
 mod analytics;
+mod ashare_rules;
+mod byod_data;
 mod catalog_sync;
 mod config;
 mod data_gateway;
@@ -151,7 +153,10 @@ async fn async_main(args: Vec<String>) -> ExitCode {
             .and_then(|input| analytics::analyze(&input))
             .map(|value| println!("{value}")),
         [command, path] if command == "agent-memory-probe" => {
-            match (config::Config::load(), storage::read_json(&PathBuf::from(path))) {
+            match (
+                config::Config::load(),
+                storage::read_json(&PathBuf::from(path)),
+            ) {
                 (Ok(c), Ok(v)) => {
                     let embedder = agent_memory::Embedder::new();
                     let scope = v["scope"].as_str().unwrap_or("synthetic").to_owned();

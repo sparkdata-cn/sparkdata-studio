@@ -883,18 +883,41 @@ pub(super) async fn sync_data_hub(State(state): State<AppState>) -> Result<Json<
     Ok(Json(full_hub))
 }
 
-/// 三层透明取数链（优先已鉴权 SparkData 前复权/原始日线 → 免 Key 公开预览日线 → 教学演示基准序列）。
+/// 四层透明取数链（可选 BYOD 本地优先 → 已鉴权 SparkData 日线 → 未配 Key/白名单外 BYOD 本地行情 → 免 Key 公开预览日线 → 教学演示基准序列）。
 pub(super) async fn fetch_symbol_daily_bars(
     state: &AppState,
     sym: &str,
     days: i64,
     min_bars: usize,
 ) -> (Option<Vec<DailyBar>>, &'static str) {
-    let is_etf_or_idx = sym.contains(":51")
-        || sym.contains(":15")
+    let sec_rule = crate::ashare_rules::classify_ashare_security(sym, "");
+    let is_etf_or_idx = sec_rule.is_etf
         || sym.contains(":000001")
         || sym.contains(":000300")
         || sym.contains(":399");
+
+    let byod_cfg = store_of(state)
+        .run(|db| load_byod_config_in_db(db))
+        .await
+        .unwrap_or_default();
+
+    // 0. 用户显式开启 BYOD 优先时，优先读取本机 BYOD 日线（>= max(min_bars, 35)）
+    if byod_cfg.enabled
+        && byod_cfg.prefer_byod
+        && let Some(mut bars) = crate::byod_data::load_byod_bars_for_symbol(
+            &state.config.data_dir,
+            &byod_cfg,
+            sym,
+            min_bars,
+        )
+    {
+        if days > 0 && bars.len() > days as usize {
+            let start = bars.len().saturating_sub(days as usize);
+            bars = bars[start..].to_vec();
+        }
+        return (Some(bars), "local_byod");
+    }
+
     // 1. 若已配置 SPARKDATA_API_KEY，优先经 data_gateway 拉取鉴权历史日线（自动命中 SQLite 缓存）
     if state.config.market_key.is_some() {
         let adj = if is_etf_or_idx { "raw" } else { "forward" };
@@ -958,7 +981,23 @@ pub(super) async fn fetch_symbol_daily_bars(
         }
     }
 
-    // 2. 免 Key 公开预览日线
+    // 2. 未配云端 Key（或鉴权未命中）且 BYOD 已启用时，若本地 BYOD 存在 >= max(min_bars, 35) 根有效 K 线则直接采用
+    if byod_cfg.enabled
+        && let Some(mut bars) = crate::byod_data::load_byod_bars_for_symbol(
+            &state.config.data_dir,
+            &byod_cfg,
+            sym,
+            min_bars,
+        )
+    {
+        if days > 0 && bars.len() > days as usize {
+            let start = bars.len().saturating_sub(days as usize);
+            bars = bars[start..].to_vec();
+        }
+        return (Some(bars), "local_byod");
+    }
+
+    // 3. 免 Key 公开预览日线
     let url = format!("{}/v1/public/klines/daily", state.config.market_base);
     if let Ok(Ok(resp)) = tokio::time::timeout(
         std::time::Duration::from_secs(6),
@@ -1284,8 +1323,8 @@ pub(super) async fn enrich_bars_with_live_pit_factors(
     if state.config.market_key.is_none() || bars.is_empty() {
         return (0, 0);
     }
-    let is_etf_or_idx = sym.contains(":51")
-        || sym.contains(":15")
+    let sec_rule = crate::ashare_rules::classify_ashare_security(sym, "");
+    let is_etf_or_idx = sec_rule.is_etf
         || sym.contains(":000001")
         || sym.contains(":000300")
         || sym.contains(":399");
@@ -1324,4 +1363,192 @@ pub(super) async fn enrich_bars_with_live_pit_factors(
         }
     }
     apply_causal_valuation_and_pit_rows(bars, &val_rows, &fin_rows)
+}
+
+// ── BYOD 本地 CSV / Parquet 开放数据适配器接口 ──
+
+pub(super) fn load_byod_config_in_db(
+    db: &Connection,
+) -> Result<crate::byod_data::ByodConfig, AppError> {
+    let raw = get_kv(db, "byod_config", Value::Null)?;
+    if raw.is_null() {
+        return Ok(crate::byod_data::ByodConfig::default());
+    }
+    Ok(serde_json::from_value(raw).unwrap_or_default())
+}
+
+pub(super) fn save_byod_config_in_db(
+    db: &Connection,
+    cfg: &crate::byod_data::ByodConfig,
+) -> Result<(), AppError> {
+    let val = serde_json::to_value(cfg).map_err(|_| failure())?;
+    set_kv(db, "byod_config", &val)
+}
+
+pub(super) fn build_byod_snapshot_for_db(
+    db: &Connection,
+    data_dir: Option<&std::path::Path>,
+) -> Result<Value, AppError> {
+    let cfg = load_byod_config_in_db(db)?;
+    let resolved_dir = data_dir.map(std::path::Path::to_path_buf).or_else(|| {
+        db.path().filter(|p| !p.is_empty()).and_then(|p| {
+            std::path::Path::new(p)
+                .parent()
+                .map(std::path::Path::to_path_buf)
+        })
+    });
+    let snap = if let Some(ref dir) = resolved_dir {
+        crate::byod_data::build_byod_snapshot(dir, &cfg)
+    } else {
+        crate::byod_data::ByodSnapshot {
+            enabled: cfg.enabled,
+            prefer_byod: cfg.prefer_byod,
+            dir_display: crate::byod_data::sanitize_byod_dir_display(cfg.external_dir.as_deref()),
+            symbols_count: 0,
+            items: Vec::new(),
+        }
+    };
+    serde_json::to_value(snap).map_err(|_| failure())
+}
+
+/// `GET /api/v2/data-hub/byod`：读取本地 BYOD 目录与已导入 CSV/Parquet 标的列表。
+pub(super) async fn get_data_hub_byod(
+    State(state): State<AppState>,
+) -> Result<Json<Value>, AppError> {
+    let data_dir = state.config.data_dir.clone();
+    let payload = store_of(&state)
+        .run(move |db| {
+            ensure_seeded(db)?;
+            build_byod_snapshot_for_db(db, Some(&data_dir))
+        })
+        .await?;
+    Ok(Json(payload))
+}
+
+#[derive(Deserialize)]
+pub(super) struct ConfigureByodReq {
+    #[serde(default, alias = "directory", alias = "path")]
+    pub dir_path: Option<String>,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub prefer_byod: Option<bool>,
+}
+
+/// `POST /api/v2/data-hub/byod/configure`：配置本地 BYOD 开关与挂载目录（严格拦截路径穿越与系统敏感目录，回显脱敏名称）。
+pub(super) async fn post_configure_byod(
+    State(state): State<AppState>,
+    Json(req): Json<ConfigureByodReq>,
+) -> Result<Json<Value>, AppError> {
+    let validated_dir = match req.dir_path.as_deref().map(str::trim) {
+        Some("") | None => None,
+        Some(raw) => {
+            let canon = crate::byod_data::validate_safe_byod_dir(raw, &state.config.config_dir)?;
+            Some(canon.to_string_lossy().into_owned())
+        }
+    };
+    let data_dir = state.config.data_dir.clone();
+    let enabled = req.enabled;
+    let prefer_opt = req.prefer_byod;
+    let clear_dir = req.dir_path.as_deref().is_some_and(|s| s.trim().is_empty());
+    let payload = store_of(&state)
+        .run(move |db| {
+            ensure_seeded(db)?;
+            let mut cfg = load_byod_config_in_db(db)?;
+            cfg.enabled = enabled;
+            if let Some(p) = prefer_opt {
+                cfg.prefer_byod = p;
+            }
+            if clear_dir {
+                cfg.external_dir = None;
+            } else if validated_dir.is_some() {
+                cfg.external_dir = validated_dir;
+            }
+            cfg.updated_at = now_iso();
+            save_byod_config_in_db(db, &cfg)?;
+            build_byod_snapshot_for_db(db, Some(&data_dir))
+        })
+        .await?;
+    Ok(Json(payload))
+}
+
+#[derive(Deserialize)]
+pub(super) struct ImportByodCsvReq {
+    pub symbol: String,
+    #[serde(default)]
+    pub name: String,
+    pub csv_text: String,
+}
+
+/// `POST /api/v2/data-hub/byod/import-csv`：解析并保存用户导入的标准日线 CSV 至 `data_dir/byod/`，自动开启 BYOD。
+pub(super) async fn post_import_byod_csv(
+    State(state): State<AppState>,
+    Json(req): Json<ImportByodCsvReq>,
+) -> Result<Json<Value>, AppError> {
+    let item = crate::byod_data::import_byod_csv_to_data_dir(
+        &state.config.data_dir,
+        &req.symbol,
+        &req.name,
+        &req.csv_text,
+    )?;
+    let data_dir = state.config.data_dir.clone();
+    let snap = store_of(&state)
+        .run(move |db| {
+            ensure_seeded(db)?;
+            let mut cfg = load_byod_config_in_db(db)?;
+            cfg.enabled = true;
+            cfg.updated_at = now_iso();
+            save_byod_config_in_db(db, &cfg)?;
+            build_byod_snapshot_for_db(db, Some(&data_dir))
+        })
+        .await?;
+    Ok(Json(json!({
+        "ok": true,
+        "imported": item,
+        "byod": snap
+    })))
+}
+
+/// `DELETE /api/v2/data-hub/byod/{symbol}`：删除 `data_dir/byod/` 下指定标的的已导入 CSV。
+pub(super) async fn delete_data_hub_byod_symbol(
+    State(state): State<AppState>,
+    Path(symbol): Path<String>,
+) -> Result<Json<Value>, AppError> {
+    let removed =
+        crate::byod_data::delete_byod_symbol_from_data_dir(&state.config.data_dir, &symbol)?;
+    let data_dir = state.config.data_dir.clone();
+    let snap = store_of(&state)
+        .run(move |db| {
+            ensure_seeded(db)?;
+            build_byod_snapshot_for_db(db, Some(&data_dir))
+        })
+        .await?;
+    Ok(Json(json!({
+        "ok": true,
+        "removed": removed,
+        "byod": snap
+    })))
+}
+
+/// `DELETE /api/v2/data-hub/byod`：停用并清除外部 BYOD 目录挂载（保留用户已显式导入本机的数据文件或按需停用）。
+pub(super) async fn delete_clear_byod_mount(
+    State(state): State<AppState>,
+) -> Result<Json<Value>, AppError> {
+    let data_dir = state.config.data_dir.clone();
+    let snap = store_of(&state)
+        .run(move |db| {
+            ensure_seeded(db)?;
+            let mut cfg = load_byod_config_in_db(db)?;
+            cfg.enabled = false;
+            cfg.external_dir = None;
+            cfg.prefer_byod = false;
+            cfg.updated_at = now_iso();
+            save_byod_config_in_db(db, &cfg)?;
+            build_byod_snapshot_for_db(db, Some(&data_dir))
+        })
+        .await?;
+    Ok(Json(json!({
+        "ok": true,
+        "byod": snap
+    })))
 }

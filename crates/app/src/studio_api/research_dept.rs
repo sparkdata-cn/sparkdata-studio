@@ -1,559 +1,5 @@
 use super::*;
-
-#[derive(Deserialize)]
-pub(super) struct GearReq {
-    gear_id: String,
-}
-
-pub(super) async fn post_risk_gear(
-    State(state): State<AppState>,
-    Json(req): Json<GearReq>,
-) -> Result<Json<Value>, AppError> {
-    if !matches!(
-        req.gear_id.as_str(),
-        "conservative" | "balanced" | "aggressive"
-    ) {
-        return Err(AppError::bad("invalid_gear", "无效风控档位"));
-    }
-    let gid = req.gear_id;
-    let out = store_of(&state)
-        .run(move |db| {
-            ensure_seeded(db)?;
-            set_kv(db, "risk_gear_id", &json!(gid))?;
-            let gear = active_gear(db)?;
-            Ok(json!({ "active_gear": gear }))
-        })
-        .await?;
-    Ok(Json(out))
-}
-
-#[derive(Deserialize)]
-pub(super) struct AddRiskModuleReq {
-    name: String,
-    #[serde(default = "default_rm_cat")]
-    category: String,
-    condition_expr: String,
-    action_label: String,
-    #[serde(default)]
-    summary: String,
-}
-pub(super) fn default_rm_cat() -> String {
-    "DIY 自建防线".into()
-}
-
-pub(super) async fn add_risk_module(
-    State(state): State<AppState>,
-    Json(req): Json<AddRiskModuleReq>,
-) -> Result<Json<Value>, AppError> {
-    let name = req.name.trim().to_owned();
-    if name.is_empty() || name.chars().count() > 36 {
-        return Err(AppError::bad("invalid_name", "防线名称需为 1 至 36 字"));
-    }
-    let cond = req.condition_expr.trim().to_owned();
-    let act = req.action_label.trim().to_owned();
-    if cond.is_empty() || act.is_empty() {
-        return Err(AppError::bad("invalid_rule", "请填写触发条件与风控动作"));
-    }
-    let rm = RiskModule {
-        id: format!("rm_diy_{}", &Uuid::new_v4().simple().to_string()[..6]),
-        name,
-        category: req.category,
-        condition_expr: cond,
-        action_label: act,
-        enabled: true,
-        locked: false,
-        is_diy: true,
-        summary: if req.summary.trim().is_empty() {
-            "用户自定义风控防线模块，信号出仓前由纯代码引擎校验".into()
-        } else {
-            req.summary.trim().to_owned()
-        },
-    };
-    let mods = store_of(&state)
-        .run(move |db| {
-            ensure_seeded(db)?;
-            let body = serde_json::to_string(&rm).map_err(|_| failure())?;
-            db.execute(
-                "INSERT INTO risk_modules(id,body_json,sort_order) VALUES(?1,?2,99)",
-                params![rm.id, body],
-            )
-            .map_err(|_| failure())?;
-            load_json_rows::<RiskModule>(
-                db,
-                "SELECT body_json FROM risk_modules ORDER BY sort_order ASC, id ASC",
-            )
-        })
-        .await?;
-    Ok(Json(json!({ "modules": mods })))
-}
-
-pub(super) async fn toggle_risk_module(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-) -> Result<Json<Value>, AppError> {
-    let mods = store_of(&state)
-        .run(move |db| {
-            ensure_seeded(db)?;
-            let raw: String = db
-                .query_row(
-                    "SELECT body_json FROM risk_modules WHERE id=?1",
-                    params![id],
-                    |r| r.get(0),
-                )
-                .map_err(|_| AppError::bad("not_found", "风控模块不存在"))?;
-            let mut rm: RiskModule = serde_json::from_str(&raw).map_err(|_| failure())?;
-            if rm.locked {
-                return Err(AppError::bad("locked_module", "合规底层安全锁不可关闭"));
-            }
-            rm.enabled = !rm.enabled;
-            let body = serde_json::to_string(&rm).map_err(|_| failure())?;
-            db.execute(
-                "UPDATE risk_modules SET body_json=?2 WHERE id=?1",
-                params![rm.id, body],
-            )
-            .map_err(|_| failure())?;
-            load_json_rows::<RiskModule>(
-                db,
-                "SELECT body_json FROM risk_modules ORDER BY sort_order ASC, id ASC",
-            )
-        })
-        .await?;
-    Ok(Json(json!({ "modules": mods })))
-}
-
-pub(super) async fn delete_risk_module(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-) -> Result<Json<Value>, AppError> {
-    let mods = store_of(&state)
-        .run(move |db| {
-            ensure_seeded(db)?;
-            let raw: Option<String> = db
-                .query_row(
-                    "SELECT body_json FROM risk_modules WHERE id=?1",
-                    params![id],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(|_| failure())?;
-            if let Some(r) = raw {
-                let rm: RiskModule = serde_json::from_str(&r).map_err(|_| failure())?;
-                if !rm.is_diy {
-                    return Err(AppError::bad(
-                        "cannot_delete_builtin",
-                        "内置核心防线仅支持启停，不可删除",
-                    ));
-                }
-            }
-            db.execute("DELETE FROM risk_modules WHERE id=?1", params![id])
-                .map_err(|_| failure())?;
-            load_json_rows::<RiskModule>(
-                db,
-                "SELECT body_json FROM risk_modules ORDER BY sort_order ASC, id ASC",
-            )
-        })
-        .await?;
-    Ok(Json(json!({ "modules": mods })))
-}
-
-#[derive(Deserialize)]
-pub(super) struct ExportReq {
-    target: String, // "qmt" | "ptrade" | "json"
-    strategy_id: String,
-}
-
-pub(super) async fn post_execution_export(
-    State(state): State<AppState>,
-    Json(req): Json<ExportReq>,
-) -> Result<Json<Value>, AppError> {
-    let target = req.target;
-    let sid = req.strategy_id;
-    let compiled = store_of(&state)
-        .run(move |db| {
-            ensure_seeded(db)?;
-            let strategies: Vec<StrategyCard> = load_json_rows(
-                db,
-                "SELECT body_json FROM strategy_cards ORDER BY created_at DESC",
-            )?;
-            let strat = strategies
-                .into_iter()
-                .find(|s| s.id == sid)
-                .or_else(|| default_strategy_cards().into_iter().next())
-                .ok_or_else(|| AppError::bad("not_found", "未找到对应策略"))?;
-            let gear = active_gear(db)?;
-            let mods: Vec<RiskModule> = load_json_rows(
-                db,
-                "SELECT body_json FROM risk_modules ORDER BY sort_order ASC",
-            )?;
-            let prof = active_profile(db)?;
-            let out = studio_export::compile_export_template(&target, &strat, &gear, &mods, &prof);
-            let hist_id = format!("exp_{}", &Uuid::new_v4().simple().to_string()[..8]);
-            let hist = json!({
-                "id": hist_id,
-                "target": out.target,
-                "strategy_id": strat.id,
-                "filename": out.filename,
-                "risk_gear": gear.name
-            });
-            let s = serde_json::to_string(&hist).map_err(|_| failure())?;
-            db.execute(
-                "INSERT INTO export_history(id,body_json,created_at) VALUES(?1,?2,?3)",
-                params![hist_id, s, now_iso()],
-            )
-            .map_err(|_| failure())?;
-            Ok(out)
-        })
-        .await?;
-    Ok(Json(serde_json::to_value(compiled).map_err(|_| failure())?))
-}
-
-pub(super) async fn post_shadow_rebalance(
-    State(state): State<AppState>,
-) -> Result<Json<Value>, AppError> {
-    let payload = store_of(&state)
-        .run(|db| {
-            ensure_seeded(db)?;
-            let gear = active_gear(db)?;
-            let strategies: Vec<StrategyCard> = load_json_rows(
-                db,
-                "SELECT body_json FROM strategy_cards ORDER BY created_at DESC, id ASC",
-            )?;
-            let active_strats: Vec<&StrategyCard> =
-                strategies.iter().filter(|s| s.status == "ACTIVE").collect();
-            let pool = load_symbol_pool(db)?;
-            let mut positions: Vec<ShadowPosition> = load_json_rows(
-                db,
-                "SELECT body_json FROM shadow_positions ORDER BY symbol ASC",
-            )?;
-            let initial_cap = get_kv(db, "shadow_initial_capital_yuan", json!(100_000.0))?
-                .as_f64()
-                .filter(|v| v.is_finite() && *v > 0.0)
-                .unwrap_or(100_000.0);
-            let mut cash = get_kv(db, "shadow_cash_yuan", json!(initial_cap))?
-                .as_f64()
-                .filter(|v| v.is_finite() && *v >= 0.0)
-                .unwrap_or(initial_cap);
-
-            // 计算当前账本总净值与风控档位允许的目标总敞口
-            let raw_quota: i64 = active_strats.iter().map(|s| s.quota.max(0)).sum();
-            let target_exposure_pct = if raw_quota > 0 {
-                raw_quota.min(gear.max_exposure_pct) as f64
-            } else {
-                0.0
-            };
-            let strat_label = active_strats
-                .first()
-                .map(|s| s.name.clone())
-                .unwrap_or_else(|| "无活跃策略".into());
-
-            let pos_mv_before: f64 = positions
-                .iter()
-                .map(|p| p.last_price * p.shares as f64)
-                .sum();
-            let total_equity_before = (cash + pos_mv_before).max(1.0);
-
-            // 筛选标的池中价格有效且适合整手配置的前 3 只标的（优先低门槛 ETF，确保 ¥100,000 账本可整手建仓）
-            let mut candidates: Vec<(String, String, f64, bool)> = pool
-                .iter()
-                .filter_map(|item| {
-                    let cleaned = item.price.trim().trim_start_matches('¥').replace(',', "");
-                    let px = cleaned.parse::<f64>().ok()?;
-                    if !px.is_finite() || px <= 0.0 {
-                        return None;
-                    }
-                    let is_etf = item.symbol.contains(":51")
-                        || item.symbol.contains(":15")
-                        || item.symbol.contains(":56")
-                        || item.symbol.contains(":58");
-                    Some((item.symbol.clone(), item.name.clone(), px, is_etf))
-                })
-                .collect();
-            // 优先让 ETF 排前以便 100 股/手可正常成交（1500+ 元高价单票在 10 万资金下可能单手超单票上限）
-            candidates.sort_by_key(|b| std::cmp::Reverse(b.3));
-            candidates.truncate(3);
-
-            let ts = now_iso();
-            let mut executed_orders: Vec<ShadowOrder> = Vec::new();
-            let mut target_map: std::collections::HashMap<String, (String, f64, bool, f64)> =
-                std::collections::HashMap::new();
-
-            if target_exposure_pct > 0.0 && !candidates.is_empty() {
-                let per_sym_pct =
-                    (target_exposure_pct / candidates.len() as f64).min(gear.single_cap_pct as f64);
-                for (sym, nm, px, is_etf) in candidates {
-                    target_map.insert(sym, (nm, px, is_etf, per_sym_pct));
-                }
-            }
-
-            // 1. 先处理需要减仓/清仓的持仓，释放现金
-            let mut next_positions: Vec<ShadowPosition> = Vec::new();
-            for mut pos in positions.drain(..) {
-                let (cur_px, is_etf, target_pct) =
-                    if let Some((_, px, etf, pct)) = target_map.get(&pos.symbol) {
-                        (*px, *etf, *pct)
-                    } else {
-                        let etf = pos.symbol.contains(":51")
-                            || pos.symbol.contains(":15")
-                            || pos.symbol.contains(":56")
-                            || pos.symbol.contains(":58");
-                        (pos.last_price, etf, 0.0)
-                    };
-                pos.last_price = cur_px;
-                let target_val = total_equity_before * (target_pct / 100.0);
-                let target_shares = ((target_val / cur_px.max(0.01) / 100.0).floor() as i64) * 100;
-                if target_shares < pos.shares {
-                    let sell_shares = ((pos.shares - target_shares) / 100) * 100;
-                    if sell_shares >= 100 {
-                        let gross = sell_shares as f64 * cur_px;
-                        let comm = (gross * 0.00025).max(5.0);
-                        let stamp = if is_etf { 0.0 } else { gross * 0.0005 };
-                        let fee = ((comm + stamp) * 100.0).round() / 100.0;
-                        cash = (cash + (gross - fee).max(0.0)).max(0.0);
-                        pos.shares -= sell_shares;
-                        pos.updated_at = ts.clone();
-                        let ord = ShadowOrder {
-                            id: format!("ord_{}", &Uuid::new_v4().simple().to_string()[..8]),
-                            created_at: ts.clone(),
-                            symbol: pos.symbol.clone(),
-                            name: pos.name.clone(),
-                            side: "SELL".into(),
-                            shares: sell_shares,
-                            price: cur_px,
-                            fee,
-                            status: "FILLED".into(),
-                            note: format!(
-                                "{} 仲裁减仓（目标敞口 {:.0}% · {}）",
-                                gear.name,
-                                target_exposure_pct,
-                                if is_etf {
-                                    "ETF 免印花税"
-                                } else {
-                                    "含万5印花税"
-                                }
-                            ),
-                        };
-                        executed_orders.push(ord);
-                    }
-                }
-                if pos.shares > 0 {
-                    next_positions.push(pos);
-                }
-            }
-
-            // 2. 再处理需要建仓/增持的目标标的（严格遵守 100 股/手与可用现金约束）
-            let mut target_list: Vec<(String, String, f64, bool, f64)> = target_map
-                .into_iter()
-                .map(|(sym, (nm, px, is_etf, pct))| (sym, nm, px, is_etf, pct))
-                .collect();
-            target_list.sort_by(|a, b| a.0.cmp(&b.0));
-
-            for (sym, nm, px, is_etf, target_pct) in target_list {
-                let target_val = total_equity_before * (target_pct / 100.0);
-                let target_shares = ((target_val / px.max(0.01) / 100.0).floor() as i64) * 100;
-                let cur_shares = next_positions
-                    .iter()
-                    .find(|p| p.symbol == sym)
-                    .map(|p| p.shares)
-                    .unwrap_or(0);
-                let need = target_shares - cur_shares;
-                if need >= 100 {
-                    let max_affordable_lots =
-                        (((cash - 5.0).max(0.0)) / (px * 100.0 * 1.0003)).floor() as i64;
-                    let buy_shares = need.min(max_affordable_lots.max(0) * 100);
-                    if buy_shares >= 100 {
-                        let gross = buy_shares as f64 * px;
-                        let fee = ((gross * 0.00025).max(5.0) * 100.0).round() / 100.0;
-                        if cash >= gross + fee {
-                            cash = ((cash - gross - fee) * 100.0).round() / 100.0;
-                            if let Some(pos) = next_positions.iter_mut().find(|p| p.symbol == sym) {
-                                let new_tot = pos.shares + buy_shares;
-                                let new_cost = (pos.avg_cost * pos.shares as f64 + gross + fee)
-                                    / new_tot as f64;
-                                pos.shares = new_tot;
-                                pos.avg_cost = (new_cost * 1000.0).round() / 1000.0;
-                                pos.last_price = px;
-                                pos.strategy_tag = strat_label.clone();
-                                pos.updated_at = ts.clone();
-                            } else {
-                                next_positions.push(ShadowPosition {
-                                    symbol: sym.clone(),
-                                    name: nm.clone(),
-                                    shares: buy_shares,
-                                    avg_cost: (((gross + fee) / buy_shares as f64) * 1000.0)
-                                        .round()
-                                        / 1000.0,
-                                    last_price: px,
-                                    weight_pct: 0.0,
-                                    strategy_tag: strat_label.clone(),
-                                    updated_at: ts.clone(),
-                                });
-                            }
-                            let ord = ShadowOrder {
-                                id: format!("ord_{}", &Uuid::new_v4().simple().to_string()[..8]),
-                                created_at: ts.clone(),
-                                symbol: sym,
-                                name: nm,
-                                side: "BUY".into(),
-                                shares: buy_shares,
-                                price: px,
-                                fee,
-                                status: "FILLED".into(),
-                                note: format!(
-                                    "{} 仲裁按 {} 活跃策略配额建仓（100 股/手 · {}）",
-                                    gear.name,
-                                    active_strats.len(),
-                                    if is_etf { "ETF" } else { "A股" }
-                                ),
-                            };
-                            executed_orders.push(ord);
-                        }
-                    }
-                }
-            }
-
-            // 3. 重算各持仓权重并持久化回 SQLite
-            let pos_mv_after: f64 = next_positions
-                .iter()
-                .map(|p| p.last_price * p.shares as f64)
-                .sum();
-            let total_equity_after = ((cash + pos_mv_after) * 100.0).round() / 100.0;
-            for pos in &mut next_positions {
-                pos.weight_pct =
-                    (((pos.last_price * pos.shares as f64) / total_equity_after.max(1.0)) * 1000.0)
-                        .round()
-                        / 10.0;
-            }
-            db.execute("DELETE FROM shadow_positions", [])
-                .map_err(|_| failure())?;
-            for pos in &next_positions {
-                let body = serde_json::to_string(pos).map_err(|_| failure())?;
-                db.execute(
-                    "INSERT INTO shadow_positions(symbol,body_json) VALUES(?1,?2)",
-                    params![pos.symbol, body],
-                )
-                .map_err(|_| failure())?;
-            }
-            for ord in &executed_orders {
-                let body = serde_json::to_string(ord).map_err(|_| failure())?;
-                db.execute(
-                    "INSERT INTO shadow_orders(id,body_json,created_at) VALUES(?1,?2,?3)",
-                    params![ord.id, body, ord.created_at],
-                )
-                .map_err(|_| failure())?;
-            }
-            set_kv(db, "shadow_cash_yuan", &json!(cash))?;
-
-            let orders = load_json_rows::<ShadowOrder>(
-                db,
-                "SELECT body_json FROM shadow_orders ORDER BY created_at DESC LIMIT 30",
-            )?;
-            let summary = if executed_orders.is_empty() {
-                if active_strats.is_empty() {
-                    "当前无运行中策略（或目标敞口为 0%），影子盘保持空仓现金状态".to_owned()
-                } else {
-                    format!(
-                        "当前持仓已对齐「{}」目标敞口 {:.0}%（偏差不足 1 手），无需产生多余换手",
-                        gear.name, target_exposure_pct
-                    )
-                }
-            } else {
-                format!(
-                    "已按「{}」与 {} 套活跃策略配额（目标敞口 {:.0}%）执行 {} 笔整手调仓",
-                    gear.name,
-                    active_strats.len(),
-                    target_exposure_pct,
-                    executed_orders.len()
-                )
-            };
-            Ok(json!({
-                "positions": next_positions,
-                "orders": orders,
-                "cash_yuan": cash,
-                "total_equity_yuan": total_equity_after,
-                "executed_count": executed_orders.len(),
-                "summary": summary
-            }))
-        })
-        .await?;
-    Ok(Json(payload))
-}
-
-/// 一键重置本机影子盘账本为 ¥100,000 空白现金态（清空模拟持仓与委托流水）。
-pub(super) async fn post_shadow_reset(
-    State(state): State<AppState>,
-) -> Result<Json<Value>, AppError> {
-    let payload = store_of(&state)
-        .run(|db| {
-            ensure_seeded(db)?;
-            db.execute("DELETE FROM shadow_positions", [])
-                .map_err(|_| failure())?;
-            db.execute("DELETE FROM shadow_orders", [])
-                .map_err(|_| failure())?;
-            set_kv(db, "shadow_cash_yuan", &json!(100_000.0))?;
-            set_kv(db, "shadow_initial_capital_yuan", &json!(100_000.0))?;
-            Ok(json!({
-                "positions": [],
-                "orders": [],
-                "cash_yuan": 100_000.0,
-                "total_equity_yuan": 100_000.0,
-                "summary": "已重置影子盘为 ¥100,000 空白现金账本（0 持仓 · 0 流水）"
-            }))
-        })
-        .await?;
-    Ok(Json(payload))
-}
-
-#[derive(Deserialize)]
-pub(super) struct MemorySaveReq {
-    text: String,
-}
-
-pub(super) fn load_failure_memories_in_db(db: &mut Connection) -> Result<Vec<Value>, AppError> {
-    let mut stmt = db
-        .prepare(
-            "SELECT id, text, source, created FROM agent_memories WHERE scope='studio_failure_memory' ORDER BY id DESC LIMIT 20",
-        )
-        .map_err(|_| failure())?;
-    let rows = stmt
-        .query_map([], |r| {
-            Ok(json!({
-                "id": r.get::<_, i64>(0)?,
-                "text": r.get::<_, String>(1)?,
-                "source": r.get::<_, String>(2)?,
-                "created": r.get::<_, String>(3)?,
-            }))
-        })
-        .map_err(|_| failure())?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| failure())?;
-    Ok(rows)
-}
-
-pub(super) async fn post_execution_memory(
-    State(state): State<AppState>,
-    Json(req): Json<MemorySaveReq>,
-) -> Result<Json<Value>, AppError> {
-    let text = req.text.trim().to_owned();
-    if text.is_empty() || text.chars().count() > 500 {
-        return Err(AppError::bad("invalid_memory", "失败记忆需为 1 至 500 字"));
-    }
-    let mut res = agent_memory::store(
-        &state.config.data_runtime.store,
-        &state.memory,
-        "studio_failure_memory".into(),
-        text,
-        "execution_attribution".into(),
-    )
-    .await?;
-    let memories = store_of(&state)
-        .run(load_failure_memories_in_db)
-        .await
-        .unwrap_or_default();
-    if let Some(obj) = res.as_object_mut() {
-        obj.insert("failure_memories".into(), Value::Array(memories));
-    }
-    Ok(Json(res))
-}
+use crate::ashare_rules::ASHARE_TRADING_DAYS_PER_YEAR;
 
 pub(super) const RESEARCH_STAGES: [(&str, &str); 4] = [
     ("collect_data", "采集行情与多维模块"),
@@ -997,7 +443,7 @@ pub(super) fn compute_bar_metrics(bars: &[DailyBar]) -> Value {
     let hv20 = if rets.len() > 2 {
         let m = rets.iter().sum::<f64>() / rets.len() as f64;
         let v = rets.iter().map(|r| (r - m).powi(2)).sum::<f64>() / (rets.len() - 1) as f64;
-        v.sqrt() * (252.0_f64).sqrt() * 100.0
+        v.sqrt() * ASHARE_TRADING_DAYS_PER_YEAR.sqrt() * 100.0
     } else {
         18.0
     };
@@ -1193,11 +639,7 @@ pub(super) fn parse_financial_statement_periods(rows: &[Value]) -> Vec<Value> {
             );
         }
 
-        if let Some(subj) = row
-            .get("finstatementsubject")
-            .or_else(|| row.get("subject"))
-            .and_then(Value::as_str)
-        {
+        if let Some(subj) = crate::sparkdata_v1_wire::extract_statement_subject(row) {
             let val = parse_opt_f64(row, &["financevalue", "value", "amount"]);
             let yoy = parse_opt_f64(row, &["yoy", "yoy_pct", "growth"]);
             if subj.contains("营业总收入") || subj == "营业收入" {
@@ -1844,7 +1286,7 @@ fn merge_llm_sections_with_baseline(
         .collect()
 }
 
-/// 投研部 6 章节深度研报生成：多维模块真实采数 + 4 阶段实时进度 + 异构双模型辩论 + 10 版本历史归档。
+/// 投研部 6 章节深度研报生成：多维模块真实采数 + 4 阶段实时进度 + 个人交易宪法上下文注入 + 异构双模型辩论 + 10 版本历史归档。
 pub(super) async fn post_research_sync(
     State(state): State<AppState>,
     Path(symbol): Path<String>,
@@ -1864,47 +1306,66 @@ pub(super) async fn post_research_sync(
         &sym,
         true,
         0,
-        "正在读取数据枢纽权限并按北京时间时段采集日线与扩展模块…",
+        "正在读取数据枢纽权限与个人交易宪法，采集日线与扩展模块…",
         started,
     );
 
     let cfg_clone = (*state.config).clone();
-    let (name, in_pool, annotated_experts, providers, enabled_mods, unlocked_mods) =
-        store_of(&state)
-            .run({
-                let sym = sym.clone();
-                move |db| {
-                    ensure_seeded(db)?;
-                    let pool = load_symbol_pool(db)?;
-                    let in_pool = pool.iter().any(|p| p.symbol == sym);
-                    let nm = pool
-                        .iter()
-                        .find(|p| p.symbol == sym)
-                        .map(|p| p.name.clone())
-                        .unwrap_or_else(|| {
-                            BUILTIN_CN_SYMBOLS
-                                .iter()
-                                .find(|(s, _, _, _)| *s == sym)
-                                .map(|(_, n, _, _)| (*n).to_owned())
-                                .unwrap_or_else(|| sym.clone())
-                        });
-                    let hub = build_data_hub_payload(db, market_cfg)?;
-                    let experts: Vec<ResearchExpert> = load_json_rows(
-                        db,
-                        "SELECT body_json FROM research_experts ORDER BY sort_order ASC, id ASC",
-                    )?;
-                    let mut prs: Vec<LlmProvider> = load_json_rows(
-                        db,
-                        "SELECT body_json FROM llm_providers ORDER BY sort_order ASC, id ASC",
-                    )?;
-                    studio_llm::hydrate_providers(&cfg_clone, &mut prs);
-                    let annotated = annotate_experts_with_hub_and_providers(&experts, &hub, &prs);
-                    let enabled_codes = load_enabled_hub_modules(db, market_cfg)?;
-                    let unlocked_codes = load_unlocked_hub_modules(db, market_cfg)?;
-                    Ok((nm, in_pool, annotated, prs, enabled_codes, unlocked_codes))
-                }
-            })
-            .await?;
+    let (
+        name,
+        in_pool,
+        annotated_experts,
+        providers,
+        enabled_mods,
+        unlocked_mods,
+        constitution,
+        profile,
+    ) = store_of(&state)
+        .run({
+            let sym = sym.clone();
+            move |db| {
+                ensure_seeded(db)?;
+                let pool = load_symbol_pool(db)?;
+                let in_pool = pool.iter().any(|p| p.symbol == sym);
+                let nm = pool
+                    .iter()
+                    .find(|p| p.symbol == sym)
+                    .map(|p| p.name.clone())
+                    .unwrap_or_else(|| {
+                        BUILTIN_CN_SYMBOLS
+                            .iter()
+                            .find(|(s, _, _, _)| *s == sym)
+                            .map(|(_, n, _, _)| (*n).to_owned())
+                            .unwrap_or_else(|| sym.clone())
+                    });
+                let hub = build_data_hub_payload(db, market_cfg)?;
+                let experts: Vec<ResearchExpert> = load_json_rows(
+                    db,
+                    "SELECT body_json FROM research_experts ORDER BY sort_order ASC, id ASC",
+                )?;
+                let mut prs: Vec<LlmProvider> = load_json_rows(
+                    db,
+                    "SELECT body_json FROM llm_providers ORDER BY sort_order ASC, id ASC",
+                )?;
+                studio_llm::hydrate_providers(&cfg_clone, &mut prs);
+                let annotated = annotate_experts_with_hub_and_providers(&experts, &hub, &prs);
+                let enabled_codes = load_enabled_hub_modules(db, market_cfg)?;
+                let unlocked_codes = load_unlocked_hub_modules(db, market_cfg)?;
+                let constitution = load_constitution_in_db(db)?;
+                let profile = active_profile(db)?;
+                Ok((
+                    nm,
+                    in_pool,
+                    annotated,
+                    prs,
+                    enabled_codes,
+                    unlocked_codes,
+                    constitution,
+                    profile,
+                ))
+            }
+        })
+        .await?;
 
     let awake_experts: Vec<Value> = annotated_experts
         .iter()
@@ -1926,10 +1387,10 @@ pub(super) async fn post_research_sync(
         .collect();
 
     let (bars_opt, data_source) = fetch_symbol_daily_bars(&state, &sym, 380, 20).await;
-    let bars_for_metrics = bars_opt
-        .clone()
-        .unwrap_or_else(|| studio_backtest::synthetic_bars_for_symbol(&sym));
-    let mut metrics = compute_bar_metrics(&bars_for_metrics);
+    let mut metrics = match bars_opt.as_deref() {
+        Some(real_bars) => compute_bar_metrics(real_bars),
+        None => Value::Null,
+    };
 
     let intraday_allowed = market_cfg
         && unlocked_mods
@@ -1945,10 +1406,14 @@ pub(super) async fn post_research_sync(
         _ => "today_close".to_owned(),
     };
     let mut price_as_of = metrics["last_date"].as_str().unwrap_or("").to_owned();
-    let mut price_basis_label = match session_info.session.as_str() {
-        "pre_market" => format!("盘前 · 上交易日收盘 {price_as_of}"),
-        _ if !session_info.is_trading_day => format!("最近收盘 · {price_as_of}"),
-        _ => format!("当日收盘 · {price_as_of}"),
+    let mut price_basis_label = if bars_opt.is_none() {
+        "未同步（需配置 API Key 或导入本地 BYOD 日线）".to_owned()
+    } else {
+        match session_info.session.as_str() {
+            "pre_market" => format!("盘前 · 上交易日收盘 {price_as_of}"),
+            _ if !session_info.is_trading_day => format!("最近收盘 · {price_as_of}"),
+            _ => format!("当日收盘 · {price_as_of}"),
+        }
     };
     let mut price_degraded = false;
     let mut price_notice = String::new();
@@ -1968,6 +1433,9 @@ pub(super) async fn post_research_sync(
         let chg_p = qrow["change_pct"].as_f64().unwrap_or(0.0);
         let px_fmt = format_pool_price(&sym, lpx);
         let (chg_fmt, is_neg) = format_pool_chg(chg_p);
+        if !metrics.is_object() {
+            metrics = json!({});
+        }
         metrics["last"] = json!(lpx);
         metrics["price_text"] = json!(format!("¥{px_fmt}"));
         metrics["chg_pct"] = json!((chg_p * 100.0).round() / 100.0);
@@ -1993,12 +1461,17 @@ pub(super) async fn post_research_sync(
         || sym.contains(":56")
         || sym.contains(":58")
         || sym.contains(":15")
+        || sym.contains(":16")
         || sym.contains(":000300")
         || sym.contains(":399");
     let dot_sym = crate::market::exchange_dot_symbol(&sym);
     let mut paid_evidence: Vec<String> = Vec::new();
     let mut module_gaps: Vec<String> = Vec::new();
-    let mut data_modules_used: Vec<String> = vec!["basic".into()];
+    let mut data_modules_used: Vec<String> = if bars_opt.is_some() {
+        vec!["basic".into()]
+    } else {
+        Vec::new()
+    };
     if price_basis == "intraday" && !price_degraded {
         data_modules_used.push("intraday".into());
     }
@@ -2334,15 +1807,32 @@ pub(super) async fn post_research_sync(
 
     let mut report = default_research_report(&sym, &name);
     if metrics.is_object() {
-        report["price"] = metrics["price_text"].clone();
-        report["chg"] = metrics["chg_text"].clone();
-        report["is_neg"] = metrics["is_neg"].clone();
-        report["hv20"] = metrics["hv20_text"].clone();
-        report["zone_tag"] = metrics["zone_tag"].clone();
-        report["prices"] = metrics["prices"].clone();
-        report["curve"] = metrics["prices"].clone();
+        if let Some(pt) = metrics.get("price_text") {
+            report["price"] = pt.clone();
+        }
+        if let Some(ct) = metrics.get("chg_text") {
+            report["chg"] = ct.clone();
+        }
+        if let Some(neg) = metrics.get("is_neg") {
+            report["is_neg"] = neg.clone();
+        }
+        if let Some(hv) = metrics.get("hv20_text") {
+            report["hv20"] = hv.clone();
+        }
+        if let Some(zt) = metrics.get("zone_tag") {
+            report["zone_tag"] = zt.clone();
+        }
+        if let Some(pxs) = metrics.get("prices") {
+            report["prices"] = pxs.clone();
+            report["curve"] = pxs.clone();
+        }
         report["bar_metrics"] = metrics.clone();
     }
+    let effective_ds = if bars_opt.is_some() {
+        data_source
+    } else {
+        "pending_real_data"
+    };
     report["market_session"] = json!(market_session);
     report["price_basis"] = json!(price_basis);
     report["price_basis_label"] = json!(price_basis_label);
@@ -2382,13 +1872,13 @@ pub(super) async fn post_research_sync(
     if let Some(ref cons_t) = live_consensus_text {
         report["consensus_summary"] = json!(cons_t);
     }
-    report["data_source"] = json!(data_source);
+    report["data_source"] = json!(effective_ds);
     report["data_modules_used"] = json!(data_modules_used);
     report["awake_experts"] = json!(awake_names);
     report["sleeping_experts"] = json!(sleeping_names);
     report["module_gaps"] = json!(module_gaps);
     let module_coverage: Vec<Value> = [
-        ("basic", "基础行情与主体画像", true),
+        ("basic", "基础行情与主体画像", bars_opt.is_some()),
         (
             "intraday",
             "盘中日内分时",
@@ -2474,11 +1964,12 @@ pub(super) async fn post_research_sync(
     let mut llm_sections_opt: Option<Vec<Value>> = None;
     let mut custom_lab_prompt = String::new();
 
-    if let Some(target_llm) =
-        studio_llm::resolve_provider(&state.config, provider_pool, primary_model_hint)
+    if bars_opt.is_some()
+        && let Some(target_llm) =
+            studio_llm::resolve_provider(&state.config, provider_pool, primary_model_hint)
     {
-        let sys = "你是 SparkData Studio 首席多专家投研协调官。严格遵守中国 A 股与场内 ETF 中性客观研究红线：\
-严禁出现任何股票推荐、买入/卖出/增持/减持评级、目标价、稳赚或港美股代码与表述；必须直接引用用户给定的真实采集数字撰写深度、详实的 6 章节投研报告。\
+        let raw_sys = "你是 SparkData Studio 首席多专家投研协调官。严格遵守中国 A 股与场内 ETF 中性客观研究红线：\
+严禁出现任何股票推荐、买入/卖出/增持/减持评级、目标价、稳赚或港美股代码与表述；必须直接引用用户给定的真实采集数字并结合个人交易宪法撰写深度、详实的 6 章节投研报告。\
 仅输出严格 JSON：{\
 \"pros\":\"核心客观优势综述(80-150字)\",\
 \"risks\":\"核心客观风险清单(80-150字)\",\
@@ -2496,8 +1987,8 @@ pub(super) async fn post_research_sync(
 {\"key\":\"sec_5_debate_judge\",\"summary\":\"...\",\"paragraphs\":[\"...\",\"...\"],\"highlights\":[\"...\"]},\
 {\"key\":\"sec_6_risk_quant\",\"summary\":\"...\",\"paragraphs\":[\"...\",\"...\"],\"highlights\":[\"...\"]}\
 ]}";
-        let user = format!(
-            "标的：{name}（{sym}）\n价格口径：{price_basis_label} · 最新价 {}（{}）\n数据源：{data_source}\n行业与主体：{} {}\n已唤醒专家：{}\n休眠未解锁专家：{}\n\
+        let raw_user = format!(
+            "标的：{name}（{sym}）\n价格口径：{price_basis_label} · 最新价 {}（{}）\n数据源：{effective_ds}\n行业与主体：{} {}\n已唤醒专家：{}\n休眠未解锁专家：{}\n\
 全套量价事实：MA20={ma20:.2}，MA60={ma60:.2}，5D={:+.2}%，20D={:+.2}%，60D={:+.2}%，120D={:+.2}%，250D={:+.2}%，5/20均量比={:.2}x，近20日阳线占比={:.1}%，距60D/250D高点回撤={:+.2}%/{:+.2}%，HV20={hv20:.1}%，区间={}\n\
 扩展模块实采事实：{}\n缺失模块说明：{}\n\
 请严格按 6 大章节撰写详实客观的深度研报（每章 2 段扎实分析，未开通模块诚实写明未接入，严禁编造任何未提供的财务/估值数字）。",
@@ -2532,9 +2023,11 @@ pub(super) async fn post_research_sync(
                 module_gaps.join("；")
             }
         );
+        let (sys, user) =
+            inject_constitution_into_llm_prompts(raw_sys, &raw_user, &constitution, &profile);
 
         if let Ok(val) =
-            studio_llm::complete_json(&state.config.model_client, &target_llm, sys, &user, 3600)
+            studio_llm::complete_json(&state.config.model_client, &target_llm, &sys, &user, 3600)
                 .await
         {
             debate_mode = "live_llm".into();
@@ -2625,12 +2118,18 @@ pub(super) async fn post_research_sync(
                         })
                 });
             if let Some(bear_llm) = bear_candidate {
-                let bear_sys = "你是 SparkData Studio 独立红队风险质疑专家（仅限中国 A 股/ETF 客观风险审视，严禁荐股/评级/目标价）。基于给定事实给出 3 条具有针对性的空头风险质疑与压力情景提示。仅输出严格 JSON：{\"bears\":[{\"title\":\"...\",\"body\":\"...\",\"module_name\":\"风险审计\",\"expert\":\"独立红队审计官\"}],\"risk_addendum\":\"...\"}";
+                let raw_bear_sys = "你是 SparkData Studio 独立红队风险质疑专家（仅限中国 A 股/ETF 客观风险审视，严禁荐股/评级/目标价）。基于给定事实与个人交易宪法红线给出 3 条具有针对性的空头风险质疑与压力情景提示。仅输出严格 JSON：{\"bears\":[{\"title\":\"...\",\"body\":\"...\",\"module_name\":\"风险审计\",\"expert\":\"独立红队审计官\"}],\"risk_addendum\":\"...\"}";
+                let (bear_sys, bear_user) = inject_constitution_into_llm_prompts(
+                    raw_bear_sys,
+                    &raw_user,
+                    &constitution,
+                    &profile,
+                );
                 if let Ok(bval) = studio_llm::complete_json(
                     &state.config.model_client,
                     &bear_llm,
-                    bear_sys,
-                    &user,
+                    &bear_sys,
+                    &bear_user,
                     1400,
                 )
                 .await
@@ -2675,7 +2174,7 @@ pub(super) async fn post_research_sync(
         }
     }
 
-    if debate_mode == "grounded_offline" {
+    if debate_mode == "grounded_offline" && bars_opt.is_some() {
         set_research_progress(
             &state,
             &sym,
@@ -2718,11 +2217,12 @@ pub(super) async fn post_research_sync(
             json!({
                 "title": "波动率预算与区间支撑边界 [基础行情]",
                 "body": format!(
-                    "20 日年化波动率 {:.1}%（{}），近 20 日阳线占比 {:.1}%，近 60 日客观运行区间 {}，便于构建确定性波动率目标仓位。",
+                    "20 日年化波动率 {:.1}%（{}），近 20 日阳线占比 {:.1}%，近 60 日客观运行区间 {}，便于按个人交易宪法（单票上限 {:.0}%）构建波动率目标仓位。",
                     hv20,
                     vol_label,
                     metrics["up_days_20_ratio_pct"].as_f64().unwrap_or(50.0),
-                    metrics["zone_tag"].as_str().unwrap_or("—")
+                    metrics["zone_tag"].as_str().unwrap_or("—"),
+                    constitution.single_position_cap_pct,
                 ),
                 "module_code": "basic",
                 "module_name": "基础行情",
@@ -2733,12 +2233,13 @@ pub(super) async fn post_research_sync(
             json!({
                 "title": "阶段高点回撤与破位止损约束 [基础行情]",
                 "body": format!(
-                    "当前距近 60 日高点回撤 {:+.2}%、距 250 日高点回撤 {:+.2}%（MA20={:.2} / MA60={:.2}）；若有效跌破近 60 日支撑位 {}，趋势策略须严格执行止损降仓。",
+                    "当前距近 60 日高点回撤 {:+.2}%、距 250 日高点回撤 {:+.2}%（MA20={:.2} / MA60={:.2}）；若有效跌破近 60 日支撑位 {} 或触及宪法单笔止损 {:.1}%，策略须严格执行止损降仓。",
                     metrics["dd_from_high60_pct"].as_f64().unwrap_or(0.0),
                     metrics["dd_from_high250_pct"].as_f64().unwrap_or(0.0),
                     ma20,
                     ma60,
-                    metrics["support"].as_str().unwrap_or("—")
+                    metrics["support"].as_str().unwrap_or("—"),
+                    constitution.single_trade_stop_pct,
                 ),
                 "module_code": "basic",
                 "module_name": "基础行情",
@@ -2790,10 +2291,12 @@ pub(super) async fn post_research_sync(
             vol_label
         ));
         report["risks"] = json!(format!(
-            "当前距 60 日/250 日高点回撤分别为 {:+.2}% / {:+.2}%，近 60 日支撑/压力边界为 {}；单维度量价信号在震荡切换期存在假突破损耗，需配合硬止损与波动率定仓。",
+            "当前距 60 日/250 日高点回撤分别为 {:+.2}% / {:+.2}%，近 60 日支撑/压力边界为 {}；需配合个人交易宪法最大回撤 {:.1}% 与单笔 {:.1}% 硬止损。",
             metrics["dd_from_high60_pct"].as_f64().unwrap_or(0.0),
             metrics["dd_from_high250_pct"].as_f64().unwrap_or(0.0),
-            metrics["zone_tag"].as_str().unwrap_or("—")
+            metrics["zone_tag"].as_str().unwrap_or("—"),
+            constitution.max_drawdown_limit_pct,
+            constitution.single_trade_stop_pct,
         ));
         report["judge"] = json!(format!(
             "本轮由 {} 位已唤醒专家（{}）基于 {} 个已采集数据模块完成 6 章节客观成稿：核心跟踪锚点为 MA60（{:.2}）趋势有效性、5/20 日均量比（{:.2}x）及近 60 日边界（{}）。",
@@ -2813,18 +2316,22 @@ pub(super) async fn post_research_sync(
             trend_label, mom20, hv20
         );
         let qhint = format!(
-            "建议在 AI 策略工坊采用「{} + {:.0}% 目标年化波动率倒数定权 + 跌破近 60 日支撑 {} 或高点回撤 7% 硬止损（参数 <= 4 个）」执行 Walk-Forward 与 DSR 过闸检验。",
+            "建议在 AI 策略工坊采用「{} + {:.0}% 目标年化波动率倒数定权 + 单笔止损 {:.1}% / 单票上限 {:.0}%（参数 <= 4 个）」执行 60/20/20 盲测与 DSR 过闸检验。",
             if above_ma60 {
                 "MA20/MA60 多头趋势过滤"
             } else {
                 "60日均线防守择时与超跌缩量确认"
             },
             hv20.clamp(12.0, 20.0),
-            metrics["support"].as_str().unwrap_or("MA60")
+            constitution.single_trade_stop_pct,
+            constitution.single_position_cap_pct,
         );
         report["memo_thesis"] = json!(thesis.clone());
         report["memo_quant_hint"] = json!(qhint.clone());
         report["memo"] = json!({"thesis": thesis, "quant_hint": qhint});
+    } else if bars_opt.is_none() {
+        debate_mode = "pending_real_data".into();
+        debate_models = "未获取到真实历史行情（拒绝使用合成数据编造研报数字）".into();
     }
 
     report["debate_mode"] = json!(debate_mode);
@@ -2839,28 +2346,37 @@ pub(super) async fn post_research_sync(
         started,
     );
 
-    let baseline_sections = build_grounded_6_sections(
-        &sym,
-        &name,
-        &metrics,
-        &company_profile,
-        &industry_text,
-        &live_fin_rows,
-        val_summary_opt.as_ref(),
-        cap_summary_opt.as_ref(),
-        live_consensus_text.as_deref(),
-        &report,
-    );
-    let final_sections =
-        merge_llm_sections_with_baseline(llm_sections_opt.as_ref(), baseline_sections);
-    report["report_sections"] = Value::Array(final_sections);
+    if bars_opt.is_some() {
+        let baseline_sections = build_grounded_6_sections(
+            &sym,
+            &name,
+            &metrics,
+            &company_profile,
+            &industry_text,
+            &live_fin_rows,
+            val_summary_opt.as_ref(),
+            cap_summary_opt.as_ref(),
+            live_consensus_text.as_deref(),
+            &report,
+        );
+        let final_sections =
+            merge_llm_sections_with_baseline(llm_sections_opt.as_ref(), baseline_sections);
+        report["report_sections"] = Value::Array(final_sections);
+    }
 
     if custom_lab_prompt.is_empty() {
-        custom_lab_prompt = format!(
-            "针对 {name}（{sym}），构建低参数因果策略：当收盘价站上 MA60（当前 {:.2}）且 5/20 均量比温和健康时按 {:.0}% 目标波动率定权持仓，高点回撤超 7% 止损降仓，自由参数控制在 4 个以内。",
-            ma60,
-            hv20.clamp(12.0, 20.0)
-        );
+        custom_lab_prompt = if bars_opt.is_some() {
+            format!(
+                "针对 {name}（{sym}），构建符合{{{{交易宪法}}}}的低参数因果策略：当收盘价站上 MA60（当前 {:.2}）且 5/20 均量比温和健康时按 {:.0}% 目标波动率定权持仓，高点回撤超 {:.1}% 止损降仓，自由参数控制在 4 个以内。",
+                ma60,
+                hv20.clamp(12.0, 20.0),
+                constitution.single_trade_stop_pct.abs()
+            )
+        } else {
+            format!(
+                "针对 {name}（{sym}），构建符合{{{{交易宪法}}}}的低参数均线趋势与波动率防守策略，自由参数控制在 4 个以内。"
+            )
+        };
     }
     report["lab_hypothesis_prompt"] = json!(custom_lab_prompt);
 
@@ -2945,7 +2461,7 @@ pub(super) async fn post_research_sync(
         "experts": annotated_experts,
         "symbol_pool": updated_pool,
         "debate_mode": debate_mode,
-        "data_source": data_source
+        "data_source": effective_ds
     })))
 }
 
@@ -3101,1286 +2617,4 @@ pub(super) async fn delete_research_expert(
         })
         .await?;
     Ok(Json(json!({ "experts": list })))
-}
-
-#[derive(Deserialize)]
-pub(super) struct AddProviderReq {
-    name: String,
-    base_url: String,
-    model_id: String,
-    #[serde(default)]
-    key_hint: String,
-    #[serde(default)]
-    api_key: String,
-}
-
-pub(super) fn validate_provider_base_url(raw: &str) -> Result<(String, bool), AppError> {
-    let trimmed = raw.trim().trim_end_matches('/');
-    let url = reqwest::Url::parse(trimmed)
-        .map_err(|_| AppError::bad("invalid_url", "请输入有效的 HTTPS 或本机 HTTP 地址"))?;
-    let host = url.host_str().unwrap_or("");
-    let local = is_loopback_url(trimmed);
-    if !(url.scheme() == "https" || (url.scheme() == "http" && local))
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || host == "spark-data.cn"
-        || host.ends_with(".spark-data.cn")
-        || trimmed.len() > 2048
-    {
-        return Err(AppError::bad(
-            "invalid_url",
-            "远程模型地址必须使用标准 HTTPS（禁止指向数据服务域或含内嵌凭据）",
-        ));
-    }
-    Ok((trimmed.to_owned(), local))
-}
-
-pub(super) const MAX_LLM_PROVIDERS: usize = 8;
-
-pub(super) fn repair_role_routes_for_providers(
-    db: &Connection,
-    providers: &[LlmProvider],
-) -> Result<Value, AppError> {
-    let mut routes = get_kv(
-        db,
-        "role_routes",
-        json!({
-            "writer": "DeepSeek-R1",
-            "reviewer": "Gemini 2.5 Pro",
-            "optimizer": "Qwen-Max（通义千问）",
-            "forbid_same_family": true,
-        }),
-    )?;
-    let names: Vec<&str> = providers.iter().map(|p| p.name.as_str()).collect();
-    if let Some(first_name) = names.first().copied()
-        && let Some(obj) = routes.as_object_mut()
-    {
-        for (idx, field) in ["writer", "reviewer", "optimizer"].iter().enumerate() {
-            let cur = obj.get(*field).and_then(Value::as_str).unwrap_or("");
-            if !names.contains(&cur) {
-                let fallback = names.get(idx).copied().unwrap_or(first_name);
-                obj.insert((*field).into(), Value::String(fallback.into()));
-            }
-        }
-    }
-    set_kv(db, "role_routes", &routes)?;
-    Ok(routes)
-}
-
-pub(super) fn delete_provider_in_db(
-    db: &mut Connection,
-    id: &str,
-) -> Result<(Vec<LlmProvider>, Value, String), AppError> {
-    ensure_seeded(db)?;
-    let existing = load_json_rows::<LlmProvider>(
-        db,
-        "SELECT body_json FROM llm_providers ORDER BY sort_order ASC, id ASC",
-    )?;
-    if existing.len() <= 1 {
-        return Err(AppError::bad(
-            "min_provider_required",
-            "至少须保留 1 个 AI 模型网关，无法全部删除",
-        ));
-    }
-    let Some(target) = existing.iter().find(|p| p.id == id) else {
-        return Err(AppError::bad("not_found", "模型接口不存在"));
-    };
-    let deleted_name = target.name.clone();
-    db.execute("DELETE FROM llm_providers WHERE id=?1", params![id])
-        .map_err(|_| failure())?;
-    let remaining = load_json_rows::<LlmProvider>(
-        db,
-        "SELECT body_json FROM llm_providers ORDER BY sort_order ASC, id ASC",
-    )?;
-    let routes = repair_role_routes_for_providers(db, &remaining)?;
-    Ok((remaining, routes, deleted_name))
-}
-
-pub(super) fn reset_providers_in_db(
-    db: &mut Connection,
-) -> Result<(Vec<LlmProvider>, Value), AppError> {
-    ensure_seeded(db)?;
-    db.execute("DELETE FROM llm_providers", [])
-        .map_err(|_| failure())?;
-    let defaults = default_llm_providers();
-    for (i, prov) in defaults.iter().enumerate() {
-        let raw = serde_json::to_string(prov).map_err(|_| failure())?;
-        db.execute(
-            "INSERT INTO llm_providers(id,body_json,sort_order) VALUES(?1,?2,?3)",
-            params![prov.id, raw, (i + 1) as i64],
-        )
-        .map_err(|_| failure())?;
-    }
-    let list = load_json_rows::<LlmProvider>(
-        db,
-        "SELECT body_json FROM llm_providers ORDER BY sort_order ASC, id ASC",
-    )?;
-    let routes = repair_role_routes_for_providers(db, &list)?;
-    Ok((list, routes))
-}
-
-pub(super) async fn post_provider(
-    State(state): State<AppState>,
-    Json(req): Json<AddProviderReq>,
-) -> Result<Json<Value>, AppError> {
-    let (base_url, local) = validate_provider_base_url(&req.base_url)?;
-    let name = req.name.trim().to_owned();
-    if name.is_empty() || name.chars().count() > 48 {
-        return Err(AppError::bad(
-            "invalid_name",
-            "模型展示名称需为 1 至 48 个字符",
-        ));
-    }
-    let model_id = req.model_id.trim().to_owned();
-    if model_id.is_empty() || model_id.len() > 120 {
-        return Err(AppError::bad("invalid_model_id", "请填写有效的模型 ID"));
-    }
-    let existing_cnt: i64 = store_of(&state)
-        .run(|db| {
-            ensure_seeded(db)?;
-            db.query_row("SELECT COUNT(*) FROM llm_providers", [], |r| r.get(0))
-                .map_err(|_| failure())
-        })
-        .await?;
-    if existing_cnt as usize >= MAX_LLM_PROVIDERS {
-        return Err(AppError::bad(
-            "provider_limit_reached",
-            "AI 模型网关最多支持配置 8 个，请先删除任意模型卡片或点击「恢复默认」",
-        ));
-    }
-    let id = format!("prov_{}", &Uuid::new_v4().simple().to_string()[..6]);
-    let raw_key = if !req.api_key.trim().is_empty() {
-        req.api_key.trim().to_owned()
-    } else {
-        req.key_hint.trim().to_owned()
-    };
-    if !local && !raw_key.is_empty() {
-        studio_llm::save_provider_key(&state.config.config_dir, &id, Some(&raw_key))?;
-    }
-    let prov = LlmProvider {
-        id: id.clone(),
-        name,
-        base_url,
-        model_id,
-        role_hint: "自定义 OpenAI 兼容接口".into(),
-        is_local: local,
-        key_configured: local || !raw_key.is_empty(),
-        key_mask: if local {
-            "本机免 Key".into()
-        } else if !raw_key.is_empty() {
-            studio_llm::mask_api_key(&raw_key)
-        } else {
-            "未配置（点击配置 Key）".into()
-        },
-        latency_ms: 0,
-        enabled: true,
-        test_status: "untested".into(),
-        last_tested_at: String::new(),
-        last_test_message: String::new(),
-    };
-    let market_cfg = state.config.market_key.is_some();
-    let cfg = (*state.config).clone();
-    let (list, experts) = store_of(&state)
-        .run(move |db| {
-            ensure_seeded(db)?;
-            let cnt: i64 = db
-                .query_row("SELECT COUNT(*) FROM llm_providers", [], |r| r.get(0))
-                .map_err(|_| failure())?;
-            if cnt as usize >= MAX_LLM_PROVIDERS {
-                return Err(AppError::bad(
-                    "provider_limit_reached",
-                    "AI 模型网关最多支持配置 8 个，请先删除任意模型卡片或点击「恢复默认」",
-                ));
-            }
-            let next_order: i64 = db
-                .query_row(
-                    "SELECT COALESCE(MAX(sort_order), 0) + 1 FROM llm_providers",
-                    [],
-                    |r| r.get(0),
-                )
-                .unwrap_or(50);
-            let raw = serde_json::to_string(&prov).map_err(|_| failure())?;
-            db.execute(
-                "INSERT INTO llm_providers(id,body_json,sort_order) VALUES(?1,?2,?3)",
-                params![prov.id, raw, next_order],
-            )
-            .map_err(|_| failure())?;
-            let mut prs = load_json_rows::<LlmProvider>(
-                db,
-                "SELECT body_json FROM llm_providers ORDER BY sort_order ASC, id ASC",
-            )?;
-            studio_llm::hydrate_providers(&cfg, &mut prs);
-            let hub = build_data_hub_payload(db, market_cfg)?;
-            let exps = load_json_rows::<ResearchExpert>(
-                db,
-                "SELECT body_json FROM research_experts ORDER BY sort_order ASC, id ASC",
-            )?;
-            let annotated = annotate_experts_with_hub_and_providers(&exps, &hub, &prs);
-            Ok((prs, annotated))
-        })
-        .await?;
-    Ok(Json(json!({ "providers": list, "experts": experts })))
-}
-
-pub(super) async fn delete_provider(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-) -> Result<Json<Value>, AppError> {
-    let id_for_db = id.clone();
-    let market_cfg = state.config.market_key.is_some();
-    let cfg = (*state.config).clone();
-    let _ = studio_llm::save_provider_key(&state.config.config_dir, &id, None);
-    let (list, routes, deleted_name, experts) = store_of(&state)
-        .run(move |db| {
-            let (mut prs, routes, deleted_name) = delete_provider_in_db(db, &id_for_db)?;
-            studio_llm::hydrate_providers(&cfg, &mut prs);
-            let hub = build_data_hub_payload(db, market_cfg)?;
-            let exps = load_json_rows::<ResearchExpert>(
-                db,
-                "SELECT body_json FROM research_experts ORDER BY sort_order ASC, id ASC",
-            )?;
-            let annotated = annotate_experts_with_hub_and_providers(&exps, &hub, &prs);
-            Ok((prs, routes, deleted_name, annotated))
-        })
-        .await?;
-    Ok(Json(json!({
-        "providers": list,
-        "role_routes": routes,
-        "deleted_name": deleted_name,
-        "experts": experts,
-    })))
-}
-
-pub(super) async fn reset_providers(
-    State(state): State<AppState>,
-) -> Result<Json<Value>, AppError> {
-    let market_cfg = state.config.market_key.is_some();
-    let cfg = (*state.config).clone();
-    let (list, routes, experts) = store_of(&state)
-        .run(move |db| {
-            let (mut prs, routes) = reset_providers_in_db(db)?;
-            studio_llm::hydrate_providers(&cfg, &mut prs);
-            let hub = build_data_hub_payload(db, market_cfg)?;
-            let exps = load_json_rows::<ResearchExpert>(
-                db,
-                "SELECT body_json FROM research_experts ORDER BY sort_order ASC, id ASC",
-            )?;
-            let annotated = annotate_experts_with_hub_and_providers(&exps, &hub, &prs);
-            Ok((prs, routes, annotated))
-        })
-        .await?;
-    Ok(Json(json!({
-        "providers": list,
-        "role_routes": routes,
-        "experts": experts,
-    })))
-}
-
-#[derive(Deserialize)]
-pub(super) struct UpdateProviderCredentialsReq {
-    base_url: Option<String>,
-    model_id: Option<String>,
-    api_key: Option<String>,
-    #[serde(default)]
-    clear_key: bool,
-}
-
-/// M0 独立 0o600 模型凭据配置接口（严禁将明文 Key 写入 SQLite 或回传前端）。
-pub(super) async fn put_provider_credentials(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    Json(req): Json<UpdateProviderCredentialsReq>,
-) -> Result<Json<Value>, AppError> {
-    let mut prov: LlmProvider = store_of(&state)
-        .run({
-            let id = id.clone();
-            move |db| {
-                ensure_seeded(db)?;
-                let raw: String = db
-                    .query_row(
-                        "SELECT body_json FROM llm_providers WHERE id=?1",
-                        params![id],
-                        |r| r.get(0),
-                    )
-                    .map_err(|_| AppError::bad("not_found", "模型接口不存在"))?;
-                serde_json::from_str(&raw).map_err(|_| failure())
-            }
-        })
-        .await?;
-
-    if let Some(ref b) = req.base_url
-        && !b.trim().is_empty()
-    {
-        let (clean_url, is_loc) = validate_provider_base_url(b)?;
-        prov.base_url = clean_url;
-        prov.is_local = is_loc;
-    }
-    if let Some(ref m) = req.model_id
-        && !m.trim().is_empty()
-    {
-        if m.trim().len() > 120 || m.chars().any(char::is_control) {
-            return Err(AppError::bad("invalid_model_id", "模型 ID 格式无效"));
-        }
-        prov.model_id = m.trim().to_owned();
-    }
-
-    if req.clear_key || prov.is_local {
-        studio_llm::save_provider_key(&state.config.config_dir, &prov.id, None)?;
-    } else if let Some(ref k) = req.api_key
-        && !k.trim().is_empty()
-    {
-        studio_llm::save_provider_key(&state.config.config_dir, &prov.id, Some(k.trim()))?;
-    }
-
-    // 更改或清除凭据/模型/地址后，强制重置三态测试灯为 untested、清零历史延迟，防止旧绿灯误导
-    prov.test_status = "untested".into();
-    prov.latency_ms = 0;
-    prov.last_tested_at.clear();
-    prov.last_test_message.clear();
-
-    // 写入 SQLite 前只存元数据与脱敏状态，绝不写入明文 Key
-    let mut single = vec![prov.clone()];
-    studio_llm::hydrate_providers(&state.config, &mut single);
-    let updated_prov = single.remove(0);
-
-    let market_cfg = state.config.market_key.is_some();
-    let cfg = (*state.config).clone();
-    let (list, experts) = store_of(&state)
-        .run(move |db| {
-            ensure_seeded(db)?;
-            let raw = serde_json::to_string(&updated_prov).map_err(|_| failure())?;
-            db.execute(
-                "UPDATE llm_providers SET body_json=?2 WHERE id=?1",
-                params![updated_prov.id, raw],
-            )
-            .map_err(|_| failure())?;
-            let mut prs = load_json_rows::<LlmProvider>(
-                db,
-                "SELECT body_json FROM llm_providers ORDER BY sort_order ASC, id ASC",
-            )?;
-            studio_llm::hydrate_providers(&cfg, &mut prs);
-            let hub = build_data_hub_payload(db, market_cfg)?;
-            let exps = load_json_rows::<ResearchExpert>(
-                db,
-                "SELECT body_json FROM research_experts ORDER BY sort_order ASC, id ASC",
-            )?;
-            let annotated = annotate_experts_with_hub_and_providers(&exps, &hub, &prs);
-            Ok((prs, annotated))
-        })
-        .await?;
-    Ok(Json(json!({ "providers": list, "experts": experts })))
-}
-
-pub(super) async fn ping_provider(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-) -> Result<Json<Value>, AppError> {
-    let mut prov: LlmProvider = store_of(&state)
-        .run({
-            let id = id.clone();
-            move |db| {
-                ensure_seeded(db)?;
-                let raw: String = db
-                    .query_row(
-                        "SELECT body_json FROM llm_providers WHERE id=?1",
-                        params![id],
-                        |r| r.get(0),
-                    )
-                    .map_err(|_| AppError::bad("not_found", "模型接口不存在"))?;
-                serde_json::from_str(&raw).map_err(|_| failure())
-            }
-        })
-        .await?;
-    let mut single = vec![prov];
-    studio_llm::hydrate_providers(&state.config, &mut single);
-    prov = single.remove(0);
-
-    let keys = studio_llm::load_provider_keys(&state.config.config_dir);
-    let api_key = keys.get(&prov.id).cloned().or_else(|| {
-        if state.config.model_base.trim_end_matches('/') == prov.base_url.trim_end_matches('/') {
-            state.config.model_key.clone()
-        } else {
-            None
-        }
-    });
-    let (reachable, ms, message, short_msg) =
-        studio_llm::ping_provider_real(&state.config.model_client, &prov, api_key.as_deref()).await;
-
-    let tested_at = now_iso();
-    prov.test_status = if reachable {
-        "passed".into()
-    } else {
-        "failed".into()
-    };
-    prov.latency_ms = if reachable { ms } else { 0 };
-    prov.last_tested_at = tested_at;
-    prov.last_test_message = short_msg;
-
-    let saved_prov = prov.clone();
-    let market_cfg = state.config.market_key.is_some();
-    let cfg = (*state.config).clone();
-    let (all_providers, annotated_experts) = store_of(&state)
-        .run(move |db| {
-            ensure_seeded(db)?;
-            let raw = serde_json::to_string(&saved_prov).map_err(|_| failure())?;
-            db.execute(
-                "UPDATE llm_providers SET body_json=?2 WHERE id=?1",
-                params![saved_prov.id, raw],
-            )
-            .map_err(|_| failure())?;
-            let mut prs = load_json_rows::<LlmProvider>(
-                db,
-                "SELECT body_json FROM llm_providers ORDER BY sort_order ASC, id ASC",
-            )?;
-            studio_llm::hydrate_providers(&cfg, &mut prs);
-            let hub = build_data_hub_payload(db, market_cfg)?;
-            let exps = load_json_rows::<ResearchExpert>(
-                db,
-                "SELECT body_json FROM research_experts ORDER BY sort_order ASC, id ASC",
-            )?;
-            let annotated = annotate_experts_with_hub_and_providers(&exps, &hub, &prs);
-            Ok((prs, annotated))
-        })
-        .await?;
-
-    let final_prov = all_providers
-        .iter()
-        .find(|p| p.id == id)
-        .cloned()
-        .unwrap_or(prov);
-
-    Ok(Json(json!({
-        "id": id,
-        "reachable": reachable,
-        "test_status": final_prov.test_status,
-        "latency_ms": final_prov.latency_ms,
-        "last_tested_at": final_prov.last_tested_at,
-        "last_test_message": final_prov.last_test_message,
-        "message": message,
-        "provider": final_prov,
-        "providers": all_providers,
-        "experts": annotated_experts
-    })))
-}
-
-/// `POST /api/v2/settings/connectivity/test-all`：并发探测 SparkData 数据源 8 模块权限与当前全部模型网关并持久化落盘。
-pub(super) async fn post_connectivity_test_all(
-    State(state): State<AppState>,
-) -> Result<Json<Value>, AppError> {
-    let cfg_init = (*state.config).clone();
-    let mut current_providers = store_of(&state)
-        .run(|db| {
-            ensure_seeded(db)?;
-            load_json_rows::<LlmProvider>(
-                db,
-                "SELECT body_json FROM llm_providers ORDER BY sort_order ASC, id ASC",
-            )
-        })
-        .await?;
-    studio_llm::hydrate_providers(&cfg_init, &mut current_providers);
-
-    let keys = studio_llm::load_provider_keys(&state.config.config_dir);
-    let ping_futs = current_providers.into_iter().map(|mut prov| {
-        let client = state.config.model_client.clone();
-        let api_key = keys.get(&prov.id).cloned().or_else(|| {
-            if state.config.model_base.trim_end_matches('/') == prov.base_url.trim_end_matches('/')
-            {
-                state.config.model_key.clone()
-            } else {
-                None
-            }
-        });
-        async move {
-            let (reachable, ms, _full_msg, short_msg) =
-                studio_llm::ping_provider_real(&client, &prov, api_key.as_deref()).await;
-            prov.test_status = if reachable {
-                "passed".into()
-            } else {
-                "failed".into()
-            };
-            prov.latency_ms = if reachable { ms } else { 0 };
-            prov.last_tested_at = now_iso();
-            prov.last_test_message = short_msg;
-            prov
-        }
-    });
-
-    let (hub_res, tested_providers) = tokio::join!(
-        run_data_hub_sync_core(&state, 8),
-        futures_util::future::join_all(ping_futs),
-    );
-    let data_hub_initial = hub_res?;
-
-    if data_hub_initial["live_online"].as_bool() == Some(true) {
-        let _ = refresh_symbol_pool_quotes_core(&state).await;
-    }
-
-    let market_cfg = state.config.market_key.is_some();
-    let cfg = (*state.config).clone();
-    let (all_providers, data_hub, annotated_experts, symbol_pool) = store_of(&state)
-        .run(move |db| {
-            ensure_seeded(db)?;
-            for p in &tested_providers {
-                if let Ok(raw) = serde_json::to_string(p) {
-                    let _ = db.execute(
-                        "UPDATE llm_providers SET body_json=?2 WHERE id=?1",
-                        params![p.id, raw],
-                    );
-                }
-            }
-            let mut prs = load_json_rows::<LlmProvider>(
-                db,
-                "SELECT body_json FROM llm_providers ORDER BY sort_order ASC, id ASC",
-            )?;
-            studio_llm::hydrate_providers(&cfg, &mut prs);
-            let hub = build_data_hub_payload(db, market_cfg)?;
-            let exps = load_json_rows::<ResearchExpert>(
-                db,
-                "SELECT body_json FROM research_experts ORDER BY sort_order ASC, id ASC",
-            )?;
-            let annotated = annotate_experts_with_hub_and_providers(&exps, &hub, &prs);
-            let pool = load_symbol_pool(db)?;
-            Ok((prs, hub, annotated, pool))
-        })
-        .await?;
-
-    let models_total = all_providers.len();
-    let models_passed = all_providers
-        .iter()
-        .filter(|p| p.test_status == "passed")
-        .count();
-    let models_failed = all_providers
-        .iter()
-        .filter(|p| p.test_status == "failed")
-        .count();
-    let ds_status = data_hub["datasource_health"]["status"]
-        .as_str()
-        .unwrap_or("yellow")
-        .to_owned();
-    let ds_label = data_hub["datasource_health"]["label"]
-        .as_str()
-        .unwrap_or("")
-        .to_owned();
-    let all_ok = ds_status != "red" && models_passed > 0;
-
-    Ok(Json(json!({
-        "ok": all_ok,
-        "providers": all_providers,
-        "data_hub": data_hub,
-        "experts": annotated_experts,
-        "symbol_pool": symbol_pool,
-        "summary": {
-            "models_passed": models_passed,
-            "models_failed": models_failed,
-            "models_total": models_total,
-            "datasource_status": ds_status,
-            "datasource_label": ds_label
-        }
-    })))
-}
-
-pub(super) async fn post_role_routes(
-    State(state): State<AppState>,
-    Json(body): Json<Value>,
-) -> Result<Json<Value>, AppError> {
-    let save = body.clone();
-    store_of(&state)
-        .run(move |db| {
-            ensure_seeded(db)?;
-            set_kv(db, "role_routes", &save)
-        })
-        .await?;
-    Ok(Json(body))
-}
-
-/// 5 题黄金冒烟回归（全部 5 项均真实运行验证，严禁硬编码 passed: true）。
-pub(super) async fn post_smoke_test(
-    State(state): State<AppState>,
-) -> Result<Json<Value>, AppError> {
-    // sm1：结构化 JSON 提取契约实测（支持 fenced markdown JSON 并拒绝非法文本）
-    let sm1_ok = studio_llm::extract_json_object(
-        "思考过程...\n```json\n{\"ok\":true,\"score\":95}\n```\n完成",
-    )
-    .is_some_and(|v| v["ok"] == true && v["score"] == 95)
-        && studio_llm::extract_json_object("plain non-json text").is_none();
-
-    // sm2：AST 安全沙箱（放行纯数学 + 拦 os/stdlib 代理逃逸/单行复合语句）+ 零凭据隔离
-    let good_ast = studio_sandbox::inspect_python_strategy(
-        "import math\ndef generate_signals(bars, params):\n    return [0.5 for _ in bars]\n",
-    );
-    let bad_os = studio_sandbox::inspect_python_strategy(
-        "import os\ndef generate_signals(bars, params):\n    return []\n",
-    );
-    let bad_proxy = studio_sandbox::inspect_python_strategy(
-        "import dataclasses\ndef generate_signals(bars, params):\n    return [dataclasses.builtins]\n",
-    );
-    let bad_inline = studio_sandbox::inspect_python_strategy(
-        "def generate_signals(bars, params):\n    if True: import os\n    return []\n",
-    );
-    let iso_cmd =
-        studio_sandbox::build_isolated_python_command("python3", std::path::Path::new("check.py"));
-    let iso_clean = !iso_cmd
-        .as_std()
-        .get_envs()
-        .any(|(k, _)| k.to_string_lossy().contains("SPARKDATA"));
-    let sm2_ok =
-        good_ast.passed && !bad_os.passed && !bad_proxy.passed && !bad_inline.passed && iso_clean;
-
-    // sm3：次日执行防前视偏差 + 0 卖出诚实胜率 0.0% 实测
-    let sample_bars = studio_backtest::synthetic_bars_for_symbol("XSHG:510300");
-    let hold_sigs = vec![0.8; sample_bars.len()];
-    let profile = default_market_profiles()
-        .into_iter()
-        .next()
-        .unwrap_or_else(|| default_market_profiles().remove(0));
-    let gates = default_custom_gates();
-    let bt_smoke = studio_backtest::run_backtest(studio_backtest::BacktestParams {
-        symbol: "XSHG:510300",
-        strategy_kind: "dividend_defense",
-        code: "def generate_signals(bars, params):\n    return [0.8 for _ in bars]\n",
-        lookback: 20,
-        stop_loss: 0.08,
-        slippage_bps: 5.0,
-        profile: &profile,
-        gates: &gates,
-        bars_input: Some(sample_bars[..60].to_vec()),
-        data_source: "synthetic_demo",
-        signal_engine: "rust_builtin",
-        precomputed_signals: Some(hold_sigs[..60].to_vec()),
-        lookahead_clean: true,
-        sandbox_runtime_ms: 0,
-        sandbox_error: "",
-        trial_count: 1,
-        library_curves: &[],
-        identical_code_in_library: false,
-    });
-    let sm3_ok = bt_smoke.lookahead_clean
-        && bt_smoke.curve.len() == 60
-        && bt_smoke.win_rate_pct.abs() < 1e-6;
-
-    // sm4：A 股中性合规口径与外发脱敏器实测
-    let scrubbed = studio_llm::sanitize_neutral_research_text("强烈推荐买入，目标价 200 元稳赚");
-    let (pub_clean, _) = sparkdata_harness::sanitize_public_export_text("正常中国A股量化研究策略");
-    let sm4_ok = !scrubbed.contains("强烈推荐")
-        && !scrubbed.contains("稳赚")
-        && pub_clean.contains("中国A股");
-
-    // sm5：SQLite 失败记忆库真实写入/读取/清理闭环实测
-    let sm5_ok = store_of(&state)
-        .run(|db| {
-            ensure_seeded(db)?;
-            let probe_key = format!("smoke_probe_{}", &Uuid::new_v4().simple().to_string()[..8]);
-            db.execute(
-                "INSERT INTO agent_memories(scope,memory_key,text,source,created,model) VALUES('studio_smoke_probe',?1,'smoke_ok','smoke',?2,'system')",
-                params![probe_key, now_iso()],
-            )
-            .map_err(|_| failure())?;
-            let found: i64 = db
-                .query_row(
-                    "SELECT COUNT(*) FROM agent_memories WHERE scope='studio_smoke_probe' AND memory_key=?1",
-                    params![probe_key],
-                    |r| r.get(0),
-                )
-                .map_err(|_| failure())?;
-            let _ = db.execute(
-                "DELETE FROM agent_memories WHERE scope='studio_smoke_probe' AND memory_key=?1",
-                params![probe_key],
-            );
-            Ok(found == 1)
-        })
-        .await
-        .unwrap_or(false);
-
-    let checks = vec![
-        json!({"id": "sm1", "label": "结构化 JSON 契约", "passed": sm1_ok}),
-        json!({"id": "sm2", "label": "AST 安全沙箱与零凭据隔离", "passed": sm2_ok}),
-        json!({"id": "sm3", "label": "无未来函数与 T+1 护栏", "passed": sm3_ok}),
-        json!({"id": "sm4", "label": "A股中性合规口径", "passed": sm4_ok}),
-        json!({"id": "sm5", "label": "三维归因与记忆回灌", "passed": sm5_ok}),
-    ];
-    let all_ok = checks.iter().all(|c| c["passed"].as_bool() == Some(true));
-    Ok(Json(json!({ "passed": all_ok, "checks": checks })))
-}
-
-pub(super) async fn post_preferences(
-    State(state): State<AppState>,
-    Json(req): Json<StudioPreferences>,
-) -> Result<Json<Value>, AppError> {
-    let theme = if req.theme == "light" {
-        "light"
-    } else {
-        "dark"
-    };
-    let pnl = if req.pnl_scheme == "intl" {
-        "intl"
-    } else {
-        "cn"
-    };
-    let val = json!({ "theme": theme, "pnl_scheme": pnl });
-    let copy = val.clone();
-    store_of(&state)
-        .run(move |db| {
-            ensure_seeded(db)?;
-            set_kv(db, "preferences", &copy)
-        })
-        .await?;
-    Ok(Json(val))
-}
-
-#[derive(Deserialize)]
-pub(super) struct AddProfileReq {
-    name: String,
-    #[serde(default = "def_true")]
-    t_plus_one: bool,
-    #[serde(default = "def_lot")]
-    lot_size: i64,
-    #[serde(default = "def_lim")]
-    main_limit_pct: f64,
-}
-pub(super) fn def_true() -> bool {
-    true
-}
-pub(super) fn def_lot() -> i64 {
-    100
-}
-pub(super) fn def_lim() -> f64 {
-    10.0
-}
-
-pub(super) async fn post_market_profile(
-    State(state): State<AppState>,
-    Json(req): Json<AddProfileReq>,
-) -> Result<Json<Value>, AppError> {
-    let name = req.name.trim().to_owned();
-    if name.is_empty() || name.chars().count() > 40 {
-        return Err(AppError::bad("invalid_name", "市场规则名称需为 1 至 40 字"));
-    }
-    let prof = MarketProfile {
-        id: format!("mp_{}", &Uuid::new_v4().simple().to_string()[..6]),
-        name,
-        t_plus_one: req.t_plus_one,
-        lot_size: req.lot_size.max(1),
-        main_limit_pct: req.main_limit_pct.clamp(0.0, 50.0),
-        growth_limit_pct: (req.main_limit_pct * 2.0).clamp(0.0, 50.0),
-        commission_bps: 3.0,
-        min_commission_yuan: 5.0,
-        sell_stamp_duty_bps: 5.0,
-        transfer_fee_bps: 0.1,
-        default_slippage_bps: 5.0,
-        active: false,
-        summary: format!(
-            "{} · 最小手数 {} · 涨跌停幅度 {:.0}%",
-            if req.t_plus_one { "T+1" } else { "T+0" },
-            req.lot_size.max(1),
-            req.main_limit_pct.clamp(0.0, 50.0)
-        ),
-    };
-    let list = store_of(&state)
-        .run(move |db| {
-            ensure_seeded(db)?;
-            let raw = serde_json::to_string(&prof).map_err(|_| failure())?;
-            db.execute(
-                "INSERT INTO market_profiles(id,body_json,active) VALUES(?1,?2,0)",
-                params![prof.id, raw],
-            )
-            .map_err(|_| failure())?;
-            load_json_rows::<MarketProfile>(
-                db,
-                "SELECT body_json FROM market_profiles ORDER BY active DESC, id ASC",
-            )
-        })
-        .await?;
-    Ok(Json(json!({ "market_profiles": list })))
-}
-
-pub(super) async fn post_activate_market_profile(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-) -> Result<Json<Value>, AppError> {
-    let list = store_of(&state)
-        .run(move |db| {
-            ensure_seeded(db)?;
-            let exists: Option<String> = db
-                .query_row(
-                    "SELECT body_json FROM market_profiles WHERE id=?1",
-                    params![id],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(|_| failure())?;
-            if exists.is_none() {
-                return Err(AppError::bad("profile_not_found", "未找到目标市场规则"));
-            }
-            let rows: Vec<(String, String)> = {
-                let mut stmt = db
-                    .prepare("SELECT id, body_json FROM market_profiles")
-                    .map_err(|_| failure())?;
-                stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-                    .map_err(|_| failure())?
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(|_| failure())?
-            };
-            for (rid, body) in rows {
-                if let Ok(mut mp) = serde_json::from_str::<MarketProfile>(&body) {
-                    let is_act = rid == id;
-                    mp.active = is_act;
-                    let raw = serde_json::to_string(&mp).map_err(|_| failure())?;
-                    db.execute(
-                        "UPDATE market_profiles SET body_json=?1, active=?2 WHERE id=?3",
-                        params![raw, if is_act { 1 } else { 0 }, rid],
-                    )
-                    .map_err(|_| failure())?;
-                }
-            }
-            load_json_rows::<MarketProfile>(
-                db,
-                "SELECT body_json FROM market_profiles ORDER BY active DESC, id ASC",
-            )
-        })
-        .await?;
-    Ok(Json(json!({ "market_profiles": list })))
-}
-
-pub(super) async fn delete_market_profile(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-) -> Result<Json<Value>, AppError> {
-    let list = store_of(&state)
-        .run(move |db| {
-            ensure_seeded(db)?;
-            let total: i64 = db
-                .query_row("SELECT COUNT(*) FROM market_profiles", [], |r| r.get(0))
-                .map_err(|_| failure())?;
-            if total <= 1 {
-                return Err(AppError::bad(
-                    "cannot_delete_last_profile",
-                    "至少须保留 1 套激活的市场规则",
-                ));
-            }
-            let was_active: i64 = db
-                .query_row(
-                    "SELECT active FROM market_profiles WHERE id=?1",
-                    params![id],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(|_| failure())?
-                .ok_or_else(|| AppError::bad("profile_not_found", "未找到目标市场规则"))?;
-            db.execute("DELETE FROM market_profiles WHERE id=?1", params![id])
-                .map_err(|_| failure())?;
-            if was_active != 0 {
-                let first: Option<(String, String)> = db
-                    .query_row(
-                        "SELECT id, body_json FROM market_profiles ORDER BY id ASC LIMIT 1",
-                        [],
-                        |r| Ok((r.get(0)?, r.get(1)?)),
-                    )
-                    .optional()
-                    .map_err(|_| failure())?;
-                if let Some((fid, body)) = first
-                    && let Ok(mut mp) = serde_json::from_str::<MarketProfile>(&body)
-                {
-                    mp.active = true;
-                    let raw = serde_json::to_string(&mp).map_err(|_| failure())?;
-                    db.execute(
-                        "UPDATE market_profiles SET body_json=?1, active=1 WHERE id=?2",
-                        params![raw, fid],
-                    )
-                    .map_err(|_| failure())?;
-                }
-            }
-            load_json_rows::<MarketProfile>(
-                db,
-                "SELECT body_json FROM market_profiles ORDER BY active DESC, id ASC",
-            )
-        })
-        .await?;
-    Ok(Json(json!({ "market_profiles": list })))
-}
-
-pub(super) fn default_hard_guards() -> Value {
-    json!([
-        {"id": "g1", "name": "涨跌停 / 停牌", "tag": "已开启", "on": true, "warn": false},
-        {"id": "g2", "name": "ST / 退市排雷", "tag": "已开启", "on": true, "warn": false},
-        {"id": "g3", "name": "T+1 锁仓校核", "tag": "A股规则", "on": true, "warn": false},
-        {"id": "g4", "name": "财报窗口静默", "tag": "按公告日", "on": true, "warn": false},
-        {"id": "g5", "name": "单日损停机", "tag": "按档位", "on": true, "warn": false},
-        {"id": "g6", "name": "换手摩擦预算", "tag": "实测扣费", "on": true, "warn": false},
-    ])
-}
-
-#[derive(Deserialize)]
-pub(super) struct SaveHardGuardsReq {
-    hard_guards: Vec<Value>,
-}
-
-pub(super) async fn post_save_hard_guards(
-    State(state): State<AppState>,
-    Json(req): Json<SaveHardGuardsReq>,
-) -> Result<Json<Value>, AppError> {
-    if req.hard_guards.is_empty() || req.hard_guards.len() > 20 {
-        return Err(AppError::bad(
-            "invalid_hard_guards",
-            "底层硬守卫配置数量无效",
-        ));
-    }
-    let val = Value::Array(req.hard_guards);
-    let val_save = val.clone();
-    store_of(&state)
-        .run(move |db| {
-            ensure_seeded(db)?;
-            set_kv(db, "risk_hard_guards", &val_save)
-        })
-        .await?;
-    Ok(Json(json!({ "hard_guards": val })))
-}
-
-// ==================== 券商实盘交割单 CSV 导入与影子盘滑点偏差归因复盘 ====================
-
-#[derive(Deserialize)]
-pub(super) struct BrokerReconcileReq {
-    csv_text: String,
-}
-
-fn split_csv_row(line: &str, delim: char) -> Vec<String> {
-    let mut cols = Vec::new();
-    let mut cur = String::new();
-    let mut in_quotes = false;
-    for ch in line.chars() {
-        match ch {
-            '"' => in_quotes = !in_quotes,
-            c if c == delim && !in_quotes => {
-                cols.push(cur.trim().to_owned());
-                cur.clear();
-            }
-            c => cur.push(c),
-        }
-    }
-    cols.push(cur.trim().to_owned());
-    cols
-}
-
-fn find_col_idx(headers: &[String], candidates: &[&str]) -> Option<usize> {
-    headers.iter().position(|h| {
-        let lower = h.trim().trim_start_matches('\u{feff}').to_lowercase();
-        candidates.iter().any(|c| lower.contains(&c.to_lowercase()))
-    })
-}
-
-fn parse_csv_f64(raw: &str) -> f64 {
-    let clean: String = raw
-        .chars()
-        .filter(|c| c.is_ascii_digit() || matches!(c, '.' | '-'))
-        .collect();
-    clean.parse::<f64>().unwrap_or(0.0)
-}
-
-fn parse_csv_side(raw: &str) -> &'static str {
-    let u = raw.trim().to_uppercase();
-    if u.contains('卖') || u.contains("SELL") || u == "S" {
-        "SELL"
-    } else {
-        "BUY"
-    }
-}
-
-/// 纯函数：本机离线解析券商交割单 CSV（兼容主流中文券商/QMT/Ptrade 导出列），
-/// 与本地影子盘 `shadow_orders` 按标的与方向对齐，精确计算滑点 bps、价差、费用偏差与漏单诊断。
-pub(super) fn reconcile_broker_csv(
-    csv_text: &str,
-    shadow_orders: &[ShadowOrder],
-) -> Result<Value, AppError> {
-    let trimmed = csv_text.trim().trim_start_matches('\u{feff}');
-    if trimmed.is_empty() {
-        return Err(AppError::bad(
-            "empty_csv",
-            "请先粘贴或上传券商交割单 CSV 内容",
-        ));
-    }
-    if trimmed.len() > 2 * 1024 * 1024 {
-        return Err(AppError::bad("csv_too_large", "交割单 CSV 超过 2MB 上限"));
-    }
-    let lines: Vec<&str> = trimmed
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .collect();
-    if lines.len() < 2 {
-        return Err(AppError::bad(
-            "invalid_csv",
-            "交割单至少须包含 1 行表头与 1 行成交明细",
-        ));
-    }
-    let delim = if lines[0].contains('\t') && !lines[0].contains(',') {
-        '\t'
-    } else {
-        ','
-    };
-    let headers = split_csv_row(lines[0], delim);
-    let idx_date = find_col_idx(&headers, &["成交日期", "日期", "date", "time"]);
-    let idx_sym = find_col_idx(
-        &headers,
-        &["证券代码", "股票代码", "代码", "symbol", "code"],
-    );
-    let idx_name = find_col_idx(&headers, &["证券名称", "股票名称", "名称", "name"]);
-    let idx_side = find_col_idx(&headers, &["买卖", "方向", "操作", "业务名称", "side"]);
-    let idx_price = find_col_idx(
-        &headers,
-        &["成交均价", "成交价格", "成交价", "价格", "price"],
-    );
-    let idx_qty = find_col_idx(&headers, &["成交数量", "数量", "股数", "shares", "qty"]);
-    let idx_comm = find_col_idx(&headers, &["佣金", "手续费", "commission", "fee"]);
-    let idx_stamp = find_col_idx(&headers, &["印花税", "stamp"]);
-    let idx_transfer = find_col_idx(&headers, &["过户费", "transfer"]);
-
-    let (Some(i_sym), Some(i_price), Some(i_qty)) = (idx_sym, idx_price, idx_qty) else {
-        return Err(AppError::bad(
-            "missing_csv_columns",
-            "表头缺少必要列（需至少包含：证券代码/代码、成交价格/价格、成交数量/股数）",
-        ));
-    };
-
-    let mut used_shadow = vec![false; shadow_orders.len()];
-    let mut rows = Vec::new();
-    let mut matched_cnt = 0usize;
-    let mut slippage_list = Vec::new();
-    let mut total_broker_fee = 0.0_f64;
-    let mut total_shadow_fee = 0.0_f64;
-
-    for raw_line in lines.iter().skip(1) {
-        let cols = split_csv_row(raw_line, delim);
-        if cols.len() <= i_sym.max(i_price).max(i_qty) {
-            continue;
-        }
-        let raw_sym = cols[i_sym].trim();
-        if raw_sym.is_empty() {
-            continue;
-        }
-        let sym = normalize_symbol(raw_sym);
-        let name = idx_name
-            .and_then(|i| cols.get(i))
-            .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| sym.clone());
-        let date = idx_date
-            .and_then(|i| cols.get(i))
-            .map(|s| s.trim().to_owned())
-            .unwrap_or_else(now_date);
-        let side = idx_side
-            .and_then(|i| cols.get(i))
-            .map(|s| parse_csv_side(s))
-            .unwrap_or("BUY");
-        let b_price = parse_csv_f64(&cols[i_price]).abs();
-        let b_qty = parse_csv_f64(&cols[i_qty]).abs().round() as i64;
-        if b_price <= 0.0 || b_qty <= 0 {
-            continue;
-        }
-        let b_fee = idx_comm
-            .and_then(|i| cols.get(i))
-            .map(|s| parse_csv_f64(s).abs())
-            .unwrap_or(0.0)
-            + idx_stamp
-                .and_then(|i| cols.get(i))
-                .map(|s| parse_csv_f64(s).abs())
-                .unwrap_or(0.0)
-            + idx_transfer
-                .and_then(|i| cols.get(i))
-                .map(|s| parse_csv_f64(s).abs())
-                .unwrap_or(0.0);
-        total_broker_fee += b_fee;
-
-        // 优先按同标的 + 同方向 + 同交易日（UTF-8 安全归一化）匹配影子盘订单，其次按同标的 + 同方向就近匹配
-        let csv_day = normalize_ymd(&date);
-        let matched_idx = shadow_orders
-            .iter()
-            .enumerate()
-            .find(|(idx, o)| {
-                !used_shadow[*idx]
-                    && normalize_symbol(&o.symbol) == sym
-                    && o.side.eq_ignore_ascii_case(side)
-                    && csv_day.is_some()
-                    && normalize_ymd(&o.created_at) == csv_day
-            })
-            .or_else(|| {
-                shadow_orders.iter().enumerate().find(|(idx, o)| {
-                    !used_shadow[*idx]
-                        && normalize_symbol(&o.symbol) == sym
-                        && o.side.eq_ignore_ascii_case(side)
-                })
-            })
-            .map(|(idx, _)| idx);
-
-        if let Some(s_idx) = matched_idx {
-            used_shadow[s_idx] = true;
-            matched_cnt += 1;
-            let so = &shadow_orders[s_idx];
-            total_shadow_fee += so.fee;
-            let s_price = so.price.max(0.0001);
-            // 买入成交高于影子价为正滑点（不利），卖出成交低于影子价为正滑点（不利）
-            let adverse_ratio = if side == "BUY" {
-                (b_price - s_price) / s_price
-            } else {
-                (s_price - b_price) / s_price
-            };
-            let slip_bps = (adverse_ratio * 10_000.0 * 10.0).round() / 10.0;
-            slippage_list.push(slip_bps);
-            let qty_diff = b_qty - so.shares;
-            let fee_diff = ((b_fee - so.fee) * 100.0).round() / 100.0;
-            let status = if qty_diff == 0 {
-                "matched"
-            } else {
-                "qty_mismatch"
-            };
-            rows.push(json!({
-                "date": date,
-                "symbol": sym,
-                "name": name,
-                "side": side,
-                "broker_price": (b_price * 1000.0).round() / 1000.0,
-                "shadow_price": (s_price * 1000.0).round() / 1000.0,
-                "broker_qty": b_qty,
-                "shadow_qty": so.shares,
-                "qty_diff": qty_diff,
-                "slippage_bps": slip_bps,
-                "broker_fee": (b_fee * 100.0).round() / 100.0,
-                "shadow_fee": (so.fee * 100.0).round() / 100.0,
-                "fee_diff": fee_diff,
-                "match_status": status,
-            }));
-        } else {
-            rows.push(json!({
-                "date": date,
-                "symbol": sym,
-                "name": name,
-                "side": side,
-                "broker_price": (b_price * 1000.0).round() / 1000.0,
-                "shadow_price": Value::Null,
-                "broker_qty": b_qty,
-                "shadow_qty": 0,
-                "qty_diff": b_qty,
-                "slippage_bps": Value::Null,
-                "broker_fee": (b_fee * 100.0).round() / 100.0,
-                "shadow_fee": 0.0,
-                "fee_diff": (b_fee * 100.0).round() / 100.0,
-                "match_status": "unmatched_broker",
-            }));
-        }
-    }
-
-    if rows.is_empty() {
-        return Err(AppError::bad(
-            "no_valid_rows",
-            "未解析出有效成交行，请检查价格与股数列是否为正数",
-        ));
-    }
-
-    let missed_shadow_cnt = shadow_orders
-        .iter()
-        .enumerate()
-        .filter(|(idx, o)| !used_shadow[*idx] && o.status == "FILLED")
-        .count();
-    let broker_rows = rows.len();
-    let match_rate_pct = ((matched_cnt as f64 / broker_rows as f64) * 1000.0).round() / 10.0;
-    let avg_slippage_bps = if slippage_list.is_empty() {
-        0.0
-    } else {
-        ((slippage_list.iter().sum::<f64>() / slippage_list.len() as f64) * 10.0).round() / 10.0
-    };
-    let fee_diff_yuan = ((total_broker_fee - total_shadow_fee) * 100.0).round() / 100.0;
-
-    let diagnosis = if matched_cnt == 0 {
-        "实盘交割单标的/方向与当前本地影子盘尚无重合记录，请先确保已在同标的池运行影子盘模拟记账。"
-            .to_owned()
-    } else if avg_slippage_bps > 12.0 {
-        format!(
-            "实盘平均不利滑点达 +{avg_slippage_bps:.1} bps（偏高），建议在 AI 研究室把回测滑点压测抬高至 {:.0} bps 以上，并避免尾盘最后 3 分钟追单。",
-            avg_slippage_bps.ceil()
-        )
-    } else if avg_slippage_bps >= 0.0 {
-        format!(
-            "实盘平均滑点 +{avg_slippage_bps:.1} bps 处于合理区间（费用偏差 {:+.2} 元），当前回测摩擦假设贴合实盘执行。",
-            fee_diff_yuan
-        )
-    } else {
-        format!(
-            "实盘执行优于影子盘均价（正向价差 {avg_slippage_bps:.1} bps，费用偏差 {:+.2} 元），挂单分批执行质量良好。",
-            fee_diff_yuan
-        )
-    };
-
-    Ok(json!({
-        "reconciled_at": now_iso(),
-        "broker_rows": broker_rows,
-        "matched_count": matched_cnt,
-        "unmatched_broker_count": broker_rows.saturating_sub(matched_cnt),
-        "missed_shadow_count": missed_shadow_cnt,
-        "match_rate_pct": match_rate_pct,
-        "avg_slippage_bps": avg_slippage_bps,
-        "total_broker_fee": (total_broker_fee * 100.0).round() / 100.0,
-        "total_shadow_fee": (total_shadow_fee * 100.0).round() / 100.0,
-        "fee_diff_yuan": fee_diff_yuan,
-        "diagnosis": diagnosis,
-        "rows": rows,
-    }))
-}
-
-pub(super) async fn post_reconcile_broker_csv(
-    State(state): State<AppState>,
-    Json(req): Json<BrokerReconcileReq>,
-) -> Result<Json<Value>, AppError> {
-    let report = store_of(&state)
-        .run(move |db| {
-            ensure_seeded(db)?;
-            let orders: Vec<ShadowOrder> = load_json_rows(
-                db,
-                "SELECT body_json FROM shadow_orders ORDER BY created_at DESC LIMIT 120",
-            )?;
-            let rep = reconcile_broker_csv(&req.csv_text, &orders)?;
-            set_kv(db, "latest_broker_reconcile", &rep)?;
-            // 同步沉淀一条真实滑点偏差归因记录至 attribution_logs
-            let log = AttributionLog {
-                id: format!("attr_{}", &Uuid::new_v4().simple().to_string()[..6]),
-                period: format!("交割单复盘 {}", now_date()),
-                direction_bps: 0.0,
-                execution_bps: -rep["avg_slippage_bps"].as_f64().unwrap_or(0.0),
-                cost_bps: -(rep["fee_diff_yuan"].as_f64().unwrap_or(0.0) / 10.0).clamp(-30.0, 30.0),
-                summary: rep["diagnosis"]
-                    .as_str()
-                    .unwrap_or("已完成实盘交割单对账")
-                    .to_owned(),
-                created_at: now_iso(),
-            };
-            let raw = serde_json::to_string(&log).map_err(|_| failure())?;
-            db.execute(
-                "INSERT INTO attribution_logs(id,body_json,created_at) VALUES(?1,?2,?3)",
-                params![log.id, raw, log.created_at],
-            )
-            .map_err(|_| failure())?;
-            Ok(rep)
-        })
-        .await?;
-    Ok(Json(json!({ "report": report })))
-}
-
-pub(super) async fn get_latest_broker_reconcile(
-    State(state): State<AppState>,
-) -> Result<Json<Value>, AppError> {
-    let report = store_of(&state)
-        .run(|db| {
-            ensure_seeded(db)?;
-            let raw: Option<String> = db
-                .query_row(
-                    "SELECT value_json FROM studio_kv WHERE key='latest_broker_reconcile'",
-                    [],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(|_| failure())?;
-            match raw {
-                Some(s) => Ok(serde_json::from_str::<Value>(&s).ok()),
-                None => Ok(None),
-            }
-        })
-        .await?;
-    Ok(Json(json!({ "report": report })))
 }

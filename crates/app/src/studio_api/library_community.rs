@@ -168,6 +168,39 @@ pub(super) async fn update_strategy_quota(
     Ok(Json(json!({ "strategies": cards })))
 }
 
+/// `POST /api/v2/strategies/clean-examples`：一键清理所有未处于运行态（非 ACTIVE）的内置演示示例卡。
+pub(super) async fn post_clean_builtin_examples(
+    State(state): State<AppState>,
+) -> Result<Json<Value>, AppError> {
+    let (removed, cards) = store_of(&state)
+        .run(|db| {
+            ensure_seeded(db)?;
+            let all: Vec<StrategyCard> = load_json_rows(
+                db,
+                "SELECT body_json FROM strategy_cards ORDER BY created_at DESC, id ASC",
+            )?;
+            let mut removed = 0usize;
+            for c in &all {
+                if c.is_builtin_example && c.status != "ACTIVE" {
+                    db.execute("DELETE FROM strategy_cards WHERE id=?1", params![c.id])
+                        .map_err(|_| failure())?;
+                    removed += 1;
+                }
+            }
+            let remaining = load_json_rows::<StrategyCard>(
+                db,
+                "SELECT body_json FROM strategy_cards ORDER BY created_at DESC, id ASC",
+            )?;
+            Ok((removed, remaining))
+        })
+        .await?;
+    Ok(Json(json!({
+        "ok": true,
+        "removed_count": removed,
+        "strategies": cards
+    })))
+}
+
 // ==================== 策略数据消融、孵化追踪、脱敏分享与双卡基因融合接口 ====================
 
 pub(super) fn extract_required_modules_from_deps(deps: &str) -> Vec<String> {
@@ -204,6 +237,12 @@ pub(super) fn format_module_deps_label(codes: &[String]) -> String {
 }
 
 pub(super) fn infer_symbol_from_card(card: &StrategyCard) -> String {
+    if !card.target_symbol.trim().is_empty() {
+        return crate::ashare_rules::normalize_ashare_symbol(&card.target_symbol);
+    }
+    if let Some(first_u) = card.universe_symbols.iter().find(|s| !s.trim().is_empty()) {
+        return crate::ashare_rules::normalize_ashare_symbol(first_u);
+    }
     for token in card
         .market_scope
         .split([' ', '·', '（', '）', '(', ')', '，', ','])
@@ -224,7 +263,7 @@ pub(super) fn infer_symbol_from_card(card: &StrategyCard) -> String {
     } else if card.name.contains("创业板") {
         "XSHE:159915".into()
     } else {
-        "XSHG:510300".into()
+        crate::ashare_rules::DEFAULT_PUBLIC_PREVIEW_SYMBOL.into()
     }
 }
 
@@ -244,10 +283,21 @@ pub(super) fn normalize_models_for_export(raw: &str) -> String {
 }
 
 /// 盘后孵化核心纯函数：严格按新收盘交易日幂等推进单张 ACTIVE 策略卡的盘后真实孵化（禁止同日重复刷天）。
+#[cfg(test)]
 pub(super) fn advance_card_incubation_with_bars(
     card: &mut StrategyCard,
     bars: &[DailyBar],
     signals: &[f64],
+) -> (u32, bool, String) {
+    advance_card_incubation_with_bars_tagged(card, bars, signals, "verified_bars", "python_sandbox")
+}
+
+pub(super) fn advance_card_incubation_with_bars_tagged(
+    card: &mut StrategyCard,
+    bars: &[DailyBar],
+    signals: &[f64],
+    data_source: &str,
+    signal_engine: &str,
 ) -> (u32, bool, String) {
     if card.status != "ACTIVE" {
         return (0, false, "仅运行中（ACTIVE）策略可累计盘后真实孵化".into());
@@ -259,6 +309,7 @@ pub(super) fn advance_card_incubation_with_bars(
             "行情样本不足 2 个交易日，暂无法完成盘后结算".into(),
         );
     }
+    card.incubation_last_error.clear();
     let last_settled = card.incubation_last_date.clone();
     // 筛选待结算的新收盘交易日索引（首次结算仅取最近 1 个已收盘日作为起点，严禁倒填历史老 K 线刷满 30 天）
     let pending_indices: Vec<usize> = if last_settled.is_empty() {
@@ -304,7 +355,7 @@ pub(super) fn advance_card_incubation_with_bars(
             continue;
         }
         // 昨日收盘生成的目标仓位决定今日真实涨跌收益（严格无未来函数）
-        let w = signals.get(idx - 1).copied().unwrap_or(0.5).clamp(0.0, 1.0);
+        let w = signals.get(idx - 1).copied().unwrap_or(0.0).clamp(0.0, 1.0);
         let raw_ret = close / prev_close - 1.0;
         let prev_w = card
             .incubation_log
@@ -331,6 +382,8 @@ pub(super) fn advance_card_incubation_with_bars(
             target_weight: (w * 100.0).round() / 100.0,
             daily_ret_pct: (strat_ret * 100.0 * 100.0).round() / 100.0,
             nav: next_nav,
+            data_source: data_source.to_owned(),
+            signal_engine: signal_engine.to_owned(),
         });
         if card.incubation_log.len() > 30 {
             let drain_n = card.incubation_log.len() - 30;
@@ -368,32 +421,185 @@ pub(super) fn advance_card_incubation_with_bars(
     (advanced, newly_crowned, msg)
 }
 
+/// 零替身真实盘后孵化结算：
+/// 严禁回退 `synthetic_bars_for_symbol` 或 `generate_native_signals("dividend_defense", ...)`！
+/// 缺少真实日线或沙箱异常/未来函数失败时，诚实写入 `card.incubation_last_error` 且 `advanced = 0`（绝不推进天数、绝不加冕）。
 pub(super) async fn incubate_single_card_live(
     state: &AppState,
     card: &mut StrategyCard,
 ) -> (u32, bool, String, &'static str) {
     let sym = infer_symbol_from_card(card);
-    let (bars_opt, data_source) = fetch_symbol_daily_bars(state, &sym, 180, 15).await;
-    let bars = bars_opt.unwrap_or_else(|| studio_backtest::synthetic_bars_for_symbol(&sym));
-    let closes: Vec<f64> = bars.iter().map(|b| b.close).collect();
-    let bars_json = serde_json::to_value(&bars).unwrap_or(Value::Array(vec![]));
-    let params_json = json!({ "lookback": 20, "stop_loss": 0.08 });
-    let signals = if studio_sandbox::inspect_python_strategy(&card.code).passed
-        && card.code.contains("def generate_signals")
-    {
-        let py = studio_sandbox::execute_python_signals(&card.code, &bars_json, &params_json).await;
-        if py.signal_engine == "python_sandbox"
-            && py.lookahead_clean
-            && let Some(sig) = py.signals
-        {
-            sig
-        } else {
-            studio_sandbox::generate_native_signals("dividend_defense", &closes, 20, 0.08)
-        }
+    let is_portfolio = card.code.contains("def generate_weights");
+
+    if !is_portfolio && !card.code.contains("def generate_signals") {
+        let err = "策略源码缺少标准入口函数（def generate_signals 或 def generate_weights），已拒绝推进 30 日实证孵化".to_owned();
+        card.incubation_last_error = err.clone();
+        return (0, false, err, "none");
+    }
+
+    let ast = if is_portfolio {
+        studio_sandbox::inspect_portfolio_strategy(&card.code)
     } else {
-        studio_sandbox::generate_native_signals("dividend_defense", &closes, 20, 0.08)
+        studio_sandbox::inspect_python_strategy(&card.code)
     };
-    let (adv, crowned, msg) = advance_card_incubation_with_bars(card, &bars, &signals);
+    if !ast.passed {
+        let err = format!("AST 静态安全门禁拦截：{}", ast.violations.join("；"));
+        card.incubation_last_error = err.clone();
+        return (0, false, err, "none");
+    }
+
+    if is_portfolio {
+        let (_, mut universe_syms) = studio_export::resolve_strategy_bound_symbols(card);
+        if universe_syms.is_empty() {
+            universe_syms.push(sym.clone());
+        }
+        let mut raw_series = Vec::new();
+        let mut eff_ds: &'static str = "sparkdata_authenticated";
+        for usym in universe_syms.iter().take(8) {
+            let (b_opt, ds) = fetch_symbol_daily_bars(state, usym, 180, 15).await;
+            let Some(b) = b_opt.filter(|v| v.len() >= 15 && ds != "synthetic_demo") else {
+                let err = format!(
+                    "组合标的 {usym} 未获取到真实收盘历史行情（数据源：{ds}），严禁使用离线合成行情推进 30 日孵化"
+                );
+                card.incubation_last_error = err.clone();
+                return (0, false, err, ds);
+            };
+            eff_ds = ds;
+            raw_series.push((usym.clone(), usym.clone(), b));
+        }
+        let (_, _, aligned) = studio_backtest::align_universe_bars(raw_series);
+        let common_len = aligned.first().map(|(_, b)| b.len()).unwrap_or(0);
+        if common_len < 15 {
+            let err = "组合标的共同真实交易日不足 15 根，暂无法执行盘后孵化结算".to_owned();
+            card.incubation_last_error = err.clone();
+            return (0, false, err, eff_ds);
+        }
+        let mut umap = serde_json::Map::new();
+        for (usym, ubars) in &aligned {
+            umap.insert(
+                usym.clone(),
+                serde_json::to_value(ubars).unwrap_or(json!([])),
+            );
+        }
+        let ujson = Value::Object(umap);
+        let params_json = studio_export::extract_strategy_params_json(&card.code, true);
+        let py = studio_sandbox::execute_python_portfolio_weights(&card.code, &ujson, &params_json)
+            .await;
+        if let Some((_, msg)) = crate::ashare_rules::classify_sandbox_rejection(
+            &ast,
+            &py.signal_engine,
+            py.lookahead_clean,
+            &py.error,
+        ) {
+            card.incubation_last_error = msg.clone();
+            return (0, false, msg, eff_ds);
+        }
+        let Some(weights_seq) = py.weights else {
+            let err = "隔离 Python 沙箱未返回有效组合权重序列，已中止本次孵化推进".to_owned();
+            card.incubation_last_error = err.clone();
+            return (0, false, err, eff_ds);
+        };
+        // 将多标的每日组合加权涨跌折算为等效基准日线序列与总仓位序列，确保 T-1 -> T 盘后收益精确一致
+        let mut synth_bars: Vec<DailyBar> = Vec::with_capacity(common_len);
+        let mut total_weights: Vec<f64> = Vec::with_capacity(common_len);
+        let mut nav_px = 100.0_f64;
+        for t in 0..common_len {
+            let wmap = weights_seq.get(t);
+            let sum_w: f64 = wmap
+                .map(|m| {
+                    m.values()
+                        .copied()
+                        .filter(|v| v.is_finite() && *v > 0.0)
+                        .sum::<f64>()
+                })
+                .unwrap_or(0.0)
+                .clamp(0.0, 1.0);
+            total_weights.push(sum_w);
+            if t > 0 {
+                let prev_map = weights_seq.get(t - 1);
+                let prev_sum: f64 = prev_map
+                    .map(|m| {
+                        m.values()
+                            .copied()
+                            .filter(|v| v.is_finite() && *v > 0.0)
+                            .sum::<f64>()
+                    })
+                    .unwrap_or(0.0)
+                    .clamp(0.0, 1.0);
+                if prev_sum > 1e-6
+                    && let Some(pm) = prev_map
+                {
+                    let mut port_r = 0.0_f64;
+                    for (usym, ubars) in &aligned {
+                        let w = pm.get(usym).copied().unwrap_or(0.0).max(0.0);
+                        let p0 = ubars[t - 1].close;
+                        let p1 = ubars[t].close;
+                        if p0 > 0.0 && p1 > 0.0 {
+                            port_r += (w / prev_sum) * (p1 / p0 - 1.0);
+                        }
+                    }
+                    nav_px = (nav_px * (1.0 + port_r)).max(1.0);
+                }
+            }
+            let base_b = &aligned[0].1[t];
+            synth_bars.push(DailyBar {
+                date: base_b.date.clone(),
+                open: nav_px,
+                high: nav_px,
+                low: nav_px,
+                close: nav_px,
+                volume: base_b.volume,
+                suspended: false,
+                pe_ttm: None,
+                pb: None,
+                roe_pit: None,
+                rev_yoy_pit: None,
+            });
+        }
+        let (adv, crowned, msg) = advance_card_incubation_with_bars_tagged(
+            card,
+            &synth_bars,
+            &total_weights,
+            eff_ds,
+            &py.signal_engine,
+        );
+        return (adv, crowned, msg, eff_ds);
+    }
+
+    let (bars_opt, data_source) = fetch_symbol_daily_bars(state, &sym, 180, 15).await;
+    let Some(bars) = bars_opt.filter(|b| b.len() >= 15 && data_source != "synthetic_demo") else {
+        let err = format!(
+            "未获取到 {sym} 真实收盘历史行情（数据源：{data_source}），严禁使用离线合成行情推进 30 日实证孵化"
+        );
+        card.incubation_last_error = err.clone();
+        return (0, false, err, data_source);
+    };
+
+    let bars_json = serde_json::to_value(&bars).unwrap_or(Value::Array(vec![]));
+    let params_json = studio_export::extract_strategy_params_json(&card.code, false);
+    let py = studio_sandbox::execute_python_signals(&card.code, &bars_json, &params_json).await;
+    if let Some((_, msg)) = crate::ashare_rules::classify_sandbox_rejection(
+        &ast,
+        &py.signal_engine,
+        py.lookahead_clean,
+        &py.error,
+    ) {
+        card.incubation_last_error = msg.clone();
+        return (0, false, msg, data_source);
+    }
+    let Some(signals) = py.signals else {
+        let err = "隔离 Python 沙箱未返回有效信号序列，已中止本次孵化推进".to_owned();
+        card.incubation_last_error = err.clone();
+        return (0, false, err, data_source);
+    };
+
+    let (adv, crowned, msg) = advance_card_incubation_with_bars_tagged(
+        card,
+        &bars,
+        &signals,
+        data_source,
+        &py.signal_engine,
+    );
     (adv, crowned, msg, data_source)
 }
 
@@ -451,6 +657,7 @@ pub(super) async fn post_incubate_strategy(
         "incubation_nav": card.incubation_nav,
         "incubation_max_dd": card.incubation_max_dd,
         "incubation_last_date": card.incubation_last_date,
+        "incubation_last_error": card.incubation_last_error,
         "crown_verified": card.crown_verified,
         "proven_30d": card.proven_30d,
         "data_source": data_source,
@@ -475,6 +682,7 @@ pub(super) async fn post_incubate_all(
     let mut settled_cards = 0usize;
     let mut total_days_advanced = 0u32;
     let mut newly_crowned_names: Vec<String> = Vec::new();
+    let mut skipped_errors: Vec<String> = Vec::new();
     let mut updated_rows: Vec<(String, String)> = Vec::new();
 
     for card in &mut all_cards {
@@ -482,12 +690,16 @@ pub(super) async fn post_incubate_all(
             continue;
         }
         settled_cards += 1;
+        let prev_err = card.incubation_last_error.clone();
         let (adv, crowned, _, _) = incubate_single_card_live(&state, card).await;
         total_days_advanced += adv;
         if crowned {
             newly_crowned_names.push(card.name.clone());
         }
-        if adv > 0 {
+        if !card.incubation_last_error.is_empty() {
+            skipped_errors.push(format!("{}：{}", card.name, card.incubation_last_error));
+        }
+        if adv > 0 || card.incubation_last_error != prev_err {
             let raw = serde_json::to_string(card).map_err(|_| failure())?;
             updated_rows.push((card.id.clone(), raw));
         }
@@ -520,6 +732,11 @@ pub(super) async fn post_incubate_all(
         )
     } else if settled_cards == 0 {
         "当前暂无运行中（ACTIVE）策略，请先启动至少 1 张策略卡开启盘后孵化".into()
+    } else if !skipped_errors.is_empty() {
+        format!(
+            "盘后孵化未推进（{}）",
+            skipped_errors.first().cloned().unwrap_or_default()
+        )
     } else {
         format!(
             "已核对全部 {settled_cards} 套运行中策略：均已同步至最新收盘交易日，下一交易日收盘后可继续推进"
@@ -530,6 +747,7 @@ pub(super) async fn post_incubate_all(
         "settled_cards": settled_cards,
         "total_days_advanced": total_days_advanced,
         "newly_crowned": newly_crowned_names,
+        "errors": skipped_errors,
         "message": message,
         "strategies": cards
     })))
@@ -584,12 +802,13 @@ pub(crate) async fn run_auto_post_close_settlement(
             continue;
         }
         settled_cards += 1;
+        let prev_err = card.incubation_last_error.clone();
         let (adv, crowned, _, _) = incubate_single_card_live(state, card).await;
         total_days_advanced += adv;
         if crowned {
             newly_crowned_names.push(card.name.clone());
         }
-        if adv > 0 {
+        if adv > 0 || card.incubation_last_error != prev_err {
             let raw = serde_json::to_string(card).map_err(|_| failure())?;
             updated_rows.push((card.id.clone(), raw));
         }
@@ -874,6 +1093,15 @@ pub(super) async fn post_import_strategy_card(
         proven_30d: false,
         origin_tag: "📥 导入自 .sdcard".into(),
         community_source_id: String::new(),
+        is_builtin_example: false,
+        evidence_level: "UNVERIFIED_IMPORT".into(),
+        bar_count: 0,
+        date_range: String::new(),
+        server_trial_count: 0,
+        holdout_days: 0,
+        incubation_last_error: String::new(),
+        target_symbol: String::new(),
+        universe_symbols: Vec::new(),
     };
 
     let market_cfg = state.config.market_key.is_some();
@@ -944,7 +1172,7 @@ pub(super) fn default_fuse_mode() -> String {
     "deterministic".into()
 }
 pub(super) fn default_fuse_sym() -> String {
-    "XSHG:510300".into()
+    crate::ashare_rules::DEFAULT_PUBLIC_PREVIEW_SYMBOL.into()
 }
 
 /// 双卡基因融合实验室（实算双卡相关性 + 合并数据原料配方 + 确定性/真LLM 源码融合 + 隔离 Python 沙箱实测 + 可选铸卡入库）。
@@ -960,41 +1188,70 @@ pub(super) async fn post_fuse_strategies(
     }
     let pa_id = req.parent_a_id.trim().to_owned();
     let pb_id = req.parent_b_id.trim().to_owned();
-    let sym = normalize_symbol(&req.symbol);
+    let sym = if req.symbol.trim().is_empty() {
+        crate::ashare_rules::DEFAULT_PUBLIC_PREVIEW_SYMBOL.to_owned()
+    } else {
+        normalize_symbol(&req.symbol)
+    };
     let weight_a = req.weight_a.clamp(0.20, 0.80);
 
-    let (parent_a, parent_b, profile, providers, role_routes, library_curves) = store_of(&state)
-        .run(move |db| {
-            ensure_seeded(db)?;
-            let cards: Vec<StrategyCard> = load_json_rows(
-                db,
-                "SELECT body_json FROM strategy_cards ORDER BY created_at DESC, id ASC",
-            )?;
-            let a = cards
-                .iter()
-                .find(|c| c.id == pa_id)
-                .cloned()
-                .ok_or_else(|| AppError::bad("parent_a_missing", "父卡 A 不存在"))?;
-            let b = cards
-                .iter()
-                .find(|c| c.id == pb_id)
-                .cloned()
-                .ok_or_else(|| AppError::bad("parent_b_missing", "父卡 B 不存在"))?;
-            if a.status == "ARCHIVED" || b.status == "ARCHIVED" {
-                return Err(AppError::bad("archived_parent", "已归档策略卡不可参与融合"));
+    let (
+        parent_a,
+        parent_b,
+        profile,
+        constitution,
+        sym_name,
+        providers,
+        role_routes,
+        library_curves,
+    ) = store_of(&state)
+        .run({
+            let sym_q = sym.clone();
+            move |db| {
+                ensure_seeded(db)?;
+                let cards: Vec<StrategyCard> = load_json_rows(
+                    db,
+                    "SELECT body_json FROM strategy_cards ORDER BY created_at DESC, id ASC",
+                )?;
+                let a = cards
+                    .iter()
+                    .find(|c| c.id == pa_id)
+                    .cloned()
+                    .ok_or_else(|| AppError::bad("parent_a_missing", "父卡 A 不存在"))?;
+                let b = cards
+                    .iter()
+                    .find(|c| c.id == pb_id)
+                    .cloned()
+                    .ok_or_else(|| AppError::bad("parent_b_missing", "父卡 B 不存在"))?;
+                if a.status == "ARCHIVED" || b.status == "ARCHIVED" {
+                    return Err(AppError::bad("archived_parent", "已归档策略卡不可参与融合"));
+                }
+                let prof = active_profile(db)?;
+                let constitution = load_constitution_in_db(db)?;
+                let pool = load_symbol_pool(db)?;
+                let sym_name = pool
+                    .iter()
+                    .find(|p| p.symbol == sym_q)
+                    .map(|p| p.name.clone())
+                    .or_else(|| {
+                        BUILTIN_CN_SYMBOLS
+                            .iter()
+                            .find(|(s, _, _, _)| *s == sym_q)
+                            .map(|(_, n, _, _)| (*n).to_owned())
+                    })
+                    .unwrap_or_else(|| sym_q.clone());
+                let prs: Vec<LlmProvider> = load_json_rows(
+                    db,
+                    "SELECT body_json FROM llm_providers ORDER BY sort_order ASC, id ASC",
+                )?;
+                let routes = get_kv(db, "role_routes", json!({"writer": "DeepSeek-R1"}))?;
+                let curves: Vec<Vec<f64>> = cards
+                    .into_iter()
+                    .filter(|c| c.status == "ACTIVE" && c.spark_points.len() >= 4)
+                    .map(|c| c.spark_points)
+                    .collect();
+                Ok((a, b, prof, constitution, sym_name, prs, routes, curves))
             }
-            let prof = active_profile(db)?;
-            let prs: Vec<LlmProvider> = load_json_rows(
-                db,
-                "SELECT body_json FROM llm_providers ORDER BY sort_order ASC, id ASC",
-            )?;
-            let routes = get_kv(db, "role_routes", json!({"writer": "DeepSeek-R1"}))?;
-            let curves: Vec<Vec<f64>> = cards
-                .into_iter()
-                .filter(|c| c.status == "ACTIVE" && c.spark_points.len() >= 4)
-                .map(|c| c.spark_points)
-                .collect();
-            Ok((a, b, prof, prs, routes, curves))
         })
         .await?;
 
@@ -1019,9 +1276,9 @@ pub(super) async fn post_fuse_strategies(
     } else if req.mode == "ai" {
         let writer_hint = role_routes["writer"].as_str().unwrap_or("DeepSeek-R1");
         if let Some(writer) = studio_llm::resolve_provider(&state.config, &providers, writer_hint) {
-            let sys = "你是 SparkData Studio 策略基因融合工程师。将两份 Python 策略逻辑融合为更精炼的无未来函数单文件策略（仅用 math/statistics，禁止 os/sys/requests/eval）。\
+            let sys_raw = "你是 SparkData Studio 策略基因融合工程师。将两份 Python 策略逻辑融合为更精炼的无未来函数单文件策略（仅用 math/statistics，禁止 os/sys/requests/eval）。\
 请保持简短思考并直接输出严格 JSON：{\"note\":\"1句融合说明\",\"code\":\"完整可运行 def generate_signals(bars, params): 源码（40行以内）\"}";
-            let usr = format!(
+            let usr_raw = format!(
                 "父卡A（权重{:.0}%，年化{:.1}%，回撤{:.1}%）：\n{}\n\n父卡B（权重{:.0}%，年化{:.1}%，回撤{:.1}%）：\n{}\n合并数据原料：{merged_deps}",
                 weight_a * 100.0,
                 parent_a.cagr,
@@ -1032,7 +1289,9 @@ pub(super) async fn post_fuse_strategies(
                 parent_b.max_dd,
                 parent_b.code
             );
-            match studio_llm::complete_json(&state.config.model_client, &writer, sys, &usr, 1400)
+            let (sys, usr) =
+                inject_constitution_into_llm_prompts(sys_raw, &usr_raw, &constitution, &profile);
+            match studio_llm::complete_json(&state.config.model_client, &writer, &sys, &usr, 1400)
                 .await
             {
                 Ok(v) => {
@@ -1097,9 +1356,16 @@ pub(super) async fn post_fuse_strategies(
     )
     .await;
 
-    let can_commit = outcome.ast_audit.passed
-        && outcome.lookahead_clean
-        && outcome.signal_engine != "python_sandbox_error";
+    let ban_reason =
+        crate::ashare_rules::check_constitution_entry_ban(&sym, &sym_name, &constitution);
+    let sandbox_rejection = crate::ashare_rules::classify_sandbox_rejection(
+        &outcome.ast_audit,
+        &outcome.signal_engine,
+        outcome.lookahead_clean,
+        &outcome.sandbox_error,
+    );
+    let can_commit =
+        sandbox_rejection.is_none() && outcome.tier_report.can_mint && ban_reason.is_none();
     let passed_cnt = outcome.gate_results.iter().filter(|g| g.passed).count();
     let total_cnt = outcome.gate_results.len();
 
@@ -1116,14 +1382,14 @@ pub(super) async fn post_fuse_strategies(
 
     if req.commit {
         if !can_commit {
-            let reason = if !outcome.ast_audit.passed {
-                format!("AST 静态拦截：{}", outcome.ast_audit.violations.join("；"))
-            } else if !outcome.lookahead_clean {
-                "检测到历史信号漂移（存在未来函数风险）".into()
-            } else if !outcome.sandbox_error.trim().is_empty() {
-                format!("隔离沙箱运行异常：{}", outcome.sandbox_error.trim())
+            let reason = if let Some((_, msg)) = sandbox_rejection {
+                msg
+            } else if let Some(bmsg) = ban_reason {
+                bmsg
+            } else if !outcome.tier_report.can_mint {
+                outcome.tier_report.cap_reason.clone()
             } else {
-                "未通过 AST 安全沙箱或无未来函数校验".into()
+                "未通过安全沙箱或证据定级校验".into()
             };
             return Err(AppError::bad(
                 "fusion_sandbox_rejected",
@@ -1137,6 +1403,10 @@ pub(super) async fn post_fuse_strategies(
             .step_by((outcome.curve.len() / 12).max(1))
             .map(|pt| pt.strategy_nav)
             .collect();
+        let date_range = match (outcome.curve.first(), outcome.curve.last()) {
+            (Some(f), Some(l)) => format!("{} ~ {}", f.date, l.date),
+            _ => String::new(),
+        };
         let origin = format!("🧬 融合自 {} × {}", parent_a.name, parent_b.name);
         let new_card = StrategyCard {
             id: cid.clone(),
@@ -1183,6 +1453,15 @@ pub(super) async fn post_fuse_strategies(
             proven_30d: false,
             origin_tag: origin,
             community_source_id: String::new(),
+            is_builtin_example: false,
+            evidence_level: outcome.tier_report.evidence_level.clone(),
+            bar_count: outcome.bar_count,
+            date_range,
+            server_trial_count: outcome.tier_report.server_trial_count,
+            holdout_days: outcome.tier_report.holdout_days,
+            incubation_last_error: String::new(),
+            target_symbol: sym.clone(),
+            universe_symbols: Vec::new(),
         };
         let cards = store_of(&state)
             .run(move |db| {
@@ -1450,6 +1729,15 @@ pub(super) async fn post_import_community_card(
                 proven_30d: false,
                 origin_tag: format!("🌐 社区卡牌库 · {author}"),
                 community_source_id: cid_target,
+                is_builtin_example: false,
+                evidence_level: "UNVERIFIED_IMPORT".into(),
+                bar_count: 0,
+                date_range: String::new(),
+                server_trial_count: 0,
+                holdout_days: 0,
+                incubation_last_error: String::new(),
+                target_symbol: String::new(),
+                universe_symbols: Vec::new(),
             };
             let body = serde_json::to_string(&new_card).map_err(|_| failure())?;
             db.execute(

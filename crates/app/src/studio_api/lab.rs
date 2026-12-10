@@ -13,6 +13,7 @@ pub(super) async fn post_ast_check(Json(req): Json<AstCheckReq>) -> Result<Json<
 
 #[derive(Deserialize)]
 pub(super) struct BacktestReq {
+    #[serde(default)]
     symbol: String,
     #[serde(default = "default_kind")]
     strategy_kind: String,
@@ -24,8 +25,11 @@ pub(super) struct BacktestReq {
     #[serde(default = "default_slip")]
     slippage_bps: f64,
     #[serde(default)]
+    initial_capital: Option<f64>,
+    #[serde(default)]
     gates: Vec<CustomGateSpec>,
     #[serde(default = "default_trial_count")]
+    #[allow(dead_code)]
     trial_count: usize,
     #[serde(default)]
     data_modules: Vec<String>,
@@ -54,31 +58,105 @@ pub(super) fn default_trial_count() -> usize {
     1
 }
 
+/// 构造服务端回测多重假设检验账本的规范化维度键：`(排序去重标的集)|(时间周期)`。
+pub(super) fn build_trial_scope_key(symbols: &[String], timeframe: &str) -> String {
+    let mut sorted: Vec<String> = symbols
+        .iter()
+        .map(|s| crate::ashare_rules::normalize_ashare_symbol(s))
+        .collect();
+    sorted.sort();
+    sorted.dedup();
+    let tf = if timeframe.trim().is_empty() {
+        "daily"
+    } else {
+        timeframe.trim()
+    };
+    format!("{}|{}", sorted.join(","), tf)
+}
+
+/// 原子递增服务端 `strategy_trial_ledger` 试错次数并返回最新累计值（彻底杜绝客户端写死 `trial_count=1` 虚增 DSR）。
+pub(super) fn increment_trial_count_in_db(
+    db: &Connection,
+    scope_key: &str,
+) -> Result<usize, AppError> {
+    let ts = now_iso();
+    db.execute(
+        "INSERT INTO strategy_trial_ledger(scope_key, trial_count, updated_at)
+         VALUES(?1, 1, ?2)
+         ON CONFLICT(scope_key) DO UPDATE SET trial_count = trial_count + 1, updated_at = excluded.updated_at",
+        params![scope_key, ts],
+    )
+    .map_err(|_| failure())?;
+    let cnt: i64 = db
+        .query_row(
+            "SELECT trial_count FROM strategy_trial_ledger WHERE scope_key=?1",
+            params![scope_key],
+            |r| r.get(0),
+        )
+        .unwrap_or(1);
+    Ok(cnt.max(1) as usize)
+}
+
+pub(super) fn lookup_symbol_name_in_db(db: &Connection, sym: &str) -> String {
+    load_symbol_pool(db)
+        .ok()
+        .and_then(|pool| pool.into_iter().find(|p| p.symbol == sym).map(|p| p.name))
+        .or_else(|| {
+            BUILTIN_CN_SYMBOLS
+                .iter()
+                .find(|(s, _, _, _)| *s == sym)
+                .map(|(_, n, _, _)| (*n).to_owned())
+        })
+        .unwrap_or_else(|| sym.to_owned())
+}
+
+pub(super) fn resolve_lab_symbol(raw: &str) -> String {
+    if raw.trim().is_empty() {
+        crate::ashare_rules::DEFAULT_PUBLIC_PREVIEW_SYMBOL.to_owned()
+    } else {
+        normalize_symbol(raw)
+    }
+}
+
 pub(super) async fn post_backtest(
     State(state): State<AppState>,
     Json(req): Json<BacktestReq>,
 ) -> Result<Json<Value>, AppError> {
-    let sym = normalize_symbol(&req.symbol);
+    let sym = resolve_lab_symbol(&req.symbol);
     let code_trim = req.code.trim().to_owned();
-    let (profile, library_curves, identical_code_in_library) = store_of(&state)
-        .run(move |db| {
-            ensure_seeded(db)?;
-            let prof = active_profile(db)?;
-            let cards: Vec<StrategyCard> = load_json_rows(
-                db,
-                "SELECT body_json FROM strategy_cards ORDER BY created_at DESC, id ASC",
-            )?;
-            let mut curves = Vec::new();
-            let mut identical = false;
-            for c in cards.into_iter().filter(|c| c.status == "ACTIVE") {
-                if !code_trim.is_empty() && c.code.trim() == code_trim {
-                    identical = true;
+    let scope_key = build_trial_scope_key(std::slice::from_ref(&sym), &req.timeframe);
+    let (
+        profile,
+        constitution,
+        sym_name,
+        server_trial_count,
+        library_curves,
+        identical_code_in_library,
+    ) = store_of(&state)
+        .run({
+            let sym_q = sym.clone();
+            move |db| {
+                ensure_seeded(db)?;
+                let prof = active_profile(db)?;
+                let constitution = load_constitution_in_db(db)?;
+                let sym_name = lookup_symbol_name_in_db(db, &sym_q);
+                let trial_cnt = increment_trial_count_in_db(db, &scope_key)?;
+                let cards: Vec<StrategyCard> = load_json_rows(
+                    db,
+                    "SELECT body_json FROM strategy_cards ORDER BY created_at DESC, id ASC",
+                )?;
+                let mut curves = Vec::new();
+                let mut identical = false;
+                for c in cards.into_iter().filter(|c| c.status == "ACTIVE") {
+                    if !code_trim.is_empty() && c.code.trim() == code_trim {
+                        identical = true;
+                    }
+                    if c.spark_points.len() >= 4 {
+                        curves.push(c.spark_points);
+                    }
                 }
-                if c.spark_points.len() >= 4 {
-                    curves.push(c.spark_points);
-                }
+                Ok((prof, constitution, sym_name, trial_cnt, curves, identical))
             }
-            Ok((prof, curves, identical))
         })
         .await?;
 
@@ -119,11 +197,13 @@ pub(super) async fn post_backtest(
     let (mut bars_for_exec, tf_label) =
         studio_backtest::build_intraday_bars_from_daily(&sliced_daily, &req.timeframe);
     let is_intraday_derived = matches!(req.timeframe.as_str(), "intraday_60m" | "intraday_30m");
-    let eff_data_source = if is_intraday_derived {
-        if data_source == "sparkdata_authenticated" {
-            "sparkdata_daily_derived_intraday"
-        } else {
-            "public_preview_derived_intraday"
+    let eff_data_source = if data_source == "synthetic_demo" {
+        "synthetic_demo"
+    } else if is_intraday_derived {
+        match data_source {
+            "sparkdata_authenticated" => "sparkdata_daily_derived_intraday",
+            "local_byod" => "local_byod_derived_intraday",
+            _ => "public_preview_derived_intraday",
         }
     } else {
         data_source
@@ -159,16 +239,36 @@ pub(super) async fn post_backtest(
         }
     });
 
-    // 在隔离 Python 沙箱子进程中真实执行用户/AI 策略代码，并做因果无未来函数差分检测
-    let py_exec = studio_sandbox::execute_python_signals(&req.code, &bars_json, &params_json).await;
+    // 在隔离 Python 沙箱子进程中真实执行用户/AI 策略代码，并做因果无未来函数差分检测（零静默降级）
+    let py_exec = if req.code.trim().is_empty() {
+        studio_sandbox::PythonExecOutcome {
+            signal_engine: "native_archetype_preview".into(),
+            signals: None,
+            lookahead_clean: true,
+            runtime_ms: 0,
+            error: String::new(),
+        }
+    } else {
+        studio_sandbox::execute_python_signals(&req.code, &bars_json, &params_json).await
+    };
+
+    let eff_capital = req
+        .initial_capital
+        .filter(|v| v.is_finite() && *v >= 1_000.0)
+        .unwrap_or(constitution.capital_yuan);
+    let ban_reason =
+        crate::ashare_rules::check_constitution_entry_ban(&sym, &sym_name, &constitution);
 
     let mut out = studio_backtest::run_backtest(studio_backtest::BacktestParams {
         symbol: &sym,
+        symbol_name: &sym_name,
         strategy_kind: &req.strategy_kind,
         code: &req.code,
         lookback: req.lookback,
         stop_loss: req.stop_loss,
         slippage_bps: req.slippage_bps,
+        initial_capital: eff_capital,
+        entry_ban_reason: ban_reason.as_deref(),
         profile: &profile,
         gates: &gates,
         bars_input: Some(bars_for_exec),
@@ -178,7 +278,7 @@ pub(super) async fn post_backtest(
         lookahead_clean: py_exec.lookahead_clean,
         sandbox_runtime_ms: py_exec.runtime_ms,
         sandbox_error: &py_exec.error,
-        trial_count: req.trial_count.max(1),
+        trial_count: server_trial_count,
         library_curves: &library_curves,
         identical_code_in_library,
     });
@@ -207,6 +307,7 @@ pub(super) struct LabEvolveReq {
     round: usize,
     #[serde(default = "default_max_rounds")]
     max_rounds: usize,
+    #[serde(default)]
     symbol: String,
     #[serde(default)]
     prompt_dna: String,
@@ -228,6 +329,10 @@ pub(super) struct LabEvolveReq {
     optimizer_model: String,
     #[serde(default)]
     prev_outcome: Option<Value>,
+    #[serde(default)]
+    timeframe: String,
+    #[serde(default)]
+    skip_trial_increment: bool,
 }
 pub(super) fn default_max_rounds() -> usize {
     3
@@ -351,7 +456,7 @@ def generate_signals(bars, params):
         ma_slow = mean(win)
         short_win = win[-lookback:]
         rets = [short_win[k] / short_win[k - 1] - 1.0 for k in range(1, len(short_win)) if short_win[k - 1] > 0]
-        vol = stdev(rets) * math.sqrt(252.0) if len(rets) > 2 else 0.16
+        vol = stdev(rets) * math.sqrt(244.0) if len(rets) > 2 else 0.16
         dd = (px / peak - 1.0) if peak > 0 else 0.0
         if dd < -stop_loss * 1.4:
             signals.append(0.10)
@@ -424,7 +529,7 @@ def generate_signals(bars, params):
         px = bars[i]["close"]
         mom = px / bars[i - lookback]["close"] - 1.0 if bars[i - lookback]["close"] > 0 else 0.0
         rets = [bars[k]["close"] / bars[k - 1]["close"] - 1.0 for k in range(i - lookback + 1, i + 1) if bars[k - 1]["close"] > 0]
-        vol = stdev(rets) * math.sqrt(252.0) if len(rets) > 2 else 0.15
+        vol = stdev(rets) * math.sqrt(244.0) if len(rets) > 2 else 0.15
         if px >= m50 and mom > 0.008:
             signals.append(min(0.92, round(0.17 / max(vol, 0.09), 2)))
         elif mom < -stop_loss:
@@ -443,14 +548,16 @@ def generate_signals(bars, params):
     }
 }
 
-/// M1 真闭环研发步进接口：召回 FTS5 失败记忆 → 真 LLM（或透明离线示范）提出假设并改写 Python 源码 → 红队复核 → 返回行级 Code Diff。
+/// M1 真闭环研发步进接口：召回 FTS5 失败记忆 → 注入个人交易宪法 → 真 LLM（或透明离线示范）仅依据前 80% Train+Val 诊断提出假设并改写 Python 源码 → 红队复核 → 返回行级 Code Diff。
 pub(super) async fn post_lab_evolve(
     State(state): State<AppState>,
     Json(req): Json<LabEvolveReq>,
 ) -> Result<Json<Value>, AppError> {
-    let sym = normalize_symbol(&req.symbol);
+    let sym = resolve_lab_symbol(&req.symbol);
     let round = req.round.clamp(1, 20);
     let max_rounds = req.max_rounds.clamp(1, 20);
+    let scope_key = build_trial_scope_key(std::slice::from_ref(&sym), &req.timeframe);
+    let skip_inc = req.skip_trial_increment;
 
     // 1. 若上轮未全过闸，自动提炼精简避坑教训沉淀入 SQLite FTS5 失败记忆库
     if let Some(ref prev) = req.prev_outcome
@@ -479,10 +586,10 @@ pub(super) async fn post_lab_evolve(
                 )
             } else {
                 format!(
-                    "标的 {sym} R{} 未过闸：{}（年化 {}% / 回撤 {}%），下轮应精简参数并收敛仓位波动",
+                    "标的 {sym} R{} 未过闸：{}（Train+Val 夏普 {} / 回撤 {}%），下轮应精简参数并收敛仓位波动",
                     round.saturating_sub(1).max(1),
                     failed_list.join("、"),
-                    prev["cagr_pct"].as_f64().unwrap_or(0.0),
+                    prev["train_val_sharpe"].as_f64().unwrap_or(0.0),
                     prev["max_drawdown_pct"].as_f64().unwrap_or(0.0)
                 )
             };
@@ -517,18 +624,38 @@ pub(super) async fn post_lab_evolve(
     })
     .unwrap_or_default();
 
-    // 3. 读取配置模型列表与防同家族互审设置
-    let (providers, forbid_same_family) = store_of(&state)
-        .run(|db| {
-            ensure_seeded(db)?;
-            let prs: Vec<LlmProvider> = load_json_rows(
-                db,
-                "SELECT body_json FROM llm_providers ORDER BY sort_order ASC, id ASC",
-            )?;
-            let routes = get_kv(db, "role_routes", json!({"forbid_same_family": true}))?;
-            Ok((prs, routes["forbid_same_family"].as_bool().unwrap_or(true)))
-        })
-        .await?;
+    // 3. 读取配置模型列表、交易宪法、市场画像、服务端 trial_count 与防同家族互审设置
+    let (providers, forbid_same_family, constitution, profile, server_trial_count) =
+        store_of(&state)
+            .run(move |db| {
+                ensure_seeded(db)?;
+                let prs: Vec<LlmProvider> = load_json_rows(
+                    db,
+                    "SELECT body_json FROM llm_providers ORDER BY sort_order ASC, id ASC",
+                )?;
+                let routes = get_kv(db, "role_routes", json!({"forbid_same_family": true}))?;
+                let constitution = load_constitution_in_db(db)?;
+                let prof = active_profile(db)?;
+                let trial_cnt = if skip_inc {
+                    db.query_row(
+                        "SELECT trial_count FROM strategy_trial_ledger WHERE scope_key=?1",
+                        params![scope_key],
+                        |r| r.get::<_, i64>(0),
+                    )
+                    .unwrap_or(1)
+                    .max(1) as usize
+                } else {
+                    increment_trial_count_in_db(db, &scope_key)?
+                };
+                Ok((
+                    prs,
+                    routes["forbid_same_family"].as_bool().unwrap_or(true),
+                    constitution,
+                    prof,
+                    trial_cnt,
+                ))
+            })
+            .await?;
 
     let family_warning = if req.orch_mode != "single"
         && forbid_same_family
@@ -570,21 +697,23 @@ pub(super) async fn post_lab_evolve(
     };
 
     if let Some(ref writer) = writer_resolved {
-        let sys_prompt = "你是 SparkData Studio 确定性量化策略工程师。严格遵守中国 A 股与 ETF 交易规则（T+1/涨跌停/无未来函数）。\
+        let sys_prompt_raw = "你是 SparkData Studio 确定性量化策略工程师。严格遵守中国 A 股与 ETF 交易规则（T+1/涨跌停/无未来函数/年化244交易日）。\
 仅可使用 Python 纯标准数学库（math/statistics/collections），严禁导入 os/sys/requests/subprocess/open/eval/exec/getattr 等高危模块与双下划线反射。\
 请保持内部推理简短凝练、避免冗长推演，直接输出精炼紧凑的严格 JSON 对象（不要任何多余解释），代码控制在 40 行以内。字段为：{\"hypothesis\":\"1-2句中文改写假说\",\"code\":\"完整可运行Python源码，必须包含 def generate_signals(bars, params): 返回与bars等长的[0.0,1.0]目标仓位浮点列表，只能使用当前及历史bars[0..=i]，禁止使用bars[i+1:]或全序列均值\",\"suggested_lookback\":18,\"suggested_stop_loss\":0.07}";
+        // 严格防样本外泄露：仅向多轮演化器提供前 80% Train+Validation 指标，绝不暴露后 20% 冻结 Holdout oos_sharpe
         let prev_summary = req
             .prev_outcome
             .as_ref()
             .map(|v| {
                 json!({
-                    "cagr_pct": v["cagr_pct"],
-                    "oos_sharpe": v["oos_sharpe"],
+                    "train_sharpe": v["train_sharpe"],
+                    "val_sharpe": v["val_sharpe"],
+                    "train_val_sharpe": v["train_val_sharpe"],
                     "max_drawdown_pct": v["max_drawdown_pct"],
                     "dsr_prob": v["dsr_prob"],
                     "corr_estimate": v["corr_estimate"],
+                    "signal_engine": v["signal_engine"],
                     "sandbox_error": v["sandbox_error"],
-                    "gate_results": v["gate_results"],
                 })
                 .to_string()
             })
@@ -597,8 +726,8 @@ pub(super) async fn post_lab_evolve(
         } else {
             String::new()
         };
-        let user_prompt = format!(
-            "当前轮次：第 {round}/{max_rounds} 轮\n目标标的：{sym}\n已绑定 SparkData 数据原料：{mods_zh}\nPrompt 基因：{}\n用户附加指令：{}\n历史失败记忆（须避坑）：{}\n上轮回测诊断：{prev_summary}{opt_hint}\n当前源码：\n{}",
+        let user_prompt_raw = format!(
+            "当前轮次：第 {round}/{max_rounds} 轮（服务端累计试错 {server_trial_count} 次）\n目标标的：{sym}\n已绑定 SparkData 数据原料：{mods_zh}\nPrompt 基因：{}\n用户附加指令：{}\n历史失败记忆（须避坑）：{}\n上轮前80%研发集（Train+Val）诊断：{prev_summary}{opt_hint}\n当前源码：\n{}",
             req.prompt_dna,
             req.user_instruction,
             if memory_hits.is_empty() {
@@ -608,11 +737,17 @@ pub(super) async fn post_lab_evolve(
             },
             req.current_code
         );
+        let (sys_prompt, user_prompt) = inject_constitution_into_llm_prompts(
+            sys_prompt_raw,
+            &user_prompt_raw,
+            &constitution,
+            &profile,
+        );
 
         match studio_llm::complete_json(
             &state.config.model_client,
             writer,
-            sys_prompt,
+            &sys_prompt,
             &user_prompt,
             1400,
         )
@@ -627,7 +762,7 @@ pub(super) async fn post_lab_evolve(
                     hypothesis = studio_llm::sanitize_neutral_research_text(
                         val["hypothesis"]
                             .as_str()
-                            .unwrap_or("大模型已依据上轮诊断改写策略信号逻辑"),
+                            .unwrap_or("大模型已依据上轮诊断与个人交易宪法改写策略信号逻辑"),
                     );
                     new_code = candidate_code;
                     suggested_lookback = val["suggested_lookback"]
@@ -641,20 +776,29 @@ pub(super) async fn post_lab_evolve(
                         .clamp(0.03, 0.20);
                     suggested_kind = req.strategy_kind.clone();
 
-                    // 双/多模型模式下邀请异构红队做静态逻辑与过拟合复核
+                    // 双/多模型模式下邀请异构红队做静态逻辑与交易宪法合规复核
                     if let Some(ref rev) = reviewer_resolved {
-                        let rev_sys = "你是独立量化红队代码审计官，检查给定 Python 策略是否存在未来函数、参数过度拟合或风控缺失。仅输出严格 JSON：{\"approved\":true,\"notes\":\"1句简明中文红队评语\"}";
+                        let rev_sys_raw = "你是独立量化红队代码审计官，检查给定 Python 策略是否存在未来函数、参数过度拟合或违反个人交易宪法红线。仅输出严格 JSON：{\"approved\":true,\"notes\":\"1句简明中文红队评语\"}";
+                        let rev_usr_raw = format!("请审计以下策略代码（标的 {sym}）：\n{new_code}");
+                        let (rev_sys, rev_usr) = inject_constitution_into_llm_prompts(
+                            rev_sys_raw,
+                            &rev_usr_raw,
+                            &constitution,
+                            &profile,
+                        );
                         if let Ok(rv) = studio_llm::complete_json(
                             &state.config.model_client,
                             rev,
-                            rev_sys,
-                            &format!("请审计以下策略代码（标的 {sym}）：\n{new_code}"),
+                            &rev_sys,
+                            &rev_usr,
                             240,
                         )
                         .await
                         {
                             let note = studio_llm::sanitize_neutral_research_text(
-                                rv["notes"].as_str().unwrap_or("红队已完成因果边界复核"),
+                                rv["notes"]
+                                    .as_str()
+                                    .unwrap_or("红队已完成因果边界与宪法红线复核"),
                             );
                             reviewer_notes = format!("[红队 · {}] {note}", rev.display_name);
                         }
@@ -705,7 +849,7 @@ pub(super) async fn post_lab_evolve(
         suggested_kind = k;
         if req.orch_mode != "single" {
             reviewer_notes = format!(
-                "[离线红队自检] AST 白名单 0 违规 · 自由参数 {} 个 · 因果无未来函数预检就绪",
+                "[离线红队自检] AST 白名单 0 违规 · 自由参数 {} 个 · 交易宪法约束已核验",
                 studio_sandbox::count_strategy_params(&new_code)
             );
         }
@@ -717,6 +861,7 @@ pub(super) async fn post_lab_evolve(
     Ok(Json(json!({
         "round": round,
         "max_rounds": max_rounds,
+        "server_trial_count": server_trial_count,
         "hypothesis": hypothesis,
         "code": new_code,
         "code_diff": code_diff,
@@ -746,6 +891,8 @@ pub(super) struct ForgeReq {
     corr: f64,
     gates_label: String,
     #[serde(default)]
+    symbol: String,
+    #[serde(default)]
     data_deps: String,
     #[serde(default)]
     market_scope: String,
@@ -767,6 +914,18 @@ pub(super) struct ForgeReq {
     trades_count: Option<usize>,
     #[serde(default)]
     data_source: Option<String>,
+    #[serde(default)]
+    signal_engine: Option<String>,
+    #[serde(default)]
+    lookahead_clean: Option<bool>,
+    #[serde(default)]
+    sandbox_error: Option<String>,
+    #[serde(default)]
+    date_range: String,
+    #[serde(default)]
+    server_trial_count: Option<usize>,
+    #[serde(default)]
+    holdout_days: Option<usize>,
     #[serde(default)]
     gates_passed: Option<usize>,
     #[serde(default)]
@@ -792,21 +951,67 @@ fn parse_gates_fraction(label: &str, default_total: usize, tier_hint: &str) -> (
     (passed, total)
 }
 
+fn extract_symbol_from_scope(scope: &str) -> Option<String> {
+    for token in scope.split([' ', '·', '（', '）', '(', ')', '，', ',']) {
+        let up = token.trim().to_uppercase();
+        if up.starts_with("XSHG:") || up.starts_with("XSHE:") || up.starts_with("XBSE:") {
+            return Some(up);
+        }
+    }
+    None
+}
+
 pub(super) async fn post_forge_card(
     State(state): State<AppState>,
     Json(req): Json<ForgeReq>,
 ) -> Result<Json<Value>, AppError> {
-    let audit = studio_sandbox::inspect_python_strategy(&req.code);
-    if !audit.passed {
-        return Err(AppError::bad(
-            "ast_rejected",
-            "策略代码未通过 AST 安全沙箱检查，禁止铸入策略资产库",
-        ));
+    let audit = if req.code.contains("def generate_weights")
+        && !req.code.contains("def generate_signals")
+    {
+        studio_sandbox::inspect_portfolio_strategy(&req.code)
+    } else {
+        studio_sandbox::inspect_python_strategy(&req.code)
+    };
+    let sig_eng = req.signal_engine.as_deref().unwrap_or("python_sandbox");
+    let lookahead_ok = req.lookahead_clean.unwrap_or(true);
+    let sb_err = req.sandbox_error.as_deref().unwrap_or("");
+    if let Some((err_code, err_msg)) =
+        crate::ashare_rules::classify_sandbox_rejection(&audit, sig_eng, lookahead_ok, sb_err)
+    {
+        return Err(AppError::bad(err_code, &err_msg));
     }
+
     let name = req.name.trim().to_owned();
     if name.is_empty() || name.chars().count() > 40 {
         return Err(AppError::bad("invalid_name", "策略名称需为 1 至 40 个字符"));
     }
+
+    let target_sym = if !req.symbol.trim().is_empty() {
+        normalize_symbol(&req.symbol)
+    } else {
+        extract_symbol_from_scope(&req.market_scope).unwrap_or_default()
+    };
+
+    // 校验交易宪法禁买红线（ST / 北交所 / 禁买黑名单）
+    if !target_sym.is_empty() {
+        let sym_chk = target_sym.clone();
+        let ban_opt = store_of(&state)
+            .run(move |db| {
+                ensure_seeded(db)?;
+                let constitution = load_constitution_in_db(db)?;
+                let sym_name = lookup_symbol_name_in_db(db, &sym_chk);
+                Ok(crate::ashare_rules::check_constitution_entry_ban(
+                    &sym_chk,
+                    &sym_name,
+                    &constitution,
+                ))
+            })
+            .await?;
+        if let Some(ban_msg) = ban_opt {
+            return Err(AppError::bad("constitution_entry_banned", &ban_msg));
+        }
+    }
+
     let id = format!("strat_{}", &Uuid::new_v4().simple().to_string()[..6]);
     let effective_gates = if req.custom_gates.is_empty() {
         default_custom_gates()
@@ -837,7 +1042,18 @@ pub(super) async fn post_forge_card(
             "sparkdata_public_preview"
         }
     });
-    let tier_report = studio_backtest::evaluate_strategy_tier(studio_backtest::TierEvalInput {
+    let eff_bar_count = req.bar_count.unwrap_or(match req.tier.as_str() {
+        "SSS" => 260,
+        "SS" => 200,
+        _ => {
+            if state.config.market_key.is_some() {
+                180
+            } else {
+                60
+            }
+        }
+    });
+    let mut tier_report = studio_backtest::evaluate_strategy_tier(studio_backtest::TierEvalInput {
         sandbox_safe: audit.passed,
         strict_eligible,
         strict_cap_reason: &cap_reason,
@@ -845,11 +1061,7 @@ pub(super) async fn post_forge_card(
         enabled_pass: gates_passed,
         enabled_total: gates_total,
         all_gates_passed: gates_passed >= gates_total,
-        bar_count: req.bar_count.unwrap_or(match req.tier.as_str() {
-            "SSS" => 260,
-            "SS" => 200,
-            _ => 180,
-        }),
+        bar_count: eff_bar_count,
         trades_count: req.trades_count.unwrap_or(match req.tier.as_str() {
             "SSS" => 12,
             "SS" => 8,
@@ -873,6 +1085,19 @@ pub(super) async fn post_forge_card(
         }),
         regime_stress: &req.regime_stress,
     });
+    if let Some(tc) = req.server_trial_count {
+        tier_report.server_trial_count = tc;
+    }
+    if let Some(hd) = req.holdout_days {
+        tier_report.holdout_days = hd;
+    }
+    if !tier_report.can_mint {
+        return Err(AppError::bad(
+            "synthetic_demo_cannot_mint",
+            &tier_report.cap_reason,
+        ));
+    }
+
     let tier = tier_report.tier.clone();
     let deps_text = if req.data_deps.trim().is_empty() {
         "SparkData (基础行情)".into()
@@ -880,7 +1105,11 @@ pub(super) async fn post_forge_card(
         req.data_deps.trim().to_owned()
     };
     let scope_text = if req.market_scope.trim().is_empty() {
-        "中国市场 · 有界研发过闸晋级".into()
+        if target_sym.is_empty() {
+            "中国市场 · 有界研发过闸晋级".into()
+        } else {
+            format!("中国市场 · {target_sym} 有界研发过闸晋级")
+        }
     } else {
         req.market_scope.trim().to_owned()
     };
@@ -898,7 +1127,7 @@ pub(super) async fn post_forge_card(
         oos_sharpe: req.oos_sharpe,
         max_dd: req.max_dd,
         corr: req.corr,
-        quota: 15,
+        quota: 0,
         params: eff_params,
         code: req.code,
         custom_gates: effective_gates,
@@ -918,6 +1147,15 @@ pub(super) async fn post_forge_card(
         proven_30d: false,
         origin_tag: "自研过闸".into(),
         community_source_id: String::new(),
+        is_builtin_example: false,
+        evidence_level: tier_report.evidence_level.clone(),
+        bar_count: eff_bar_count,
+        date_range: req.date_range,
+        server_trial_count: tier_report.server_trial_count,
+        holdout_days: tier_report.holdout_days,
+        incubation_last_error: String::new(),
+        target_symbol: target_sym,
+        universe_symbols: Vec::new(),
     };
     let forged_tier = card.tier.clone();
     let cards = store_of(&state)
@@ -943,7 +1181,7 @@ pub(super) async fn post_forge_card(
     })))
 }
 
-/// 在沙箱中执行单个策略代码并返回完整 BacktestOutcome（供消融 A/B 与双卡融合共用，零副作用）。
+/// 在沙箱中执行单个策略代码并返回完整 BacktestOutcome（供消融 A/B、手搓鉴卡与双卡融合共用）。
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn evaluate_strategy_in_sandbox(
     state: &AppState,
@@ -959,6 +1197,62 @@ pub(super) async fn evaluate_strategy_in_sandbox(
     gates: &[CustomGateSpec],
     library_curves: &[Vec<f64>],
 ) -> studio_backtest::BacktestOutcome {
+    evaluate_strategy_in_sandbox_with_context(
+        state,
+        sym,
+        strategy_kind,
+        code,
+        lookback,
+        stop_loss,
+        slippage_bps,
+        None,
+        None,
+        bars_opt,
+        data_source,
+        profile,
+        gates,
+        library_curves,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn evaluate_strategy_in_sandbox_with_context(
+    state: &AppState,
+    sym: &str,
+    strategy_kind: &str,
+    code: &str,
+    lookback: usize,
+    stop_loss: f64,
+    slippage_bps: f64,
+    initial_capital_override: Option<f64>,
+    trial_count_override: Option<usize>,
+    bars_opt: Option<Vec<DailyBar>>,
+    data_source: &str,
+    profile: &MarketProfile,
+    gates: &[CustomGateSpec],
+    library_curves: &[Vec<f64>],
+) -> studio_backtest::BacktestOutcome {
+    let sym_owned = sym.to_owned();
+    let scope_key = build_trial_scope_key(std::slice::from_ref(&sym_owned), "daily");
+    let (constitution, sym_name, db_trial_cnt) = store_of(state)
+        .run(move |db| {
+            ensure_seeded(db)?;
+            let c = load_constitution_in_db(db)?;
+            let nm = lookup_symbol_name_in_db(db, &sym_owned);
+            let tc = db
+                .query_row(
+                    "SELECT trial_count FROM strategy_trial_ledger WHERE scope_key=?1",
+                    params![scope_key],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap_or(1)
+                .max(1) as usize;
+            Ok((c, nm, tc))
+        })
+        .await
+        .unwrap_or_else(|_| (TradingConstitution::default(), sym.to_owned(), 1));
+
     let bars_for_run = bars_opt
         .clone()
         .unwrap_or_else(|| studio_backtest::synthetic_bars_for_symbol(sym));
@@ -971,16 +1265,34 @@ pub(super) async fn evaluate_strategy_in_sandbox(
             "data_source": data_source
         }
     });
-    let py_exec = studio_sandbox::execute_python_signals(code, &bars_json, &params_json).await;
+    let py_exec = if code.trim().is_empty() {
+        studio_sandbox::PythonExecOutcome {
+            signal_engine: "native_archetype_preview".into(),
+            signals: None,
+            lookahead_clean: true,
+            runtime_ms: 0,
+            error: String::new(),
+        }
+    } else {
+        studio_sandbox::execute_python_signals(code, &bars_json, &params_json).await
+    };
+    let eff_cap = initial_capital_override
+        .filter(|v| v.is_finite() && *v >= 1_000.0)
+        .unwrap_or(constitution.capital_yuan);
+    let ban_reason =
+        crate::ashare_rules::check_constitution_entry_ban(sym, &sym_name, &constitution);
+    let eff_trial = trial_count_override.unwrap_or(db_trial_cnt).max(1);
 
-    let _ = state;
     studio_backtest::run_backtest(studio_backtest::BacktestParams {
         symbol: sym,
+        symbol_name: &sym_name,
         strategy_kind,
         code,
         lookback,
         stop_loss,
         slippage_bps,
+        initial_capital: eff_cap,
+        entry_ban_reason: ban_reason.as_deref(),
         profile,
         gates,
         bars_input: Some(bars_for_run),
@@ -990,7 +1302,7 @@ pub(super) async fn evaluate_strategy_in_sandbox(
         lookahead_clean: py_exec.lookahead_clean,
         sandbox_runtime_ms: py_exec.runtime_ms,
         sandbox_error: &py_exec.error,
-        trial_count: 1,
+        trial_count: eff_trial,
         library_curves,
         identical_code_in_library: false,
     })
@@ -998,6 +1310,7 @@ pub(super) async fn evaluate_strategy_in_sandbox(
 
 #[derive(Deserialize)]
 pub(super) struct LabAblationReq {
+    #[serde(default)]
     symbol: String,
     code: String,
     #[serde(default = "default_kind")]
@@ -1013,12 +1326,14 @@ pub(super) fn default_compare_mod() -> String {
     "financial".into()
 }
 
-/// 数据原料消融 A/B 真实增益对比（已开通模块双轨真沙箱实算，负增益如实标红；未开通模块透明锁定不编造 B 组收益）。
+/// 数据原料消融 A/B 真实增益对比：
+/// 仅当目标模块已解锁且该标的真实注入 PIT 历史因子条数 > 0 时执行同沙箱 A/B 对比；
+/// 未解锁或真实 PIT 因子覆盖为 0 时，诚实返回 `insufficient_real_factor_data`（严禁用硬编码人工规则滤网冒充付费模块增益）。
 pub(super) async fn post_lab_ablation(
     State(state): State<AppState>,
     Json(req): Json<LabAblationReq>,
 ) -> Result<Json<Value>, AppError> {
-    let sym = normalize_symbol(&req.symbol);
+    let sym = resolve_lab_symbol(&req.symbol);
     let mod_code = req.compare_module.trim().to_ascii_lowercase();
     if !matches!(
         mod_code.as_str(),
@@ -1073,22 +1388,27 @@ pub(super) async fn post_lab_ablation(
     .await;
 
     let base_passed = baseline.gate_results.iter().filter(|g| g.passed).count();
+    let honest_refusal_msg = "当前尚未解锁该数据模块或标的历史 PIT 因子覆盖为空，已拒绝使用人工规则模拟，以免产生误导性增益归因";
+    let feature_summary = match mod_code.as_str() {
+        "financial" => "解锁 PIT 公告日财报排雷、财报披露期降仓保护与盈利质量过滤（41 接口）",
+        "valuation" => "解锁 PE-TTM / PB / 股息率历史温度分位裁顶与风格因子调制（12 接口）",
+        "capital" => "解锁主力资金流向、融资融券余额与放量破位快速风控撤退（14 接口）",
+        _ => "解锁申万 SW2021 行业轮动强度与宽基成分股权重协同过滤（35 接口）",
+    };
 
-    if !module_unlocked {
-        // AUD-01 / AUD-07：未开通模块严禁伪造当前标的 B 组收益，诚实返回锁定态与对应特征能力说明
-        let feature_summary = match mod_code.as_str() {
-            "financial" => "解锁 PIT 公告日财报排雷、财报披露期降仓保护与盈利质量过滤（41 接口）",
-            "valuation" => "解锁 PE-TTM / PB / 股息率历史温度分位裁顶与风格因子调制（12 接口）",
-            "capital" => "解锁主力资金流向、融资融券余额与放量破位快速风控撤退（14 接口）",
-            _ => "解锁申万 SW2021 行业轮动强度与宽基成分股权重协同过滤（35 接口）",
-        };
+    if !module_unlocked || bars_opt.is_none() || data_source == "synthetic_demo" {
         return Ok(Json(json!({
+            "status": "insufficient_real_factor_data",
+            "can_compare": false,
+            "module": mod_code,
+            "message": honest_refusal_msg,
             "symbol": sym,
             "compare_module": mod_code,
             "compare_module_name": mod_name,
-            "module_unlocked": false,
-            "module_data_mode": "locked_preview",
-            "module_data_label": format!("🔒 当前账号未开通「{mod_name}」"),
+            "module_unlocked": module_unlocked,
+            "module_data_mode": "insufficient_real_factor_data",
+            "module_data_label": format!("🔒 {honest_refusal_msg}"),
+            "pit_injected_bars": 0,
             "data_source": data_source,
             "feature_summary": feature_summary,
             "baseline": {
@@ -1103,19 +1423,12 @@ pub(super) async fn post_lab_ablation(
             "enhanced": Value::Null,
             "delta": Value::Null,
             "enhanced_code": "",
-            "honest_verdict": format!("当前账号尚未开通「{mod_name}」，系统拒绝伪造增强收益；在数据枢纽或设置页开通该模块后即可用真实数据同沙箱实测增益。")
+            "honest_verdict": honest_refusal_msg
         })));
     }
 
-    // 已开通模块：经 data_gateway 实采目标模块切片并严格按 PIT 因果对齐注入 DailyBar（严禁人为施加固定缩放系数伪造增益）
-    let mut module_data_mode = "causal_rule_overlay";
-    let slice_factor = 1.0_f64;
-    let mut pit_injected_bars = 0usize;
-    let mut enhanced_bars = bars_opt
-        .clone()
-        .unwrap_or_else(|| studio_backtest::synthetic_bars_for_symbol(&sym));
-
-    if mod_code == "financial" || mod_code == "valuation" {
+    let mut enhanced_bars = bars_opt.unwrap_or_default();
+    let pit_injected_bars = if mod_code == "financial" || mod_code == "valuation" {
         let (v_hits, f_hits) = enrich_bars_with_live_pit_factors(
             &state,
             &sym,
@@ -1123,19 +1436,48 @@ pub(super) async fn post_lab_ablation(
             std::slice::from_ref(&mod_code),
         )
         .await;
-        pit_injected_bars = if mod_code == "valuation" {
+        if mod_code == "valuation" {
             v_hits
         } else {
             f_hits
-        };
-        if pit_injected_bars > 0 {
-            module_data_mode = "live_module_slice";
         }
+    } else {
+        0
+    };
+
+    if pit_injected_bars == 0 {
+        return Ok(Json(json!({
+            "status": "insufficient_real_factor_data",
+            "can_compare": false,
+            "module": mod_code,
+            "message": honest_refusal_msg,
+            "symbol": sym,
+            "compare_module": mod_code,
+            "compare_module_name": mod_name,
+            "module_unlocked": module_unlocked,
+            "module_data_mode": "insufficient_real_factor_data",
+            "module_data_label": format!("⚠ {honest_refusal_msg}"),
+            "pit_injected_bars": 0,
+            "data_source": data_source,
+            "feature_summary": feature_summary,
+            "baseline": {
+                "cagr_pct": baseline.cagr_pct,
+                "oos_sharpe": baseline.oos_sharpe,
+                "max_drawdown_pct": baseline.max_drawdown_pct,
+                "dsr_prob": baseline.dsr_prob,
+                "gates_passed": base_passed,
+                "gates_total": baseline.gate_results.len(),
+                "curve": baseline.curve,
+            },
+            "enhanced": Value::Null,
+            "delta": Value::Null,
+            "enhanced_code": "",
+            "honest_verdict": honest_refusal_msg
+        })));
     }
-    // 注：capital / index_sector 当前为截面或量价因果规则叠加（不向日频 K 线伪造注入非时序切片，亦不施加人为系数）
 
     let enhanced_code =
-        studio_backtest::build_ablation_enhanced_code(&req.code, &mod_code, slice_factor);
+        studio_backtest::build_ablation_enhanced_code(&req.code, &mod_code, 1.0_f64);
     let enhanced = evaluate_strategy_in_sandbox(
         &state,
         &sym,
@@ -1155,7 +1497,6 @@ pub(super) async fn post_lab_ablation(
     let enh_passed = enhanced.gate_results.iter().filter(|g| g.passed).count();
     let delta_cagr = ((enhanced.cagr_pct - baseline.cagr_pct) * 100.0).round() / 100.0;
     let delta_sharpe = ((enhanced.oos_sharpe - baseline.oos_sharpe) * 100.0).round() / 100.0;
-    // 回撤绝对值变小为正改善（例如 -14% -> -9% 记为 +5.0% 收窄改善）
     let delta_dd_improve =
         ((baseline.max_drawdown_pct.abs() - enhanced.max_drawdown_pct.abs()) * 100.0).round()
             / 100.0;
@@ -1164,33 +1505,33 @@ pub(super) async fn post_lab_ablation(
 
     let honest_verdict = if delta_sharpe > 0.05 || delta_dd_improve > 1.0 || delta_gates > 0 {
         format!(
-            "实测正增益：叠加「{mod_name}」后最大回撤变化 {:+.1}%、样本外 OOS 夏普 {:+.2}、过闸数 {:+} 道，可一键送入上方流水线继续冲刺铸卡。",
+            "实测正增益：叠加真实「{mod_name}」PIT 因子（{pit_injected_bars} 根）后最大回撤变化 {:+.1}%、样本外 OOS 夏普 {:+.2}、过闸数 {:+} 道。",
             delta_dd_improve, delta_sharpe, delta_gates
         )
     } else if delta_sharpe < -0.05 && delta_dd_improve < 0.0 {
         format!(
-            "诚实负增益提示：在当前标的与参数下，直接叠加「{mod_name}」滤网导致夏普 {:+.2} 且回撤未改善，建议切换更匹配该因子的标的或让 AI 重新改写融合条件。",
+            "诚实负增益提示：在当前标的与参数下，叠加真实「{mod_name}」PIT 因子导致夏普 {:+.2} 且回撤未改善，建议切换标的或调整因子阈值。",
             delta_sharpe
         )
     } else {
         format!(
-            "实测中性结果：叠加「{mod_name}」后收益与风险波动接近基线（Δ夏普 {:+.2} · 回撤收窄 {:+.1}%），适合与多轮 AI 迭代联合验证。",
+            "实测中性结果：叠加真实「{mod_name}」PIT 因子后收益与风险波动接近基线（Δ夏普 {:+.2} · 回撤收窄 {:+.1}%）。",
             delta_sharpe, delta_dd_improve
         )
     };
 
-    let mode_label = if module_data_mode == "live_module_slice" {
-        format!("✓ 实采「{mod_name}」PIT 切片注入（{pit_injected_bars} 根）")
-    } else {
-        format!("⚙ 「{mod_name}」因果规则叠加实测（非日频切片）")
-    };
+    let mode_label = format!("✓ 实采「{mod_name}」PIT 切片注入（{pit_injected_bars} 根）");
 
     Ok(Json(json!({
+        "status": "ok",
+        "can_compare": true,
+        "module": mod_code,
+        "message": honest_verdict,
         "symbol": sym,
         "compare_module": mod_code,
         "compare_module_name": mod_name,
         "module_unlocked": true,
-        "module_data_mode": module_data_mode,
+        "module_data_mode": "live_module_slice",
         "module_data_label": mode_label,
         "pit_injected_bars": pit_injected_bars,
         "data_source": data_source,
@@ -1239,6 +1580,8 @@ pub(super) struct HandcraftEvalReq {
     #[serde(default = "default_hc_slip")]
     slippage_bps: f64,
     #[serde(default)]
+    initial_capital: Option<f64>,
+    #[serde(default)]
     data_modules: Vec<String>,
     #[serde(default = "def_true")]
     commit: bool,
@@ -1260,7 +1603,7 @@ pub(super) struct HandcraftAdaptReq {
     target_model: String,
 }
 
-/// 隔离 Python 沙箱鉴定手搓策略脚本，客观定级（SSS/S/A）并在安全通过时铸造「🛠 手搓原创」卡牌入库。
+/// 隔离 Python 沙箱鉴定手搓策略脚本，严格执行 4 级报错优先级、交易宪法红线与证据强度阶梯，安全通过时铸造「🛠 手搓原创」卡牌入库。
 pub(super) async fn post_handcraft_evaluate(
     State(state): State<AppState>,
     Json(req): Json<HandcraftEvalReq>,
@@ -1278,41 +1621,47 @@ pub(super) async fn post_handcraft_evaluate(
             "手搓策略源码超过安全上限（<= 16KB / 250 行），请精简后重试",
         ));
     }
-    let sym = normalize_symbol(&req.symbol);
+    let sym = resolve_lab_symbol(&req.symbol);
     let lookback = req.lookback.clamp(5, 120);
     let stop_loss = req.stop_loss.clamp(0.02, 0.30);
     let slippage = req.slippage_bps.clamp(0.0, 50.0);
+    let market_cfg = state.config.market_key.is_some();
+    let scope_key = build_trial_scope_key(std::slice::from_ref(&sym), "daily");
 
-    let (profile, library_curves) = store_of(&state)
-        .run(|db| {
-            ensure_seeded(db)?;
-            let prof = active_profile(db)?;
-            let cards: Vec<StrategyCard> = load_json_rows(
-                db,
-                "SELECT body_json FROM strategy_cards ORDER BY created_at DESC, id ASC",
-            )?;
-            let curves: Vec<Vec<f64>> = cards
-                .into_iter()
-                .filter(|c| c.status == "ACTIVE" && c.spark_points.len() >= 4)
-                .map(|c| c.spark_points)
-                .collect();
-            Ok((prof, curves))
-        })
-        .await?;
+    let (profile, constitution, sym_name, server_trial_count, enabled_hub_mods, library_curves) =
+        store_of(&state)
+            .run({
+                let sym_q = sym.clone();
+                move |db| {
+                    ensure_seeded(db)?;
+                    let prof = active_profile(db)?;
+                    let constitution = load_constitution_in_db(db)?;
+                    let sym_name = lookup_symbol_name_in_db(db, &sym_q);
+                    let trial_cnt = increment_trial_count_in_db(db, &scope_key)?;
+                    let mods = load_enabled_hub_modules(db, market_cfg)
+                        .unwrap_or_else(|_| vec!["basic".into()]);
+                    let cards: Vec<StrategyCard> = load_json_rows(
+                        db,
+                        "SELECT body_json FROM strategy_cards ORDER BY created_at DESC, id ASC",
+                    )?;
+                    let curves: Vec<Vec<f64>> = cards
+                        .into_iter()
+                        .filter(|c| c.status == "ACTIVE" && c.spark_points.len() >= 4)
+                        .map(|c| c.spark_points)
+                        .collect();
+                    Ok((prof, constitution, sym_name, trial_cnt, mods, curves))
+                }
+            })
+            .await?;
 
     let gates = default_custom_gates();
     let (bars_opt, data_source) = fetch_symbol_daily_bars(&state, &sym, 360, 60).await;
     let mut bars_for_eval = bars_opt
         .clone()
         .unwrap_or_else(|| studio_backtest::synthetic_bars_for_symbol(&sym));
-    let market_cfg = state.config.market_key.is_some();
-    let enabled_hub_mods = store_of(&state)
-        .run(move |db| load_enabled_hub_modules(db, market_cfg))
-        .await
-        .unwrap_or_else(|_| vec!["basic".into()]);
     let _ = enrich_bars_with_live_pit_factors(&state, &sym, &mut bars_for_eval, &enabled_hub_mods)
         .await;
-    let outcome = evaluate_strategy_in_sandbox(
+    let outcome = evaluate_strategy_in_sandbox_with_context(
         &state,
         &sym,
         "dividend_defense",
@@ -1320,6 +1669,8 @@ pub(super) async fn post_handcraft_evaluate(
         lookback,
         stop_loss,
         slippage,
+        req.initial_capital,
+        Some(server_trial_count),
         Some(bars_for_eval),
         data_source,
         &profile,
@@ -1328,26 +1679,22 @@ pub(super) async fn post_handcraft_evaluate(
     )
     .await;
 
-    let can_mint = outcome.ast_audit.passed
-        && outcome.lookahead_clean
-        && outcome.signal_engine != "python_sandbox_error";
-    let reject_reason = if !outcome.ast_audit.passed {
-        format!(
-            "AST 静态安全门禁拦截：{}",
-            outcome.ast_audit.violations.join("；")
-        )
-    } else if !outcome.lookahead_clean {
-        "因果一致性检测失败：截断末尾 10 根 K 线复算出现历史信号漂移（存在未来函数风险），已禁止铸卡"
-            .into()
-    } else if outcome.signal_engine == "python_sandbox_error" {
-        format!(
-            "隔离 Python 沙箱运行异常：{}",
-            if outcome.sandbox_error.trim().is_empty() {
-                "请检查 def generate_signals(bars, params) 语法与返回值格式"
-            } else {
-                outcome.sandbox_error.trim()
-            }
-        )
+    let ban_reason =
+        crate::ashare_rules::check_constitution_entry_ban(&sym, &sym_name, &constitution);
+    let sandbox_rejection = crate::ashare_rules::classify_sandbox_rejection(
+        &outcome.ast_audit,
+        &outcome.signal_engine,
+        outcome.lookahead_clean,
+        &outcome.sandbox_error,
+    );
+    let can_mint =
+        sandbox_rejection.is_none() && ban_reason.is_none() && outcome.tier_report.can_mint;
+    let reject_reason = if let Some((_, msg)) = sandbox_rejection {
+        msg
+    } else if let Some(bmsg) = ban_reason {
+        bmsg
+    } else if !outcome.tier_report.can_mint {
+        outcome.tier_report.cap_reason.clone()
     } else {
         String::new()
     };
@@ -1390,6 +1737,10 @@ pub(super) async fn post_handcraft_evaluate(
             .step_by((outcome.curve.len() / 12).max(1))
             .map(|pt| pt.strategy_nav)
             .collect();
+        let date_range = match (outcome.curve.first(), outcome.curve.last()) {
+            (Some(f), Some(l)) => format!("{} ~ {}", f.date, l.date),
+            _ => String::new(),
+        };
         let new_card = StrategyCard {
             id: cid.clone(),
             tier: outcome.suggested_tier.clone(),
@@ -1424,6 +1775,15 @@ pub(super) async fn post_handcraft_evaluate(
             proven_30d: false,
             origin_tag: "🛠 手搓原创".into(),
             community_source_id: String::new(),
+            is_builtin_example: false,
+            evidence_level: outcome.tier_report.evidence_level.clone(),
+            bar_count: outcome.bar_count,
+            date_range,
+            server_trial_count,
+            holdout_days: outcome.tier_report.holdout_days,
+            incubation_last_error: String::new(),
+            target_symbol: sym.clone(),
+            universe_symbols: Vec::new(),
         };
         minted_card_val = serde_json::to_value(&new_card).unwrap_or(Value::Null);
         let cards = store_of(&state)
@@ -1448,6 +1808,7 @@ pub(super) async fn post_handcraft_evaluate(
     Ok(Json(json!({
         "can_mint": can_mint,
         "reject_reason": reject_reason,
+        "server_trial_count": server_trial_count,
         "evaluated_name": safe_name,
         "suggested_tier": if can_mint { outcome.suggested_tier.clone() } else { "REJECTED".into() },
         "tier_report": tier_report,
@@ -1459,7 +1820,7 @@ pub(super) async fn post_handcraft_evaluate(
     })))
 }
 
-/// 调用用户自有模型将外部脚本（Backtrader/聚宽/QMT/通用 pandas）转译为标准因果策略契约。
+/// 调用用户自有模型将外部脚本（Backtrader/聚宽/QMT/通用 pandas）转译为标准因果策略契约，并注入个人交易宪法约束。
 pub(super) async fn post_handcraft_adapt(
     State(state): State<AppState>,
     Json(req): Json<HandcraftAdaptReq>,
@@ -1474,7 +1835,7 @@ pub(super) async fn post_handcraft_adapt(
             "待转译代码超过 24KB 上限，请精简核心信号逻辑后再转译",
         ));
     }
-    let (providers, role_routes) = store_of(&state)
+    let (providers, role_routes, constitution, profile) = store_of(&state)
         .run(|db| {
             ensure_seeded(db)?;
             let prs: Vec<LlmProvider> = load_json_rows(
@@ -1482,7 +1843,9 @@ pub(super) async fn post_handcraft_adapt(
                 "SELECT body_json FROM llm_providers ORDER BY sort_order ASC, id ASC",
             )?;
             let routes = get_kv(db, "role_routes", json!({"writer": "DeepSeek-R1"}))?;
-            Ok((prs, routes))
+            let constitution = load_constitution_in_db(db)?;
+            let prof = active_profile(db)?;
+            Ok((prs, routes, constitution, prof))
         })
         .await?;
     let hint = if !req.target_model.trim().is_empty() {
@@ -1497,15 +1860,17 @@ pub(super) async fn post_handcraft_adapt(
         ));
     };
 
-    let sys = "你是 SparkData Studio Python 量化契约转译工程师。请将用户提供的外部策略代码（如 Backtrader/聚宽/QMT/通用 pandas）\
+    let sys_raw = "你是 SparkData Studio Python 量化契约转译工程师。请将用户提供的外部策略代码（如 Backtrader/聚宽/QMT/通用 pandas）\
     精准改写为 SparkData Studio 本机沙箱标准单文件策略：\
     1) 必须定义入口函数 def generate_signals(bars, params):，输入 bars 为按时间升序的字典列表（含 open/high/low/close/volume/date），返回与 bars 等长的 [0.0~1.0] 仓位浮点数列表；\
     2) 仅允许导入 math/statistics，严禁 os/sys/requests/eval/exec/open 等危险调用，严禁使用未来函数；\
     3) 保持简洁可读（50 行以内），直接输出严格 JSON：{\"summary\":\"1句转译说明\",\"code\":\"完整可运行 Python 源码\"}";
-    let usr =
+    let usr_raw =
         format!("请转译以下策略源码（注意去除未来函数与不可用外部依赖）：\n```python\n{raw}\n```");
+    let (sys, usr) =
+        inject_constitution_into_llm_prompts(sys_raw, &usr_raw, &constitution, &profile);
 
-    let parsed = studio_llm::complete_json(&state.config.model_client, &provider, sys, &usr, 1600)
+    let parsed = studio_llm::complete_json(&state.config.model_client, &provider, &sys, &usr, 1600)
         .await
         .map_err(|e| {
             AppError::bad(
@@ -1548,6 +1913,8 @@ pub(super) struct PortfolioBacktestReq {
     rebalance_days: usize,
     #[serde(default = "default_slip")]
     slippage_bps: f64,
+    #[serde(default)]
+    initial_capital: Option<f64>,
     #[serde(default)]
     card_name: String,
     #[serde(default)]
@@ -1593,10 +1960,13 @@ pub(super) async fn post_portfolio_backtest(
     let top_k = req.top_k.clamp(1, syms.len());
     let rebalance_days = req.rebalance_days.clamp(1, 60);
     let slippage = req.slippage_bps.clamp(0.0, 50.0);
+    let scope_key = build_trial_scope_key(&syms, "daily");
 
-    let (profile, pool_items, library_curves) = store_of(&state)
-        .run(|db| {
+    let (profile, constitution, server_trial_count, pool_items, library_curves) = store_of(&state)
+        .run(move |db| {
             ensure_seeded(db)?;
+            let constitution = load_constitution_in_db(db)?;
+            let trial_cnt = increment_trial_count_in_db(db, &scope_key)?;
             let cards: Vec<StrategyCard> = load_json_rows(
                 db,
                 "SELECT body_json FROM strategy_cards ORDER BY created_at DESC, id ASC",
@@ -1606,11 +1976,17 @@ pub(super) async fn post_portfolio_backtest(
                 .filter(|c| c.status == "ACTIVE" && c.spark_points.len() >= 4)
                 .map(|c| c.spark_points)
                 .collect();
-            Ok((active_profile(db)?, load_symbol_pool(db)?, curves))
+            Ok((
+                active_profile(db)?,
+                constitution,
+                trial_cnt,
+                load_symbol_pool(db)?,
+                curves,
+            ))
         })
         .await?;
 
-    // 并发拉取多标的日线并按公共交易日交集严格对齐（缺真实数据时透明标注）
+    // 并发拉取多标的日线并按公共交易日交集严格对齐（缺真实数据时透明标注并禁止铸卡）
     let fetch_futs = syms.iter().map(|sym| {
         let st = state.clone();
         let sym_c = sym.clone();
@@ -1618,6 +1994,12 @@ pub(super) async fn post_portfolio_backtest(
             .iter()
             .find(|p| p.symbol == sym_c)
             .map(|p| p.name.clone())
+            .or_else(|| {
+                BUILTIN_CN_SYMBOLS
+                    .iter()
+                    .find(|(s, _, _, _)| *s == sym_c)
+                    .map(|(_, n, _, _)| (*n).to_owned())
+            })
             .unwrap_or_else(|| sym_c.clone());
         async move {
             let (bars_opt, src) = fetch_symbol_daily_bars(&st, &sym_c, 720, 60).await;
@@ -1633,9 +2015,12 @@ pub(super) async fn post_portfolio_backtest(
     let any_live = fetched
         .iter()
         .any(|(_, _, _, src)| *src != "synthetic_demo");
+    let any_byod = fetched.iter().any(|(_, _, _, src)| *src == "local_byod");
     let data_source = if all_live {
         if state.config.market_key.is_some() {
             "sparkdata_authenticated"
+        } else if any_byod {
+            "local_byod"
         } else {
             "sparkdata_public_preview"
         }
@@ -1656,6 +2041,29 @@ pub(super) async fn post_portfolio_backtest(
         ));
     }
 
+    let mut banned_flags = Vec::with_capacity(aligned_syms.len());
+    let mut all_banned = true;
+    let mut first_ban_reason: Option<String> = None;
+    for (s, nm) in aligned_syms.iter().zip(aligned_names.iter()) {
+        match crate::ashare_rules::check_constitution_entry_ban(s, nm, &constitution) {
+            Some(reason) => {
+                if first_ban_reason.is_none() {
+                    first_ban_reason = Some(reason);
+                }
+                banned_flags.push(true);
+            }
+            None => {
+                all_banned = false;
+                banned_flags.push(false);
+            }
+        }
+    }
+    let portfolio_ban_reason = if all_banned {
+        first_ban_reason.clone()
+    } else {
+        None
+    };
+
     let mut universe_map = serde_json::Map::new();
     for (sym, bars) in &aligned_bars {
         universe_map.insert(
@@ -1671,6 +2079,10 @@ pub(super) async fn post_portfolio_backtest(
         "symbols": aligned_syms,
     });
 
+    let eff_capital = req
+        .initial_capital
+        .filter(|v| v.is_finite() && *v >= 1_000.0)
+        .unwrap_or(constitution.capital_yuan);
     let ast_audit = studio_sandbox::inspect_portfolio_strategy(raw_code);
     let py_exec =
         studio_sandbox::execute_python_portfolio_weights(raw_code, &universe_json, &params_json)
@@ -1686,6 +2098,10 @@ pub(super) async fn post_portfolio_backtest(
             top_k,
             rebalance_days,
             slippage_bps: slippage,
+            initial_capital: eff_capital,
+            trial_count: server_trial_count,
+            banned_symbols: &banned_flags,
+            entry_ban_reason: portfolio_ban_reason.as_deref(),
             profile: &profile,
             gates: &gates,
             data_source,
@@ -1698,26 +2114,21 @@ pub(super) async fn post_portfolio_backtest(
             library_curves: &library_curves,
         });
 
-    let can_mint = outcome.ast_audit.passed
-        && outcome.lookahead_clean
-        && outcome.signal_engine != "python_sandbox_error";
-    let reject_reason = if !outcome.ast_audit.passed {
-        format!(
-            "AST 静态安全门禁拦截：{}",
-            outcome.ast_audit.violations.join("；")
-        )
-    } else if !outcome.lookahead_clean {
-        "因果一致性检测失败：截断末尾 10 根公共 K 线后历史轮动权重发生漂移（存在未来函数风险），已禁止铸卡"
-            .into()
-    } else if outcome.signal_engine == "python_sandbox_error" {
-        format!(
-            "隔离 Python 沙箱运行异常：{}",
-            if outcome.sandbox_error.trim().is_empty() {
-                "请检查 def generate_weights(universe_bars, params) 语法与返回字典格式"
-            } else {
-                outcome.sandbox_error.trim()
-            }
-        )
+    let sandbox_rejection = crate::ashare_rules::classify_sandbox_rejection(
+        &outcome.ast_audit,
+        &outcome.signal_engine,
+        outcome.lookahead_clean,
+        &outcome.sandbox_error,
+    );
+    let can_mint = sandbox_rejection.is_none()
+        && portfolio_ban_reason.is_none()
+        && outcome.tier_report.can_mint;
+    let reject_reason = if let Some((_, msg)) = sandbox_rejection {
+        msg
+    } else if let Some(bmsg) = portfolio_ban_reason {
+        bmsg
+    } else if !outcome.tier_report.can_mint {
+        outcome.tier_report.cap_reason.clone()
     } else {
         String::new()
     };
@@ -1783,6 +2194,15 @@ pub(super) async fn post_portfolio_backtest(
             proven_30d: false,
             origin_tag: "🌐 多标的轮动".into(),
             community_source_id: String::new(),
+            is_builtin_example: false,
+            evidence_level: outcome.tier_report.evidence_level.clone(),
+            bar_count: outcome.bar_count,
+            date_range: outcome.date_range.clone(),
+            server_trial_count,
+            holdout_days: outcome.tier_report.holdout_days,
+            incubation_last_error: String::new(),
+            target_symbol: aligned_syms.first().cloned().unwrap_or_default(),
+            universe_symbols: aligned_syms.clone(),
         };
         minted_card_val = serde_json::to_value(&new_card).unwrap_or(Value::Null);
         let cards = store_of(&state)
@@ -1807,6 +2227,7 @@ pub(super) async fn post_portfolio_backtest(
     Ok(Json(json!({
         "can_mint": can_mint,
         "reject_reason": reject_reason,
+        "server_trial_count": server_trial_count,
         "evaluated_name": safe_name,
         "suggested_tier": if can_mint { outcome.suggested_tier.clone() } else { "REJECTED".into() },
         "tier_report": tier_report,
@@ -1862,6 +2283,7 @@ pub(super) async fn cancel_all_running_bounded_jobs(state: &AppState) {
 
 #[derive(Deserialize)]
 pub(super) struct BoundedJobReq {
+    #[serde(default)]
     symbol: String,
     #[serde(default)]
     strategy_name: String,
@@ -1924,7 +2346,9 @@ pub(super) fn save_bounded_job_guarded_in_db(
 ) -> Result<(), AppError> {
     ensure_seeded(db)?;
     let id = job["id"].as_str().unwrap_or("bjob_unknown");
-    let target = job["symbol"].as_str().unwrap_or("XSHG:510300");
+    let target = job["symbol"]
+        .as_str()
+        .unwrap_or(crate::ashare_rules::DEFAULT_PUBLIC_PREVIEW_SYMBOL);
     let status = job["status"].as_str().unwrap_or("running");
     let now = now_iso();
     let created = job["started_at"].as_str().unwrap_or(&now);
@@ -2007,7 +2431,7 @@ pub(super) async fn post_start_bounded_job(
     State(state): State<AppState>,
     Json(req): Json<BoundedJobReq>,
 ) -> Result<Json<Value>, AppError> {
-    let sym = normalize_symbol(&req.symbol);
+    let sym = resolve_lab_symbol(&req.symbol);
     let max_rounds = req.max_rounds.clamp(1, 20);
     let mut gates = if req.gates.is_empty() {
         default_custom_gates()
@@ -2135,6 +2559,8 @@ pub(super) async fn post_start_bounded_job(
         let mut promoted_cnt: usize = 0;
         let mut events: Vec<Value> = Vec::new();
         let mut was_cancelled = false;
+        let mut best_train_val_sharpe = f64::NEG_INFINITY;
+        let mut best_candidate_round: usize = 0;
 
         for r in 1..=max_rounds {
             if cancel_flag.load(std::sync::atomic::Ordering::SeqCst) {
@@ -2173,6 +2599,8 @@ pub(super) async fn post_start_bounded_job(
                 reviewer_model: reviewer_model.clone(),
                 optimizer_model: optimizer_model.clone(),
                 prev_outcome: prev_outcome.clone(),
+                timeframe: timeframe.clone(),
+                skip_trial_increment: true,
             };
             match post_lab_evolve(State(st_bg.clone()), Json(evolve_req)).await {
                 Ok(Json(ev)) => {
@@ -2238,6 +2666,7 @@ pub(super) async fn post_start_bounded_job(
                 lookback: cur_lookback,
                 stop_loss: cur_stop_loss,
                 slippage_bps: 5.0,
+                initial_capital: None,
                 gates: gates.clone(),
                 trial_count: r,
                 data_modules: data_modules.clone(),
@@ -2269,19 +2698,35 @@ pub(super) async fn post_start_bounded_job(
                 was_cancelled = true;
                 break;
             }
+
+            // 严格仅依据前 80% 研发集（train_val_sharpe）追踪最优候选轮次，严禁偷看后 20% 冻结盲测段择优
+            let cur_tv_sharpe = bt_val["train_val_sharpe"].as_f64().unwrap_or(0.0);
+            if cur_tv_sharpe > best_train_val_sharpe {
+                best_train_val_sharpe = cur_tv_sharpe;
+                best_candidate_round = r;
+            }
+            if let Some(obj) = job_state.as_object_mut() {
+                obj.insert("best_train_val_sharpe".into(), json!(best_train_val_sharpe));
+                obj.insert("best_candidate_round".into(), json!(best_candidate_round));
+            }
             prev_outcome = Some(bt_val.clone());
 
             let all_passed = bt_val["all_gates_passed"].as_bool().unwrap_or(false);
+            let can_mint = bt_val["can_mint"]
+                .as_bool()
+                .or_else(|| bt_val["tier_report"]["can_mint"].as_bool())
+                .unwrap_or(false);
             let sss_ok = bt_val["sss_eligible"].as_bool().unwrap_or(sss_eligible);
-            let eng = bt_val["signal_engine"].as_str().unwrap_or("rust_native");
+            let eng = bt_val["signal_engine"].as_str().unwrap_or("python_sandbox");
             let ms = bt_val["sandbox_runtime_ms"].as_u64().unwrap_or(0);
             let eng_label = match eng {
                 "python_sandbox" => format!("Python 隔离沙箱 {ms}ms"),
-                "python_sandbox_error" => "Python 沙箱拦截".into(),
-                _ => "Rust 原生轨".into(),
+                "python_missing" => "未检测到 Python 3.10+ 运行时".into(),
+                "python_sandbox_error" => "Python 沙箱运行异常".into(),
+                _ => "无代码预览轨".into(),
             };
 
-            if all_passed {
+            if all_passed && can_mint {
                 if cancel_flag.load(std::sync::atomic::Ordering::SeqCst) {
                     was_cancelled = true;
                     break;
@@ -2327,6 +2772,14 @@ pub(super) async fn post_start_bounded_job(
                 let regime_stress: Vec<studio_backtest::RegimeStressItem> =
                     serde_json::from_value(bt_val["regime_stress"].clone()).unwrap_or_default();
                 let spark_points = sample_spark_points_from_outcome(&bt_val);
+                let curve_arr = bt_val["curve"].as_array();
+                let date_range = curve_arr
+                    .and_then(|a| {
+                        let f = a.first()?["date"].as_str()?;
+                        let l = a.last()?["date"].as_str()?;
+                        Some(format!("{f} ~ {l}"))
+                    })
+                    .unwrap_or_default();
                 let forge_req = ForgeReq {
                     name: forged_name.clone(),
                     prompt_dna: format!("策略基因 · {base_name}"),
@@ -2338,6 +2791,7 @@ pub(super) async fn post_start_bounded_job(
                     max_dd: bt_val["max_drawdown_pct"].as_f64().unwrap_or(0.0),
                     corr: bt_val["corr_estimate"].as_f64().unwrap_or(0.0),
                     gates_label,
+                    symbol: sym_bg.clone(),
                     data_deps: data_deps.clone(),
                     market_scope: format!("中国市场 · {sym_bg} 后台有界研发 R{r} 过闸"),
                     params: bt_val["param_count"].as_i64().unwrap_or(3),
@@ -2349,14 +2803,22 @@ pub(super) async fn post_start_bounded_job(
                     bar_count: bt_val["bar_count"].as_u64().map(|n| n as usize),
                     trades_count: bt_val["trades_count"].as_u64().map(|n| n as usize),
                     data_source: bt_val["data_source"].as_str().map(ToOwned::to_owned),
+                    signal_engine: bt_val["signal_engine"].as_str().map(ToOwned::to_owned),
+                    lookahead_clean: bt_val["lookahead_clean"].as_bool(),
+                    sandbox_error: bt_val["sandbox_error"].as_str().map(ToOwned::to_owned),
+                    date_range,
+                    server_trial_count: bt_val["server_trial_count"].as_u64().map(|n| n as usize),
+                    holdout_days: bt_val["holdout_days"].as_u64().map(|n| n as usize),
                     gates_passed: Some(pass_cnt),
                     gates_total: Some(closed_res.len().max(1)),
                     regime_stress,
                 };
-                let cap_note = if sss_ok {
-                    ""
-                } else {
+                let cap_note = if !sss_ok {
                     "（自定义考场公平性封顶最高 A 级）"
+                } else if tier == "B" {
+                    "（短样本体验封顶 B 级）"
+                } else {
+                    ""
                 };
                 match post_forge_card(State(st_bg.clone()), Json(forge_req)).await {
                     Ok(Json(forged_val)) => {
@@ -2411,6 +2873,10 @@ pub(super) async fn post_start_bounded_job(
                     break;
                 }
             } else {
+                let cap_reason = bt_val["tier_report"]["cap_reason"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_owned();
                 let failed_names: Vec<String> = bt_val["gate_results"]
                     .as_array()
                     .into_iter()
@@ -2428,7 +2894,15 @@ pub(super) async fn post_start_bounded_job(
                         )
                     })
                     .collect();
-                let failed_summary = failed_names.join("、");
+                let failed_summary = if failed_names.is_empty() && !can_mint {
+                    if cap_reason.is_empty() {
+                        "离线合成演示行情禁止铸卡入库".to_owned()
+                    } else {
+                        cap_reason
+                    }
+                } else {
+                    failed_names.join("、")
+                };
                 let sb_err = bt_val["sandbox_error"].as_str().unwrap_or("");
                 let defeat = if sb_err.is_empty() {
                     format!("止步于 {failed_summary}")

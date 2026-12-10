@@ -1,4 +1,7 @@
-use crate::studio_models::{MarketProfile, RiskGearConfig, RiskModule, StrategyCard};
+use crate::ashare_rules::{DEFAULT_PUBLIC_PREVIEW_SYMBOL, normalize_ashare_symbol};
+use crate::studio_models::{
+    MarketProfile, RiskGearConfig, RiskModule, StrategyCard, TradingConstitution,
+};
 use crate::studio_sandbox::{
     FORBIDDEN_IDENTIFIERS, extract_python_identifiers, inspect_portfolio_strategy,
     inspect_python_strategy, preprocess_python_lines,
@@ -41,12 +44,14 @@ fn py_str(raw: &str) -> String {
 
 /// 将字符串切片编码为严格转义的 Python 字符串列表字面量。
 fn py_str_list(items: &[String]) -> String {
-    serde_json::to_string(items).unwrap_or_else(|_| "[]".into())
+    let joined: Vec<String> = items.iter().map(|s| py_str(s)).collect();
+    format!("[{}]", joined.join(", "))
 }
 
 /// 导出脚手架宿主的保留顶层标识符（按词边界校验，绝不误杀 `initial` / `init_weight` 等合法变量名）。
 const EXPORT_RESERVED_IDENTIFIERS: &[&str] = &[
     "REQUIRE_MANUAL_CONFIRM",
+    "BLACKLIST_SYMBOLS",
     "RiskGuard",
     "handle_data",
     "handlebar",
@@ -54,11 +59,214 @@ const EXPORT_RESERVED_IDENTIFIERS: &[&str] = &[
     "init",
     "_compute_real_drawdown_pct",
     "_compute_qmt_drawdown_pct",
+    "_compute_ptrade_position_state",
+    "_compute_qmt_position_state",
     "check_circuit_breaker",
     "_build_isolated_signal_fn",
     "_SD_SIGNAL_FN",
+    "xt_trader",
+    "xtconstant",
     "g",
 ];
+
+/// 将内部规范证券代码（`XSHG:600519` / `XSHE:300750` / `XBSE:830799`）转换为 QMT 或 Ptrade 终端代码。
+pub fn to_terminal_symbol(raw: &str, target: &str) -> String {
+    let norm = normalize_ashare_symbol(raw);
+    let (exch, code) = norm.split_once(':').unwrap_or(("XSHG", "600519"));
+    match (target, exch) {
+        ("ptrade", "XSHG") => format!("{code}.SS"),
+        (_, "XSHG") => format!("{code}.SH"),
+        (_, "XSHE") => format!("{code}.SZ"),
+        (_, "XBSE") => format!("{code}.BJ"),
+        ("ptrade", _) => format!("{code}.SS"),
+        _ => format!("{code}.SH"),
+    }
+}
+
+fn find_symbol_token_in_text(text: &str) -> Option<String> {
+    for raw_tok in text.split(|c: char| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                ',' | ';' | '，' | '、' | '(' | ')' | '（' | '）' | '[' | ']' | '|' | '/'
+            )
+    }) {
+        let tok = raw_tok.trim();
+        let up = tok.to_ascii_uppercase();
+        if (up.starts_with("XSHG:") || up.starts_with("XSHE:") || up.starts_with("XBSE:"))
+            && up.len() == 11
+            && up[5..].chars().all(|c| c.is_ascii_digit())
+        {
+            return Some(up);
+        }
+        if (up.ends_with(".SH")
+            || up.ends_with(".SS")
+            || up.ends_with(".SZ")
+            || up.ends_with(".BJ"))
+            && up.len() == 9
+            && up[..6].chars().all(|c| c.is_ascii_digit())
+        {
+            return Some(normalize_ashare_symbol(&up));
+        }
+    }
+    None
+}
+
+/// 解析策略卡真实绑定的主交易标的与组合标的池（无绑定时回退公开预览首只 `XSHG:600519`，严禁硬编码 `510300`）。
+pub fn resolve_strategy_bound_symbols(strategy: &StrategyCard) -> (String, Vec<String>) {
+    let mut universe: Vec<String> = strategy
+        .universe_symbols
+        .iter()
+        .map(|s| normalize_ashare_symbol(s))
+        .filter(|s| !s.is_empty())
+        .collect();
+    let primary = if !strategy.target_symbol.trim().is_empty() {
+        normalize_ashare_symbol(&strategy.target_symbol)
+    } else if let Some(first) = universe.first() {
+        first.clone()
+    } else if let Some(found) = find_symbol_token_in_text(&strategy.market_scope)
+        .or_else(|| find_symbol_token_in_text(&strategy.prompt_dna))
+    {
+        found
+    } else {
+        DEFAULT_PUBLIC_PREVIEW_SYMBOL.to_owned()
+    };
+    if !universe.contains(&primary) {
+        universe.insert(0, primary.clone());
+    }
+    (primary, universe)
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum PyParamVal {
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Str(String),
+}
+
+impl PyParamVal {
+    fn to_python_literal(&self) -> String {
+        match self {
+            Self::Bool(true) => "True".into(),
+            Self::Bool(false) => "False".into(),
+            Self::Int(v) => v.to_string(),
+            Self::Float(v) => {
+                let s = format!("{v}");
+                if s.contains('.') || s.contains('e') || s.contains('E') {
+                    s
+                } else {
+                    format!("{s}.0")
+                }
+            }
+            Self::Str(s) => py_str(s),
+        }
+    }
+
+    fn to_json_value(&self) -> serde_json::Value {
+        match self {
+            Self::Bool(b) => json!(b),
+            Self::Int(v) => json!(v),
+            Self::Float(v) => json!(v),
+            Self::Str(s) => json!(s),
+        }
+    }
+}
+
+/// 从策略源码中静态提取真实的 `params.get("key", default)` 默认参数字典（不执行代码、零注入风险）。
+fn extract_strategy_params_from_code(code: &str) -> Vec<(String, PyParamVal)> {
+    let mut out: Vec<(String, PyParamVal)> = Vec::new();
+    let needle = "params.get(";
+    let mut rest = code;
+    while let Some(pos) = rest.find(needle) {
+        rest = &rest[pos + needle.len()..];
+        let trimmed = rest.trim_start();
+        let Some(quote) = trimmed.chars().next().filter(|c| *c == '"' || *c == '\'') else {
+            continue;
+        };
+        let after_q = &trimmed[1..];
+        let Some(end_q) = after_q.find(quote) else {
+            continue;
+        };
+        let key = &after_q[..end_q];
+        if key.is_empty()
+            || key.len() > 40
+            || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            || key.chars().next().is_some_and(|c| c.is_ascii_digit())
+        {
+            continue;
+        }
+        let after_key = after_q[end_q + 1..].trim_start();
+        if !after_key.starts_with(',') {
+            continue;
+        }
+        let val_part = after_key[1..].trim_start();
+        let Some(close_paren) = val_part.find(')') else {
+            continue;
+        };
+        let raw_val = val_part[..close_paren].trim();
+        let parsed = if raw_val == "True" {
+            Some(PyParamVal::Bool(true))
+        } else if raw_val == "False" {
+            Some(PyParamVal::Bool(false))
+        } else if let Ok(iv) = raw_val.parse::<i64>() {
+            Some(PyParamVal::Int(iv))
+        } else if let Ok(fv) = raw_val.parse::<f64>() {
+            if fv.is_finite() {
+                Some(PyParamVal::Float(fv))
+            } else {
+                None
+            }
+        } else if ((raw_val.starts_with('"') && raw_val.ends_with('"'))
+            || (raw_val.starts_with('\'') && raw_val.ends_with('\'')))
+            && raw_val.len() >= 2
+        {
+            let inner = &raw_val[1..raw_val.len() - 1];
+            if !inner.contains(['\r', '\n', '\\', '"', '\'']) && inner.len() <= 64 {
+                Some(PyParamVal::Str(inner.to_owned()))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some(pv) = parsed
+            && !out.iter().any(|(k, _)| k == key)
+        {
+            out.push((key.to_owned(), pv));
+        }
+    }
+    out
+}
+
+fn format_py_params_dict(params: &[(String, PyParamVal)]) -> String {
+    if params.is_empty() {
+        return "{}".into();
+    }
+    let items: Vec<String> = params
+        .iter()
+        .map(|(k, v)| format!("{}: {}", py_str(k), v.to_python_literal()))
+        .collect();
+    format!("{{{}}}", items.join(", "))
+}
+
+/// 从策略源码中静态提取默认参数字典（供盘后孵化与影子盘调仓传入沙箱，零代码执行）。
+pub fn extract_strategy_params_json(code: &str, is_portfolio: bool) -> serde_json::Value {
+    let extracted = extract_strategy_params_from_code(code);
+    if extracted.is_empty() {
+        if is_portfolio {
+            json!({ "lookback": 20, "top_k": 2, "rebalance_days": 5 })
+        } else {
+            json!({ "lookback": 20, "stop_loss": 0.08 })
+        }
+    } else {
+        let mut map = serde_json::Map::new();
+        for (k, v) in extracted {
+            map.insert(k, v.to_json_value());
+        }
+        serde_json::Value::Object(map)
+    }
+}
 
 /// 严格校验待嵌入导出模板的策略源码顶层结构与词边界标识符：
 /// 1. 必须通过静态安全门禁（含跨行三引号、反斜杠续行、NFKC 全角、f-string 与 async/复合语句拦截）；
@@ -186,6 +394,7 @@ fn safe_filename_stem(raw: &str) -> String {
 /// 1. 强制清洗并转义全部插值字段，阻断恶意策略名/DNA 触发的 Python 代码注入；
 /// 2. 强制嵌入动态峰值回撤计算（严禁硬编码固定回撤）与硬编码 `RiskGuard` 三级熔断阀；
 /// 3. 仅在源码通过静态 AST 审验时嵌入策略信号函数，绝不托管任何券商密码，默认锁定人工二次确认。
+#[cfg(test)]
 pub fn compile_export_template(
     target: &str,
     strategy: &StrategyCard,
@@ -193,19 +402,41 @@ pub fn compile_export_template(
     modules: &[RiskModule],
     profile: &MarketProfile,
 ) -> CompiledExport {
+    compile_export_template_with_constitution(
+        target,
+        strategy,
+        gear,
+        modules,
+        profile,
+        &TradingConstitution::default(),
+    )
+}
+
+pub fn compile_export_template_with_constitution(
+    target: &str,
+    strategy: &StrategyCard,
+    gear: &RiskGearConfig,
+    modules: &[RiskModule],
+    profile: &MarketProfile,
+    constitution: &TradingConstitution,
+) -> CompiledExport {
     let active_mods: Vec<String> = modules
         .iter()
         .filter(|m| m.enabled)
         .map(|m| sanitize_py_comment(&m.name))
         .collect();
+    let eff_single_cap = (gear.single_cap_pct as f64)
+        .min(constitution.single_position_cap_pct.clamp(5.0, 100.0))
+        .round() as u32;
     let risk_summary = format!(
-        "风控档位：{}（净敞口顶额 {}% · 单标上限 {}% · L1/L2/L3 熔断 {:.0}%/{:.0}%/{:.0}% · 启用 {} 道防线）",
+        "风控档位：{}（净敞口顶额 {}% · 单标上限 {}% · L1/L2/L3 熔断 {:.0}%/{:.0}%/{:.0}% · 黑名单 {} 只 · 启用 {} 道防线）",
         gear.name,
         gear.max_exposure_pct,
-        gear.single_cap_pct,
+        eff_single_cap,
         gear.l1_dd_pct,
         gear.l2_dd_pct,
         gear.l3_dd_pct,
+        constitution.blacklist.len(),
         active_mods.len()
     );
 
@@ -218,10 +449,37 @@ pub fn compile_export_template(
     let file_stem = safe_filename_stem(&strategy.id);
     let (embedded_code, has_single_fn, is_portfolio_fn) = safe_embedded_strategy_block(strategy);
     let portfolio_notice = if is_portfolio_fn {
-        "# 提示：当前卡为多标的轮动契约（generate_weights），请按标的池分别拉取 120 根历史日线构造 universe_bars 后再计算权重\n"
+        "# 提示：当前卡为多标的轮动契约（generate_weights），请按 g.universe_symbols / ContextInfo.universe_symbols 拉取 120 根日线构造 universe_bars 后调用\n"
     } else {
         ""
     };
+
+    let (primary_norm, universe_norm) = resolve_strategy_bound_symbols(strategy);
+    let extracted_params = extract_strategy_params_from_code(&strategy.code);
+    let py_params_literal = format_py_params_dict(&extracted_params);
+    let json_params_map: serde_json::Map<String, serde_json::Value> = extracted_params
+        .iter()
+        .map(|(k, v)| (k.clone(), v.to_json_value()))
+        .collect();
+    let effective_quota = if strategy.quota > 0 {
+        strategy.quota
+    } else {
+        100
+    };
+
+    let terminal_kind = if target == "ptrade" { "ptrade" } else { "qmt" };
+    let py_target_sym = py_str(&to_terminal_symbol(&primary_norm, terminal_kind));
+    let term_universe: Vec<String> = universe_norm
+        .iter()
+        .map(|s| to_terminal_symbol(s, terminal_kind))
+        .collect();
+    let py_universe_syms = py_str_list(&term_universe);
+    let term_blacklist: Vec<String> = constitution
+        .blacklist
+        .iter()
+        .map(|b| to_terminal_symbol(&b.symbol, terminal_kind))
+        .collect();
+    let py_blacklist = py_str_list(&term_blacklist);
 
     match target {
         "ptrade" => {
@@ -238,9 +496,10 @@ _SD_SIGNAL_FN = _build_isolated_signal_fn()
 # =========================================================================
 
 REQUIRE_MANUAL_CONFIRM = True  # 硬锁定：置于策略函数之后，默认仅输出风控过滤后的目标仓位建议，人工确认后再执行
+BLACKLIST_SYMBOLS = {py_blacklist}
 
 class RiskGuard:
-    """由 SparkData Studio 风控中心硬编码编译（置于策略函数之后以防覆写），严禁在无保护下删改熔断阈值。"""
+    """由 SparkData Studio 风控中心与交易宪法硬编码编译（置于策略函数之后以防覆写），严禁在无保护下删改熔断阈值。"""
     GEAR_NAME = {py_gear}
     MAX_EXPOSURE_PCT = {max_exp}
     SINGLE_CAP_PCT = {single_cap}
@@ -249,6 +508,8 @@ class RiskGuard:
     L3_CLEAR_DD_PCT = {l3}
     LOT_SIZE = {lot}
     T_PLUS_ONE = {t1}
+    BAN_ST = {ban_st}
+    BLACKLIST_SYMBOLS = {py_blacklist}
     ACTIVE_DEFENSES = {py_defenses}
 
     @classmethod
@@ -262,16 +523,20 @@ class RiskGuard:
         return "L0_NORMAL"
 
     @classmethod
-    def clamp_weight(cls, drawdown_pct: float, raw_weight: float) -> float:
+    def clamp_weight(cls, drawdown_pct: float, current_weight: float, raw_weight: float, symbol: str = "") -> float:
+        cur_w = max(0.0, float(current_weight))
+        if symbol and symbol in cls.BLACKLIST_SYMBOLS:
+            return 0.0
         level = cls.check_circuit_breaker(drawdown_pct)
         if level == "L3_CLEAR_ALL":
             return 0.0
-        capped = max(0.0, min(raw_weight, cls.SINGLE_CAP_PCT / 100.0, cls.MAX_EXPOSURE_PCT / 100.0))
+        capped_target = max(0.0, min(float(raw_weight), cls.SINGLE_CAP_PCT / 100.0, cls.MAX_EXPOSURE_PCT / 100.0))
         if level == "L2_BLOCK_NEW_BUY":
-            return 0.0
+            # L2 仅拦截新开仓与加仓，保留既有持仓（允许减仓，严格区分于 L3_CLEAR_ALL 清仓）
+            return round(min(capped_target, cur_w), 4)
         if level == "L1_HALVE_EXPOSURE":
-            return round(capped * 0.5, 4)
-        return round(capped, 4)
+            return round(capped_target * 0.5, 4)
+        return round(capped_target, 4)
 
 def _compute_real_drawdown_pct(context) -> float:
     """基于账户总资产动态维护历史峰值并计算真实回撤百分比（严禁写死固定值）。"""
@@ -284,23 +549,45 @@ def _compute_real_drawdown_pct(context) -> float:
         peak = cur_val
     return round((cur_val / peak - 1.0) * 100.0, 4) if peak > 0.0 else 0.0
 
+def _compute_ptrade_position_state(context, symbol: str, fallback_price: float):
+    """读取 Ptrade 当前持仓股数、可卖股数（T+1）与当前市值权重。"""
+    cur_val = float(getattr(context.portfolio, "portfolio_value", 0.0) or 0.0)
+    positions = getattr(context.portfolio, "positions", {{}}) or {{}}
+    pos = positions.get(symbol)
+    total_shares = int(getattr(pos, "amount", 0) or 0) if pos is not None else 0
+    sellable_shares = int(getattr(pos, "enable_amount", total_shares) or 0) if pos is not None else 0
+    last_px = float(getattr(pos, "last_sale_price", 0.0) or fallback_price or 0.0) if pos is not None else float(fallback_price or 0.0)
+    cur_weight = (total_shares * last_px / cur_val) if (cur_val > 0.0 and last_px > 0.0) else 0.0
+    return cur_val, total_shares, sellable_shares, last_px, cur_weight
+
 def initialize(context):
     g.strategy_id = {py_sid}
     g.quota_pct = {quota}
-    g.target_symbol = "510300.SS"  # 请按个人交易标的池自行核对修改
+    g.target_symbol = {py_target_sym}
+    g.universe_symbols = {py_universe_syms}
     g.peak_portfolio_value = 0.0
-    g.strategy_params = {{"lookback": 20, "stop_loss": 0.08}}
-    log.info("SparkData Studio Ptrade 风控脚手架已加载：" + RiskGuard.GEAR_NAME)
+    g._last_exec_dt = ""
+    g.strategy_params = {py_params}
+    log.info("SparkData Studio Ptrade 风控脚手架已加载：" + RiskGuard.GEAR_NAME + " target=" + g.target_symbol)
 
 def handle_data(context, data):
+    # Bar 级防抖守卫：仅在 Bar 完结（is_last_bar）且未重复触发时计算与发单
+    is_last_bar = bool(context.is_last_bar()) if callable(getattr(context, "is_last_bar", None)) else True
+    if not is_last_bar:
+        return
+    cur_dt_tag = str(getattr(context, "blotter_datetime", None) or getattr(context, "current_dt", ""))
+    if cur_dt_tag and getattr(g, "_last_exec_dt", "") == cur_dt_tag:
+        return
+    g._last_exec_dt = cur_dt_tag
+
     dd_pct = _compute_real_drawdown_pct(context)
     level = RiskGuard.check_circuit_breaker(dd_pct)
     if level == "L3_CLEAR_ALL":
-        log.warn(f"触发 L3 绝对回撤熔断（当前回撤 {{dd_pct:.2f}}% <= {{RiskGuard.L3_CLEAR_DD_PCT}}%），终止开仓并提示清仓避险")
-        return
+        log.warn(f"触发 L3 绝对回撤熔断（当前回撤 {{dd_pct:.2f}}% <= {{RiskGuard.L3_CLEAR_DD_PCT}}%），目标仓位强制归零")
 
     raw_weight = 0.0
-    if {has_single_fn} and _SD_SIGNAL_FN is not None:
+    last_close = 0.0
+    if {has_single_fn} and _SD_SIGNAL_FN is not None and level != "L3_CLEAR_ALL":
         # 从 Ptrade 拉取近 120 根历史日线构造标准因果 bars（完整满足 60 日均线等中长期预热窗口，避免同 Bar 前视偏差）
         hist = get_history(120, "1d", ["open", "high", "low", "close", "volume"], [g.target_symbol], fq="pre")
         bars = []
@@ -318,32 +605,56 @@ def handle_data(context, data):
                     "close": float(closes.iloc[idx]),
                     "volume": float(vols.iloc[idx]),
                 }})
+            if bars:
+                last_close = bars[-1]["close"]
             sigs = _SD_SIGNAL_FN(bars, dict(g.strategy_params))
             if sigs:
                 raw_weight = float(sigs[-1]) * (g.quota_pct / 100.0)
 
-    safe_weight = RiskGuard.clamp_weight(dd_pct, raw_weight)
+    cur_val, cur_shares, sellable_shares, last_px, cur_weight = _compute_ptrade_position_state(
+        context, g.target_symbol, last_close
+    )
+    safe_weight = RiskGuard.clamp_weight(dd_pct, cur_weight, raw_weight, g.target_symbol)
     if REQUIRE_MANUAL_CONFIRM:
         log.info(
-            f"[人工确认护栏] 档位={{RiskGuard.GEAR_NAME}} 回撤={{dd_pct:.2f}}% 状态={{level}} "
-            f"原始信号={{raw_weight:.2%}} 风控后建议权重={{safe_weight:.2%}}"
+            f"[人工确认护栏] 标的={{g.target_symbol}} 档位={{RiskGuard.GEAR_NAME}} 回撤={{dd_pct:.2f}}% 状态={{level}} "
+            f"当前权重={{cur_weight:.2%}} 原始信号={{raw_weight:.2%}} 风控后建议权重={{safe_weight:.2%}}"
         )
+    if not REQUIRE_MANUAL_CONFIRM:
+        # 标准 Ptrade 100 股整手差额委托（仅在用户本机审阅后手动将 REQUIRE_MANUAL_CONFIRM 改为 False 时启用）
+        if cur_val > 0.0 and last_px > 0.0:
+            target_lots = int((cur_val * safe_weight) // (last_px * RiskGuard.LOT_SIZE))
+            target_shares = target_lots * RiskGuard.LOT_SIZE
+            delta_shares = target_shares - cur_shares
+            if delta_shares >= RiskGuard.LOT_SIZE and g.target_symbol not in RiskGuard.BLACKLIST_SYMBOLS:
+                buy_qty = (delta_shares // RiskGuard.LOT_SIZE) * RiskGuard.LOT_SIZE
+                if buy_qty >= RiskGuard.LOT_SIZE:
+                    order(g.target_symbol, buy_qty)
+            elif delta_shares <= -RiskGuard.LOT_SIZE and sellable_shares > 0:
+                sell_qty = sellable_shares if safe_weight <= 0.0001 else (min(-delta_shares, sellable_shares) // RiskGuard.LOT_SIZE) * RiskGuard.LOT_SIZE
+                if sell_qty > 0:
+                    order(g.target_symbol, -sell_qty)
 "#,
                 name = safe_name,
                 dna = safe_dna,
+                py_blacklist = py_blacklist,
                 py_gear = py_gear,
                 max_exp = gear.max_exposure_pct,
-                single_cap = gear.single_cap_pct,
+                single_cap = eff_single_cap,
                 l1 = gear.l1_dd_pct,
                 l2 = gear.l2_dd_pct,
                 l3 = gear.l3_dd_pct,
                 lot = profile.lot_size,
                 t1 = if profile.t_plus_one { "True" } else { "False" },
+                ban_st = if constitution.ban_st { "True" } else { "False" },
                 py_defenses = py_defenses,
                 portfolio_notice = portfolio_notice,
                 embedded_code = embedded_code,
                 py_sid = py_sid,
-                quota = strategy.quota,
+                quota = effective_quota,
+                py_target_sym = py_target_sym,
+                py_universe_syms = py_universe_syms,
+                py_params = py_params_literal,
                 has_single_fn = if has_single_fn { "True" } else { "False" },
             );
             CompiledExport {
@@ -362,8 +673,12 @@ def handle_data(context, data):
                     "id": strategy.id,
                     "name": strategy.name,
                     "tier": strategy.tier,
+                    "evidence_level": strategy.evidence_level,
                     "prompt_dna": strategy.prompt_dna,
-                    "quota_pct": strategy.quota,
+                    "quota_pct": effective_quota,
+                    "target_symbol": primary_norm,
+                    "universe_symbols": universe_norm,
+                    "strategy_params": json_params_map,
                     "ast_verified": has_single_fn || inspect_portfolio_strategy(strategy.code.trim()).passed
                 },
                 "market_profile": {
@@ -377,7 +692,10 @@ def handle_data(context, data):
                     "broker_password_custody": false,
                     "gear": gear.name,
                     "max_exposure_pct": gear.max_exposure_pct,
-                    "single_cap_pct": gear.single_cap_pct,
+                    "single_cap_pct": eff_single_cap,
+                    "ban_st": constitution.ban_st,
+                    "ban_bse": constitution.ban_bse,
+                    "blacklist_symbols": constitution.blacklist.iter().map(|b| b.symbol.clone()).collect::<Vec<_>>(),
                     "circuit_breakers": {
                         "L1_halve_pct": gear.l1_dd_pct,
                         "L2_no_new_pct": gear.l2_dd_pct,
@@ -408,9 +726,10 @@ _SD_SIGNAL_FN = _build_isolated_signal_fn()
 # =========================================================================
 
 REQUIRE_MANUAL_CONFIRM = True  # 安全默认：置于策略函数之后，仅输出风控裁顶后的目标权重建议，经人工核准后再下单
+BLACKLIST_SYMBOLS = {py_blacklist}
 
 class RiskGuard:
-    """硬编码风控保险丝（置于策略函数之后以防覆写，由 SparkData Studio 风控中心编译）"""
+    """硬编码风控保险丝（置于策略函数之后以防覆写，由 SparkData Studio 风控中心与交易宪法编译）"""
     GEAR_NAME = {py_gear}
     MAX_EXPOSURE_PCT = {max_exp}
     SINGLE_CAP_PCT = {single_cap}
@@ -419,6 +738,8 @@ class RiskGuard:
     L3_CLEAR_DD_PCT = {l3}
     LOT_SIZE = {lot}
     T_PLUS_ONE = {t1}
+    BAN_ST = {ban_st}
+    BLACKLIST_SYMBOLS = {py_blacklist}
     ACTIVE_DEFENSES = {py_defenses}
 
     @classmethod
@@ -432,15 +753,22 @@ class RiskGuard:
         return "L0_NORMAL"
 
     @classmethod
-    def evaluate(cls, drawdown_pct: float, target_weight: float) -> float:
-        if drawdown_pct <= cls.L3_CLEAR_DD_PCT:
+    def evaluate(cls, drawdown_pct: float, current_weight: float, target_weight: float, symbol: str = "") -> float:
+        cur_w = max(0.0, float(current_weight))
+        if symbol and symbol in cls.BLACKLIST_SYMBOLS:
             return 0.0
-        if drawdown_pct <= cls.L2_NO_NEW_DD_PCT:
+        level = cls.check_level(drawdown_pct)
+        if level == "L3_CLEAR_ALL":
             return 0.0
-        capped = max(0.0, min(target_weight, cls.SINGLE_CAP_PCT / 100.0, cls.MAX_EXPOSURE_PCT / 100.0))
-        if drawdown_pct <= cls.L1_HALVE_DD_PCT:
-            return round(capped * 0.5, 4)
-        return round(capped, 4)
+        capped_target = max(0.0, min(float(target_weight), cls.SINGLE_CAP_PCT / 100.0, cls.MAX_EXPOSURE_PCT / 100.0))
+        if level == "L2_BLOCK_NEW_BUY":
+            # L2 仅拦截新开仓/加仓，保留既有持仓（允许减仓，严格区分于 L3_CLEAR_ALL 清仓归零）
+            return round(min(capped_target, cur_w), 4)
+        if level == "L1_HALVE_EXPOSURE":
+            return round(capped_target * 0.5, 4)
+        return round(capped_target, 4)
+
+    clamp_weight = evaluate
 
 def _compute_qmt_drawdown_pct(ContextInfo) -> float:
     """动态读取 QMT 账户净资产并维护历史峰值，真实计算当前回撤百分比（严禁使用写死占位值）。"""
@@ -461,21 +789,59 @@ def _compute_qmt_drawdown_pct(ContextInfo) -> float:
         peak = cur_nav
     return round((cur_nav / peak - 1.0) * 100.0, 4) if peak > 0.0 else 0.0
 
+def _compute_qmt_position_state(ContextInfo, symbol: str, fallback_price: float):
+    """读取 QMT 账户净资产、目标标的当前持仓股数、T+1 可卖股数与当前权重。"""
+    cur_nav = 0.0
+    total_shares = 0
+    sellable_shares = 0
+    last_px = float(fallback_price or 0.0)
+    acc_id = getattr(ContextInfo, "accid", "")
+    if acc_id and "get_trade_detail_data" in globals():
+        try:
+            accounts = get_trade_detail_data(acc_id, "stock", "account")
+            if accounts:
+                cur_nav = float(getattr(accounts[0], "m_dBalance", 0.0) or 0.0)
+            positions = get_trade_detail_data(acc_id, "stock", "position") or []
+            for pos in positions:
+                code = f"{{getattr(pos, 'm_strInstrumentID', '')}}.{{getattr(pos, 'm_strExchangeID', '')}}"
+                if code == symbol:
+                    total_shares = int(getattr(pos, "m_nVolume", 0) or 0)
+                    sellable_shares = int(getattr(pos, "m_nCanUseVolume", 0) or 0)
+                    px_pos = float(getattr(pos, "m_dLastPrice", 0.0) or 0.0)
+                    if px_pos > 0.0:
+                        last_px = px_pos
+                    break
+        except Exception:
+            pass
+    cur_weight = (total_shares * last_px / cur_nav) if (cur_nav > 0.0 and last_px > 0.0) else 0.0
+    return cur_nav, total_shares, sellable_shares, last_px, cur_weight
+
 def init(ContextInfo):
     ContextInfo.strategy_id = {py_sid}
     ContextInfo.quota_pct = {quota}
-    ContextInfo.target_symbol = "510300.SH"  # 请按个人交易标的池自行核对修改
+    ContextInfo.target_symbol = {py_target_sym}
+    ContextInfo.universe_symbols = {py_universe_syms}
     ContextInfo.accid = ""  # 请在 QMT 本地策略配置中填入资金账号 ID（绝不写入密码）
     ContextInfo.peak_nav = 0.0
-    ContextInfo.strategy_params = {{"lookback": 20, "stop_loss": 0.08}}
-    print("[SparkData Studio QMT] 已加载硬熔断风控脚手架：", RiskGuard.GEAR_NAME, RiskGuard.ACTIVE_DEFENSES)
+    ContextInfo._last_exec_barpos = None
+    ContextInfo.strategy_params = {py_params}
+    print("[SparkData Studio QMT] 已加载硬熔断风控脚手架：", RiskGuard.GEAR_NAME, ContextInfo.target_symbol, RiskGuard.ACTIVE_DEFENSES)
 
 def handlebar(ContextInfo):
+    # is_last_bar 防抖守卫：仅在最新完结 Bar 执行一次，防止历史回放或同 Bar Tick 重复报单
+    if callable(getattr(ContextInfo, "is_last_bar", None)) and not ContextInfo.is_last_bar():
+        return
+    bar_tag = getattr(ContextInfo, "barpos", None)
+    if bar_tag is not None and getattr(ContextInfo, "_last_exec_barpos", None) == bar_tag:
+        return
+    ContextInfo._last_exec_barpos = bar_tag
+
     dd_pct = _compute_qmt_drawdown_pct(ContextInfo)
     level = RiskGuard.check_level(dd_pct)
     raw_weight = 0.0
+    last_close = 0.0
 
-    if {has_single_fn} and _SD_SIGNAL_FN is not None:
+    if {has_single_fn} and _SD_SIGNAL_FN is not None and level != "L3_CLEAR_ALL":
         try:
             # 拉取 121 根历史前复权 K 线并剔除最后一根未收盘 Bar，保留 120 根已收盘日线（满足 60 日均线预热且零前视偏差）
             hist = ContextInfo.get_market_data_ex(
@@ -487,7 +853,6 @@ def handlebar(ContextInfo):
             )
             df = hist.get(ContextInfo.target_symbol) if isinstance(hist, dict) else None
             if df is not None and len(df) > 1:
-                # 排除尚未收盘的最后一根当前 Bar，严格取历史已收盘切片
                 closed_df = df.iloc[:-1]
                 bars = [
                     {{
@@ -499,6 +864,8 @@ def handlebar(ContextInfo):
                     }}
                     for _, row in closed_df.iterrows()
                 ]
+                if bars:
+                    last_close = bars[-1]["close"]
                 sigs = _SD_SIGNAL_FN(bars, dict(ContextInfo.strategy_params))
                 if sigs:
                     raw_weight = float(sigs[-1]) * (ContextInfo.quota_pct / 100.0)
@@ -506,28 +873,79 @@ def handlebar(ContextInfo):
             print("[SparkData Studio QMT] 读取历史 K 线失败，保守降级为 0 仓位：", exc)
             raw_weight = 0.0
 
-    safe_weight = RiskGuard.evaluate(drawdown_pct=dd_pct, target_weight=raw_weight)
+    cur_nav, cur_shares, sellable_shares, last_px, cur_weight = _compute_qmt_position_state(
+        ContextInfo, ContextInfo.target_symbol, last_close
+    )
+    safe_weight = RiskGuard.evaluate(
+        drawdown_pct=dd_pct,
+        current_weight=cur_weight,
+        target_weight=raw_weight,
+        symbol=ContextInfo.target_symbol,
+    )
     if REQUIRE_MANUAL_CONFIRM:
         print(
-            f"[人工确认护栏] 回撤={{dd_pct:.2f}}% 状态={{level}} "
-            f"原始信号={{raw_weight:.2%}} 风控后建议目标权重={{safe_weight:.2%}}（待本机终端人工确认）"
+            f"[人工确认护栏] 标的={{ContextInfo.target_symbol}} 回撤={{dd_pct:.2f}}% 状态={{level}} "
+            f"当前权重={{cur_weight:.2%}} 原始信号={{raw_weight:.2%}} 风控后建议目标权重={{safe_weight:.2%}}（待本机终端人工确认）"
         )
+    if not REQUIRE_MANUAL_CONFIRM:
+        # 标准 xtquant / QMT passorder 100 股整手差额委托（仅在用户本机审阅后手动将 REQUIRE_MANUAL_CONFIRM 改为 False 时启用）
+        if ContextInfo.accid and cur_nav > 0.0 and last_px > 0.0:
+            target_lots = int((cur_nav * safe_weight) // (last_px * RiskGuard.LOT_SIZE))
+            target_shares = target_lots * RiskGuard.LOT_SIZE
+            delta_shares = target_shares - cur_shares
+            if delta_shares >= RiskGuard.LOT_SIZE and ContextInfo.target_symbol not in RiskGuard.BLACKLIST_SYMBOLS:
+                buy_qty = (delta_shares // RiskGuard.LOT_SIZE) * RiskGuard.LOT_SIZE
+                if buy_qty >= RiskGuard.LOT_SIZE:
+                    if "xt_trader" in globals() and globals()["xt_trader"] is not None and "xtconstant" in globals():
+                        xt_trader.order_stock(
+                            ContextInfo.xt_account,
+                            ContextInfo.target_symbol,
+                            xtconstant.STOCK_BUY,
+                            buy_qty,
+                            xtconstant.LATEST_PRICE,
+                            0,
+                            ContextInfo.strategy_id,
+                            "sparkdata_buy",
+                        )
+                    elif "passorder" in globals():
+                        passorder(23, 1101, ContextInfo.accid, ContextInfo.target_symbol, 5, -1, buy_qty, ContextInfo.strategy_id, 1, ContextInfo)
+            elif delta_shares <= -RiskGuard.LOT_SIZE and sellable_shares > 0:
+                sell_qty = sellable_shares if safe_weight <= 0.0001 else (min(-delta_shares, sellable_shares) // RiskGuard.LOT_SIZE) * RiskGuard.LOT_SIZE
+                if sell_qty > 0:
+                    if "xt_trader" in globals() and globals()["xt_trader"] is not None and "xtconstant" in globals():
+                        xt_trader.order_stock(
+                            ContextInfo.xt_account,
+                            ContextInfo.target_symbol,
+                            xtconstant.STOCK_SELL,
+                            sell_qty,
+                            xtconstant.LATEST_PRICE,
+                            0,
+                            ContextInfo.strategy_id,
+                            "sparkdata_sell",
+                        )
+                    elif "passorder" in globals():
+                        passorder(24, 1101, ContextInfo.accid, ContextInfo.target_symbol, 5, -1, sell_qty, ContextInfo.strategy_id, 1, ContextInfo)
 "#,
                 name = safe_name,
                 dna = safe_dna,
+                py_blacklist = py_blacklist,
                 py_gear = py_gear,
                 max_exp = gear.max_exposure_pct,
-                single_cap = gear.single_cap_pct,
+                single_cap = eff_single_cap,
                 l1 = gear.l1_dd_pct,
                 l2 = gear.l2_dd_pct,
                 l3 = gear.l3_dd_pct,
                 lot = profile.lot_size,
                 t1 = if profile.t_plus_one { "True" } else { "False" },
+                ban_st = if constitution.ban_st { "True" } else { "False" },
                 py_defenses = py_defenses,
                 portfolio_notice = portfolio_notice,
                 embedded_code = embedded_code,
                 py_sid = py_sid,
-                quota = strategy.quota,
+                quota = effective_quota,
+                py_target_sym = py_target_sym,
+                py_universe_syms = py_universe_syms,
+                py_params = py_params_literal,
                 has_single_fn = if has_single_fn { "True" } else { "False" },
             );
             CompiledExport {
@@ -654,5 +1072,99 @@ mod tests {
         let qmt_ok = compile_export_template("qmt", &clean_init, gear, &mods, prof);
         assert!(!qmt_ok.content.contains("[安全拦截]"));
         assert!(qmt_ok.content.contains("count=121,"));
+    }
+
+    #[test]
+    fn export_compiles_real_symbols_params_blacklist_l2_vs_l3_and_lot_order_blocks() {
+        use crate::studio_models::BlacklistEntry;
+
+        let mut card = default_strategy_cards()[0].clone();
+        card.target_symbol = "XSHE:300750".into();
+        card.universe_symbols = vec![
+            "XSHE:300750".into(),
+            "XSHG:600519".into(),
+            "XBSE:830799".into(),
+        ];
+        card.code = "def generate_signals(bars, params):\n    fast = int(params.get(\"fast_win\", 13))\n    vol_cap = float(params.get('vol_cap', 0.22))\n    use_trend = bool(params.get(\"use_trend\", True))\n    return [0.4 if use_trend and len(bars) >= fast and vol_cap > 0 else 0.0 for _ in bars]\n".into();
+
+        let gear = &default_risk_gears()[1]; // single_cap=25, l1=-5, l2=-8, l3=-12
+        let mods = default_risk_modules();
+        let prof = &default_market_profiles()[0];
+        let mut constitution = TradingConstitution::default();
+        constitution.blacklist.push(BlacklistEntry {
+            symbol: "XSHG:600000".into(),
+            name: "浦发银行".into(),
+            reason: "测试黑名单".into(),
+        });
+
+        let qmt = compile_export_template_with_constitution(
+            "qmt",
+            &card,
+            gear,
+            &mods,
+            prof,
+            &constitution,
+        );
+        assert!(qmt.content.contains("\"300750.SZ\""));
+        assert!(
+            qmt.content
+                .contains("[\"300750.SZ\", \"600519.SH\", \"830799.BJ\"]")
+        );
+        assert!(qmt.content.contains("BLACKLIST_SYMBOLS = [\"600000.SH\"]"));
+        assert!(qmt.content.contains("\"fast_win\": 13"));
+        assert!(qmt.content.contains("\"vol_cap\": 0.22"));
+        assert!(qmt.content.contains("\"use_trend\": True"));
+        assert!(!qmt.content.contains("510300.SH"));
+        assert!(qmt.content.contains("min(capped_target, cur_w)"));
+        assert!(qmt.content.contains("is_last_bar"));
+        assert!(qmt.content.contains("if not REQUIRE_MANUAL_CONFIRM:"));
+        assert!(qmt.content.contains("xt_trader.order_stock"));
+
+        let ptrade = compile_export_template_with_constitution(
+            "ptrade",
+            &card,
+            gear,
+            &mods,
+            prof,
+            &constitution,
+        );
+        assert!(ptrade.content.contains("\"300750.SZ\""));
+        assert!(
+            ptrade
+                .content
+                .contains("[\"300750.SZ\", \"600519.SS\", \"830799.BJ\"]")
+        );
+        assert!(
+            ptrade
+                .content
+                .contains("BLACKLIST_SYMBOLS = [\"600000.SS\"]")
+        );
+        assert!(!ptrade.content.contains("510300.SS"));
+        assert!(ptrade.content.contains("min(capped_target, cur_w)"));
+        assert!(ptrade.content.contains("is_last_bar"));
+        assert!(ptrade.content.contains("if not REQUIRE_MANUAL_CONFIRM:"));
+        assert!(ptrade.content.contains("order(g.target_symbol,"));
+
+        // 若本机存在 Python 3.10+，直接加载生成的 QMT / Ptrade 脚本校验语法与 L2 (-10.5%) vs L3 (-12.5%) / 黑名单行为！
+        if let Some(py_bin) = crate::studio_sandbox::detect_python_binary() {
+            for script in [&qmt.content, &ptrade.content] {
+                let probe = format!(
+                    "{script}\nassert RiskGuard.clamp_weight(-10.5, 0.20, 0.25, '300750.SZ') == 0.20\nassert RiskGuard.clamp_weight(-10.5, 0.20, 0.10, '300750.SZ') == 0.10\nassert RiskGuard.clamp_weight(-10.5, 0.0, 0.25, '300750.SZ') == 0.0\nassert RiskGuard.clamp_weight(-12.5, 0.20, 0.25, '300750.SZ') == 0.0\nassert RiskGuard.clamp_weight(-1.0, 0.20, 0.25, BLACKLIST_SYMBOLS[0]) == 0.0\n"
+                );
+                let out = std::process::Command::new(&py_bin)
+                    .arg("-I")
+                    .arg("-X")
+                    .arg("utf8")
+                    .arg("-c")
+                    .arg(&probe)
+                    .output()
+                    .expect("run python verification on exported template");
+                assert!(
+                    out.status.success(),
+                    "exported script failed Python execution: {}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+            }
+        }
     }
 }

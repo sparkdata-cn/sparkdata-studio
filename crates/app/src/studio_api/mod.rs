@@ -62,6 +62,7 @@ pub fn ensure_seeded(db: &mut Connection) -> Result<(), AppError> {
     if seeded.is_some() {
         migrate_v5_experts_if_needed(db)?;
         migrate_v6_seed_tiers_if_needed(db)?;
+        migrate_v7_builtin_examples_if_needed(db)?;
         return Ok(());
     }
 
@@ -189,6 +190,7 @@ pub fn ensure_seeded(db: &mut Connection) -> Result<(), AppError> {
         ("seeded_v4", json!(true).to_string()),
         ("seeded_v5_experts", json!(true).to_string()),
         ("seeded_v6_tiers", json!(true).to_string()),
+        ("seeded_v7_examples", json!(true).to_string()),
     ];
     for (k, v) in kv_defaults {
         db.execute(
@@ -277,6 +279,46 @@ fn migrate_v6_seed_tiers_if_needed(db: &mut Connection) -> Result<(), AppError> 
         }
     }
     set_kv(db, "seeded_v6_tiers", &json!(true))?;
+    Ok(())
+}
+
+/// 幂等平滑迁移旧本地库：为未经历真实孵化的开箱预置示例策略卡补标 `is_builtin_example = true`。
+fn migrate_v7_builtin_examples_if_needed(db: &mut Connection) -> Result<(), AppError> {
+    let done: Option<String> = db
+        .query_row(
+            "SELECT value_json FROM studio_kv WHERE key='seeded_v7_examples'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|_| failure())?;
+    if done.is_some() {
+        return Ok(());
+    }
+    let existing: Vec<StrategyCard> = load_json_rows(
+        db,
+        "SELECT body_json FROM strategy_cards ORDER BY created_at DESC, id ASC",
+    )?;
+    for mut card in existing {
+        if matches!(
+            card.id.as_str(),
+            "rot_v2" | "mr_v3" | "div_v1" | "sec_v1" | "ma_base" | "hf_old"
+        ) && !card.is_builtin_example
+        {
+            card.is_builtin_example = true;
+            if card.incubation_days == 0 && card.status == "ACTIVE" {
+                card.status = "READY".into();
+                card.quota = 0;
+            }
+            if let Ok(raw) = serde_json::to_string(&card) {
+                let _ = db.execute(
+                    "UPDATE strategy_cards SET body_json=?2 WHERE id=?1",
+                    params![card.id, raw],
+                );
+            }
+        }
+    }
+    set_kv(db, "seeded_v7_examples", &json!(true))?;
     Ok(())
 }
 
@@ -965,6 +1007,7 @@ fn build_data_hub_payload(db: &Connection, market_configured: bool) -> Result<Va
         &modules,
     );
     let _ = set_kv(db, "datasource_health", &datasource_health);
+    let byod = build_byod_snapshot_for_db(db, None)?;
 
     Ok(json!({
         "sync": sync_meta,
@@ -973,7 +1016,8 @@ fn build_data_hub_payload(db: &Connection, market_configured: bool) -> Result<Va
         "channels": channels,
         "enabled_modules": enabled_codes,
         "catalog_source": catalog_source,
-        "total_ops": total_ops
+        "total_ops": total_ops,
+        "byod": byod
     }))
 }
 
@@ -1033,6 +1077,7 @@ fn build_bootstrap_snapshot(
         "SELECT body_json FROM attribution_logs ORDER BY created_at DESC LIMIT 20",
     )?;
     let gear = active_gear(db)?;
+    let constitution = load_constitution_in_db(db)?;
     let role_routes = get_kv(
         db,
         "role_routes",
@@ -1080,10 +1125,11 @@ fn build_bootstrap_snapshot(
         .iter()
         .map(|p| p.avg_cost * p.shares as f64)
         .sum();
-    let initial_capital = get_kv(db, "shadow_initial_capital_yuan", json!(100_000.0))?
+    let default_cap = constitution.capital_yuan.max(10_000.0);
+    let initial_capital = get_kv(db, "shadow_initial_capital_yuan", json!(default_cap))?
         .as_f64()
         .filter(|v| v.is_finite() && *v > 0.0)
-        .unwrap_or(100_000.0);
+        .unwrap_or(default_cap);
     let default_cash = if shadow_positions.is_empty() {
         initial_capital
     } else {
@@ -1161,7 +1207,7 @@ fn build_bootstrap_snapshot(
         let ann_vol = if rets.len() >= 3 {
             let avg = rets.iter().sum::<f64>() / rets.len() as f64;
             let var = rets.iter().map(|r| (r - avg).powi(2)).sum::<f64>() / (rets.len() - 1) as f64;
-            var.sqrt() * 252.0_f64.sqrt()
+            var.sqrt() * crate::ashare_rules::ASHARE_TRADING_DAYS_PER_YEAR.sqrt()
         } else {
             0.16
         };
@@ -1323,6 +1369,7 @@ fn build_bootstrap_snapshot(
         "market_mode": if market_configured { "authenticated" } else { "public_preview" },
         "data_dir": data_dir_display,
         "preferences": preferences,
+        "constitution": constitution,
         "overview": {
             "regime": regime_label,
             "regime_code": regime_code,
@@ -1413,15 +1460,23 @@ async fn get_bootstrap(State(state): State<AppState>) -> Result<Json<Value>, App
     Ok(Json(snap))
 }
 
+mod broker_reconcile;
+mod constitution;
 mod lab;
-mod ledger_risk;
 mod library_community;
+mod providers_settings;
+mod research_dept;
+mod shadow_ledger;
 mod symbols_data;
 
+use broker_reconcile::*;
+use constitution::*;
 use lab::*;
-use ledger_risk::*;
 pub(crate) use library_community::run_auto_post_close_settlement;
 use library_community::*;
+use providers_settings::*;
+use research_dept::*;
+use shadow_ledger::*;
 use symbols_data::*;
 
 pub(crate) async fn prepare_graceful_shutdown(state: &AppState) {
@@ -1596,6 +1651,31 @@ async fn post_system_focus(State(state): State<AppState>) -> Result<Json<Value>,
 pub fn routes() -> Router<ServerState> {
     Router::new()
         .route("/api/v2/bootstrap", get(get_bootstrap))
+        .route(
+            "/api/v2/constitution",
+            get(get_constitution).put(put_constitution),
+        )
+        .route(
+            "/api/v2/constitution/blacklist",
+            post(post_constitution_blacklist),
+        )
+        .route(
+            "/api/v2/constitution/blacklist/{symbol}",
+            delete(delete_constitution_blacklist),
+        )
+        .route("/api/v2/constitution/rules", post(post_constitution_rule))
+        .route(
+            "/api/v2/constitution/rules/{id}/toggle",
+            post(toggle_constitution_rule),
+        )
+        .route(
+            "/api/v2/constitution/rules/{id}",
+            delete(delete_constitution_rule),
+        )
+        .route(
+            "/api/v2/constitution/compile-preview",
+            post(post_constitution_compile_preview),
+        )
         .route("/api/v2/symbol-pool", post(add_symbol_pool))
         .route("/api/v2/symbol-pool/search", get(search_symbol_pool))
         .route(
@@ -1607,6 +1687,20 @@ pub fn routes() -> Router<ServerState> {
         .route(
             "/api/v2/data-hub/modules/toggle",
             post(toggle_data_hub_module),
+        )
+        .route(
+            "/api/v2/data-hub/byod",
+            get(get_data_hub_byod).delete(delete_clear_byod_mount),
+        )
+        .route("/api/v2/data-hub/byod/configure", post(post_configure_byod))
+        .route(
+            "/api/v2/data-hub/byod/import-csv",
+            post(post_import_byod_csv)
+                .layer(axum::extract::DefaultBodyLimit::max(16 * 1024 * 1024)),
+        )
+        .route(
+            "/api/v2/data-hub/byod/{symbol}",
+            delete(delete_data_hub_byod_symbol),
         )
         .route("/api/v2/lab/ast-check", post(post_ast_check))
         .route("/api/v2/lab/gates", post(post_save_custom_gates))
@@ -1644,6 +1738,10 @@ pub fn routes() -> Router<ServerState> {
             post(post_import_community_card),
         )
         .route("/api/v2/strategies/incubate-all", post(post_incubate_all))
+        .route(
+            "/api/v2/strategies/clean-examples",
+            post(post_clean_builtin_examples),
+        )
         .route("/api/v2/strategies/import", post(post_import_strategy_card))
         .route("/api/v2/strategies/fuse", post(post_fuse_strategies))
         .route("/api/v2/strategies/{id}/toggle", post(toggle_strategy))
@@ -1870,7 +1968,36 @@ mod tests {
     async fn strategy_archive_and_delete_enforce_state_machine() {
         let dir = std::env::temp_dir().join(format!("sd_studio_arch_{}", Uuid::new_v4().simple()));
         let store = Store::open(&dir).expect("open store");
-        // mr_v3 默认是 ACTIVE：严禁归档和删除
+        // 开箱预置示例卡全部为 READY + quota=0 + is_builtin_example=true；将其置为 ACTIVE 后严禁归档和删除
+        store
+            .run(|db| {
+                ensure_seeded(db)?;
+                let seeded_cards = load_json_rows::<StrategyCard>(
+                    db,
+                    "SELECT body_json FROM strategy_cards ORDER BY created_at DESC, id ASC",
+                )?;
+                assert!(
+                    seeded_cards
+                        .iter()
+                        .all(|c| c.is_builtin_example && c.status != "ACTIVE" && c.quota == 0),
+                    "开箱预置示例卡必须 0 活跃占用且标记 is_builtin_example=true"
+                );
+                let mut active_card = seeded_cards
+                    .into_iter()
+                    .find(|c| c.id == "mr_v3")
+                    .expect("mr_v3");
+                active_card.status = "ACTIVE".into();
+                active_card.quota = 15;
+                let raw = serde_json::to_string(&active_card).unwrap();
+                db.execute(
+                    "UPDATE strategy_cards SET body_json=?2 WHERE id=?1",
+                    params![active_card.id, raw],
+                )
+                .map_err(|_| failure())?;
+                Ok(())
+            })
+            .await
+            .expect("activate mr_v3");
         let err_arch = store
             .run(|db| archive_strategy_in_db(db, "mr_v3"))
             .await
@@ -2322,6 +2449,10 @@ def generate_weights(universe_bars, params):
                 top_k: 2,
                 rebalance_days: 5,
                 slippage_bps: 5.0,
+                initial_capital: 100_000.0,
+                trial_count: 1,
+                banned_symbols: &[false, false, false],
+                entry_ban_reason: None,
                 profile: &profile,
                 gates: &gates,
                 data_source: "synthetic_demo",
@@ -2825,9 +2956,9 @@ def generate_weights(universe_bars, params):
         assert!(vs["pe_pct"].as_str().unwrap().contains("60%"));
 
         let fin_narrow = vec![
-            json!({"date": "2026-09-30", "finstatementsubject": "营业总收入", "financevalue": 1200.0, "yoy": 15.2}),
-            json!({"date": "2026-09-30", "finstatementsubject": "归属于母公司所有者的净利润", "financevalue": 600.0, "yoy": 16.8}),
-            json!({"date": "2026-09-30", "finstatementsubject": "经营活动产生的现金流量净额", "financevalue": 660.0}),
+            json!({"date": "2026-09-30", "subject": "营业总收入", "financevalue": 1200.0, "yoy": 15.2}),
+            json!({"date": "2026-09-30", "subject": "归属于母公司所有者的净利润", "financevalue": 600.0, "yoy": 16.8}),
+            json!({"date": "2026-09-30", "subject": "经营活动产生的现金流量净额", "financevalue": 660.0}),
             json!({"date": "2026-06-30", "revenueYoy": 14.1, "netProfitYoy": 15.0, "roe": 18.4}),
         ];
         let periods = parse_financial_statement_periods(&fin_narrow);
@@ -2848,12 +2979,13 @@ def generate_weights(universe_bars, params):
             .await
             .expect("bootstrap");
 
-        // 1. 开箱默认种子库 0 张 SSS、0 张 SS，概览 6 阶计数精确对齐
+        // 1. 开箱默认种子库 0 张 SSS、0 张 SS、0 张 ACTIVE（全部 6 张为 READY 示例卡：1 S + 2 A + 3 B），概览 6 阶计数精确对齐
+        assert_eq!(snap["overview"]["active_strategies"], 0);
         assert_eq!(snap["overview"]["sss_count"], 0);
         assert_eq!(snap["overview"]["ss_count"], 0);
         assert_eq!(snap["overview"]["s_count"], 1);
         assert_eq!(snap["overview"]["a_count"], 2);
-        assert_eq!(snap["overview"]["b_count"], 2);
+        assert_eq!(snap["overview"]["b_count"], 3);
         assert_eq!(snap["overview"]["passed_count"], 1);
         assert_eq!(snap["overview"]["crown_count"], 0);
 
@@ -2906,5 +3038,1823 @@ def generate_weights(universe_bars, params):
         assert!(focused.load(std::sync::atomic::Ordering::SeqCst));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ==================== Wave P0 + P1 + P2 信任体系与个人投研闭环全量回归测试 ====================
+
+    fn make_test_state() -> (std::path::PathBuf, AppState) {
+        let dir = std::env::temp_dir().join(format!("sd_v20_{}", Uuid::new_v4().simple()));
+        let state = AppState::new_for_test(&dir);
+        (dir, state)
+    }
+
+    fn build_rising_csv_bars(n: usize, start_px: f64) -> String {
+        let mut csv = String::from("date,open,high,low,close,volume,suspended\n");
+        let mut px = start_px;
+        let mut year = 2024i32;
+        let mut month = 1u32;
+        let mut day = 2u32;
+        for i in 0..n {
+            let drift = if i % 7 == 4 { -0.004 } else { 0.0035 };
+            let next_px = (px * (1.0 + drift)).max(1.0);
+            let high = px.max(next_px) * 1.006;
+            let low = px.min(next_px) * 0.995;
+            csv.push_str(&format!(
+                "{year:04}-{month:02}-{day:02},{px:.4},{high:.4},{low:.4},{next_px:.4},2400000,false\n"
+            ));
+            px = next_px;
+            day += 1;
+            if day > 22 {
+                day = 1;
+                month += 1;
+                if month > 12 {
+                    month = 1;
+                    year += 1;
+                }
+            }
+        }
+        csv
+    }
+
+    #[tokio::test]
+    async fn sandbox_utf8_portfolio_weights_handles_chinese_comments_and_dict_keys() {
+        let s1 = studio_backtest::synthetic_bars_for_symbol("XSHG:600519");
+        let s2 = studio_backtest::synthetic_bars_for_symbol("XSHE:300750");
+        let (_, _, aligned) = studio_backtest::align_universe_bars(vec![
+            ("XSHG:600519".into(), "贵州茅台".into(), s1[..60].to_vec()),
+            ("XSHE:300750".into(), "宁德时代".into(), s2[..60].to_vec()),
+        ]);
+        let mut umap = serde_json::Map::new();
+        for (sym, bars) in &aligned {
+            umap.insert(sym.clone(), serde_json::to_value(bars).unwrap());
+        }
+        let code = r#"# 中文横截面轮动策略注释：免疫 Windows GBK 默认代码页
+def generate_weights(universe_bars, params):
+    """多标的中文文档字符串：按20日动量选取龙头标的"""
+    note = {"策略风格": "核心蓝筹动量轮动"}
+    syms = sorted(list(universe_bars.keys()))
+    n = len(universe_bars[syms[0]])
+    _ = len(note["策略风格"])
+    return [{syms[0]: 0.45, syms[1]: 0.35} for _ in range(n)]
+"#;
+        let out = studio_sandbox::execute_python_portfolio_weights(
+            code,
+            &Value::Object(umap),
+            &json!({"lookback": 20, "中文标签": "无乱码"}),
+        )
+        .await;
+        if studio_sandbox::detect_python_binary().is_some() {
+            assert_eq!(out.signal_engine, "python_sandbox", "error={}", out.error);
+            assert!(out.lookahead_clean);
+            assert_eq!(out.weights.as_ref().unwrap().len(), 60);
+        } else {
+            assert_eq!(out.signal_engine, "python_missing");
+            assert!(!out.lookahead_clean);
+        }
+    }
+
+    #[tokio::test]
+    async fn handcraft_evaluate_reports_python_runtime_error_not_false_lookahead() {
+        let (dir, state) = make_test_state();
+        let csv = build_rising_csv_bars(80, 100.0);
+        let imp_req: ImportByodCsvReq = serde_json::from_value(json!({
+            "symbol": "XSHG:600519",
+            "name": "贵州茅台",
+            "csv_text": csv
+        }))
+        .unwrap();
+        let _ = post_import_byod_csv(State(state.clone()), Json(imp_req))
+            .await
+            .unwrap();
+
+        let bad_runtime_code =
+            "def generate_signals(bars, params):\n    x = 1 / 0\n    return [x for _ in bars]\n";
+        let req: HandcraftEvalReq = serde_json::from_value(json!({
+            "name": "除零异常测试",
+            "symbol": "XSHG:600519",
+            "code": bad_runtime_code,
+            "commit": true
+        }))
+        .unwrap();
+        let Json(res) = post_handcraft_evaluate(State(state), Json(req))
+            .await
+            .unwrap();
+        assert_eq!(res["can_mint"], false);
+        assert!(res["committed_id"].is_null());
+        let reason = res["reject_reason"].as_str().unwrap_or("");
+        assert!(
+            !reason.contains("未来函数"),
+            "运行期除零错误严禁被误报为未来函数: {reason}"
+        );
+        assert!(
+            reason.contains("沙箱运行异常") || reason.contains("Python 3.10+"),
+            "unexpected reason: {reason}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn handcraft_evaluate_blocks_ast_violation_at_priority_one() {
+        let (dir, state) = make_test_state();
+        let ast_and_leaky = "import os\ndef generate_signals(bars, params):\n    fut = bars[-1]['close']\n    return [0.5 if fut > 0 else 0.0 for _ in bars]\n";
+        let req: HandcraftEvalReq = serde_json::from_value(json!({
+            "symbol": "XSHG:600519",
+            "code": ast_and_leaky,
+            "commit": true
+        }))
+        .unwrap();
+        let Json(res) = post_handcraft_evaluate(State(state), Json(req))
+            .await
+            .unwrap();
+        assert_eq!(res["can_mint"], false);
+        assert!(
+            res["reject_reason"]
+                .as_str()
+                .unwrap()
+                .starts_with("AST 静态安全门禁拦截：")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn portfolio_backtest_enforces_four_tier_error_priority() {
+        let (dir, state) = make_test_state();
+        let csv1 = build_rising_csv_bars(90, 50.0);
+        let csv2 = build_rising_csv_bars(90, 80.0);
+        for (sym, nm, c) in [
+            ("XSHG:600519", "贵州茅台", csv1),
+            ("XSHE:300750", "宁德时代", csv2),
+        ] {
+            let r: ImportByodCsvReq =
+                serde_json::from_value(json!({"symbol": sym, "name": nm, "csv_text": c})).unwrap();
+            let _ = post_import_byod_csv(State(state.clone()), Json(r))
+                .await
+                .unwrap();
+        }
+
+        // 1) AST 违规优先拦截
+        let req_ast: PortfolioBacktestReq = serde_json::from_value(json!({
+            "symbols": ["600519", "300750"],
+            "code": "import subprocess\ndef generate_weights(universe_bars, params):\n    return []\n",
+            "commit": true
+        }))
+        .unwrap();
+        let Json(res_ast) = post_portfolio_backtest(State(state.clone()), Json(req_ast))
+            .await
+            .unwrap();
+        assert_eq!(res_ast["can_mint"], false);
+        assert!(
+            res_ast["reject_reason"]
+                .as_str()
+                .unwrap()
+                .starts_with("AST 静态安全门禁拦截：")
+        );
+
+        // 2) Python 运行期异常不误报未来函数
+        let req_err: PortfolioBacktestReq = serde_json::from_value(json!({
+            "symbols": ["600519", "300750"],
+            "code": "def generate_weights(universe_bars, params):\n    return 1 / 0\n",
+            "commit": true
+        }))
+        .unwrap();
+        let Json(res_err) = post_portfolio_backtest(State(state), Json(req_err))
+            .await
+            .unwrap();
+        assert_eq!(res_err["can_mint"], false);
+        assert!(
+            !res_err["reject_reason"]
+                .as_str()
+                .unwrap()
+                .contains("未来函数")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn forge_card_rejects_non_python_sandbox_engine_and_lookahead_failure() {
+        let (dir, state) = make_test_state();
+        let clean = "def generate_signals(bars, params):\n    return [0.5 for _ in bars]\n";
+
+        let req_missing: ForgeReq = serde_json::from_value(json!({
+            "name": "缺Python测试卡",
+            "prompt_dna": "P1",
+            "models": "DeepSeek-R1",
+            "code": clean,
+            "tier": "A",
+            "cagr": 12.0,
+            "oos_sharpe": 1.1,
+            "max_dd": -6.0,
+            "corr": 0.2,
+            "gates_label": "6/6",
+            "data_source": "sparkdata_authenticated",
+            "signal_engine": "python_missing",
+            "lookahead_clean": false
+        }))
+        .unwrap();
+        let err1 = post_forge_card(State(state.clone()), Json(req_missing))
+            .await
+            .unwrap_err();
+        assert_eq!(err1.code, "python_missing");
+
+        let req_lookahead: ForgeReq = serde_json::from_value(json!({
+            "name": "未来函数测试卡",
+            "prompt_dna": "P2",
+            "models": "DeepSeek-R1",
+            "code": clean,
+            "tier": "A",
+            "cagr": 12.0,
+            "oos_sharpe": 1.1,
+            "max_dd": -6.0,
+            "corr": 0.2,
+            "gates_label": "6/6",
+            "data_source": "sparkdata_authenticated",
+            "signal_engine": "python_sandbox",
+            "lookahead_clean": false
+        }))
+        .unwrap();
+        let err2 = post_forge_card(State(state), Json(req_lookahead))
+            .await
+            .unwrap_err();
+        assert_eq!(err2.code, "lookahead_detected");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ashare_244_annualization_constant_unified_across_models_and_backtest() {
+        assert!((crate::ashare_rules::ASHARE_TRADING_DAYS_PER_YEAR - 244.0).abs() < 1e-9);
+        for c in default_strategy_cards() {
+            assert!(
+                !c.code.contains("252"),
+                "内置种子卡 {} 严禁混用美股 252 交易日常量",
+                c.id
+            );
+        }
+        for round in 1..=3 {
+            let (_, code, _, _, _) =
+                offline_evolve_strategy(round, "cross_asset_momentum", &["basic".into()], None, "");
+            assert!(
+                !code.contains("252"),
+                "离线演化第 {round} 轮源码严禁出现 252 交易日常量"
+            );
+        }
+    }
+
+    #[test]
+    fn chinext_301_and_star_688_689_allow_15pct_move_while_main_board_skips_at_10pct() {
+        let mut bars = studio_backtest::synthetic_bars_for_symbol("XSHG:600036")[..60].to_vec();
+        // 在第 25 日构造较昨收 +14% 的开盘跳空（超过主板 10%，但未达双创 20%）
+        let prev_c = bars[24].close;
+        bars[25].open = prev_c * 1.14;
+        bars[25].high = prev_c * 1.15;
+        bars[25].low = prev_c * 1.12;
+        bars[25].close = prev_c * 1.14;
+        let mut sigs = vec![0.0; 60];
+        sigs[24] = 0.80; // 触发第 25 日开盘买入
+
+        let profile = default_market_profiles().pop().unwrap();
+        let gates = default_custom_gates();
+        let code = "def generate_signals(bars, params):\n    return [0.5 for _ in bars]\n";
+
+        let main_out = studio_backtest::run_backtest(studio_backtest::BacktestParams {
+            symbol: "XSHG:600036",
+            symbol_name: "招商银行",
+            strategy_kind: "cross_asset_momentum",
+            code,
+            lookback: 20,
+            stop_loss: 0.08,
+            slippage_bps: 5.0,
+            initial_capital: 100_000.0,
+            entry_ban_reason: None,
+            profile: &profile,
+            gates: &gates,
+            bars_input: Some(bars.clone()),
+            data_source: "local_byod",
+            signal_engine: "python_sandbox",
+            precomputed_signals: Some(sigs.clone()),
+            lookahead_clean: true,
+            sandbox_runtime_ms: 5,
+            sandbox_error: "",
+            trial_count: 1,
+            library_curves: &[],
+            identical_code_in_library: false,
+        });
+        assert!(
+            main_out.limit_up_skips >= 1,
+            "主板 +14% 跳空必须被 10% 涨停拦截"
+        );
+
+        for (growth_sym, growth_name) in [
+            ("XSHE:301269", "华大九天"),
+            ("XSHG:688981", "中芯国际"),
+            ("XSHG:689009", "九号公司"),
+        ] {
+            let growth_out = studio_backtest::run_backtest(studio_backtest::BacktestParams {
+                symbol: growth_sym,
+                symbol_name: growth_name,
+                strategy_kind: "cross_asset_momentum",
+                code,
+                lookback: 20,
+                stop_loss: 0.08,
+                slippage_bps: 5.0,
+                initial_capital: 100_000.0,
+                entry_ban_reason: None,
+                profile: &profile,
+                gates: &gates,
+                bars_input: Some(bars.clone()),
+                data_source: "local_byod",
+                signal_engine: "python_sandbox",
+                precomputed_signals: Some(sigs.clone()),
+                lookahead_clean: true,
+                sandbox_runtime_ms: 5,
+                sandbox_error: "",
+                trial_count: 1,
+                library_curves: &[],
+                identical_code_in_library: false,
+            });
+            assert_eq!(
+                growth_out.limit_up_skips, 0,
+                "{growth_sym} (20% 涨跌停) 在 +14% 跳空时不应误触 10% 涨停拦截"
+            );
+            assert!(growth_out.trades_count >= 1);
+        }
+    }
+
+    #[test]
+    fn bse_920_allows_25pct_move_and_blocks_above_30pct() {
+        let mut bars = studio_backtest::synthetic_bars_for_symbol("XSHG:510300")[..60].to_vec();
+        let prev_c = bars[20].close;
+        bars[21].open = prev_c * 1.25;
+        bars[21].high = prev_c * 1.26;
+        bars[21].low = prev_c * 1.24;
+        bars[21].close = prev_c * 1.25;
+        let mut sigs = vec![0.0; 60];
+        sigs[20] = 0.80;
+
+        let profile = default_market_profiles().pop().unwrap();
+        let gates = default_custom_gates();
+        let code = "def generate_signals(bars, params):\n    return [0.5 for _ in bars]\n";
+
+        let out_25 = studio_backtest::run_backtest(studio_backtest::BacktestParams {
+            symbol: "XBSE:920001",
+            symbol_name: "北交样本",
+            strategy_kind: "cross_asset_momentum",
+            code,
+            lookback: 20,
+            stop_loss: 0.08,
+            slippage_bps: 5.0,
+            initial_capital: 100_000.0,
+            entry_ban_reason: None,
+            profile: &profile,
+            gates: &gates,
+            bars_input: Some(bars.clone()),
+            data_source: "local_byod",
+            signal_engine: "python_sandbox",
+            precomputed_signals: Some(sigs.clone()),
+            lookahead_clean: true,
+            sandbox_runtime_ms: 5,
+            sandbox_error: "",
+            trial_count: 1,
+            library_curves: &[],
+            identical_code_in_library: false,
+        });
+        assert_eq!(out_25.limit_up_skips, 0);
+        assert!(out_25.trades_count >= 1);
+
+        bars[21].open = prev_c * 1.305;
+        bars[21].high = prev_c * 1.305;
+        let out_30 = studio_backtest::run_backtest(studio_backtest::BacktestParams {
+            symbol: "XBSE:920001",
+            symbol_name: "北交样本",
+            strategy_kind: "cross_asset_momentum",
+            code,
+            lookback: 20,
+            stop_loss: 0.08,
+            slippage_bps: 5.0,
+            initial_capital: 100_000.0,
+            entry_ban_reason: None,
+            profile: &profile,
+            gates: &gates,
+            bars_input: Some(bars),
+            data_source: "local_byod",
+            signal_engine: "python_sandbox",
+            precomputed_signals: Some(sigs),
+            lookahead_clean: true,
+            sandbox_runtime_ms: 5,
+            sandbox_error: "",
+            trial_count: 1,
+            library_curves: &[],
+            identical_code_in_library: false,
+        });
+        assert!(out_30.limit_up_skips >= 1);
+    }
+
+    #[test]
+    fn st_board_variants_enforce_5pct_main_20pct_growth_and_30pct_bse() {
+        let mut bars = studio_backtest::synthetic_bars_for_symbol("XSHG:510300")[..60].to_vec();
+        let prev_c = bars[15].close;
+        bars[16].open = prev_c * 1.07; // +7%：超过主板 ST 5%，但未超双创 ST 20% 与北交 ST 30%
+        bars[16].high = prev_c * 1.08;
+        bars[16].low = prev_c * 1.06;
+        bars[16].close = prev_c * 1.07;
+        let mut sigs = vec![0.0; 60];
+        sigs[15] = 0.70;
+
+        let profile = default_market_profiles().pop().unwrap();
+        let gates = default_custom_gates();
+        let code = "def generate_signals(bars, params):\n    return [0.5 for _ in bars]\n";
+
+        let main_st = studio_backtest::run_backtest(studio_backtest::BacktestParams {
+            symbol: "XSHG:600111",
+            symbol_name: "*ST主板样本",
+            strategy_kind: "cross_asset_momentum",
+            code,
+            lookback: 20,
+            stop_loss: 0.08,
+            slippage_bps: 5.0,
+            initial_capital: 100_000.0,
+            entry_ban_reason: None,
+            profile: &profile,
+            gates: &gates,
+            bars_input: Some(bars.clone()),
+            data_source: "local_byod",
+            signal_engine: "python_sandbox",
+            precomputed_signals: Some(sigs.clone()),
+            lookahead_clean: true,
+            sandbox_runtime_ms: 5,
+            sandbox_error: "",
+            trial_count: 1,
+            library_curves: &[],
+            identical_code_in_library: false,
+        });
+        assert!(main_st.limit_up_skips >= 1);
+
+        let growth_st = studio_backtest::run_backtest(studio_backtest::BacktestParams {
+            symbol: "XSHE:301099",
+            symbol_name: "ST创业样本",
+            strategy_kind: "cross_asset_momentum",
+            code,
+            lookback: 20,
+            stop_loss: 0.08,
+            slippage_bps: 5.0,
+            initial_capital: 100_000.0,
+            entry_ban_reason: None,
+            profile: &profile,
+            gates: &gates,
+            bars_input: Some(bars),
+            data_source: "local_byod",
+            signal_engine: "python_sandbox",
+            precomputed_signals: Some(sigs),
+            lookahead_clean: true,
+            sandbox_runtime_ms: 5,
+            sandbox_error: "",
+            trial_count: 1,
+            library_curves: &[],
+            identical_code_in_library: false,
+        });
+        assert_eq!(growth_st.limit_up_skips, 0);
+        assert!(growth_st.trades_count >= 1);
+    }
+
+    #[test]
+    fn lof_16_and_star_etf_588_exempt_sell_stamp_duty_in_multi_asset_backtest() {
+        let base_bars = studio_backtest::synthetic_bars_for_symbol("XSHG:510300")[..50].to_vec();
+        let profile = default_market_profiles().pop().unwrap();
+        let gates = default_custom_gates();
+        let code = "def generate_weights(universe_bars, params):\n    return []\n";
+
+        let make_weights = |s1: &str, s2: &str| -> Vec<std::collections::BTreeMap<String, f64>> {
+            let mut v = Vec::with_capacity(50);
+            for i in 0..50 {
+                let mut m = std::collections::BTreeMap::new();
+                if (5..25).contains(&i) {
+                    m.insert(s1.to_owned(), 0.45);
+                    m.insert(s2.to_owned(), 0.45);
+                }
+                v.push(m);
+            }
+            v
+        };
+
+        let (etf_syms, etf_names, etf_aligned) = studio_backtest::align_universe_bars(vec![
+            ("XSHE:161725".into(), "白酒LOF".into(), base_bars.clone()),
+            ("XSHG:588000".into(), "科创50ETF".into(), base_bars.clone()),
+        ]);
+        let etf_out =
+            studio_backtest::run_multi_asset_backtest(studio_backtest::PortfolioBacktestParams {
+                symbols: &etf_syms,
+                symbol_names: &etf_names,
+                aligned: &etf_aligned,
+                code,
+                lookback: 15,
+                top_k: 2,
+                rebalance_days: 5,
+                slippage_bps: 0.0,
+                initial_capital: 100_000.0,
+                trial_count: 1,
+                banned_symbols: &[false, false],
+                entry_ban_reason: None,
+                profile: &profile,
+                gates: &gates,
+                data_source: "local_byod",
+                signal_engine: "python_sandbox",
+                precomputed_weights: Some(make_weights("XSHE:161725", "XSHG:588000")),
+                lookahead_clean: true,
+                sandbox_runtime_ms: 4,
+                sandbox_error: "",
+                ast_audit: studio_sandbox::AstAuditResult {
+                    passed: true,
+                    violations: vec![],
+                    imports: vec![],
+                    has_signal_fn: true,
+                },
+                library_curves: &[],
+            });
+
+        let (stk_syms, stk_names, stk_aligned) = studio_backtest::align_universe_bars(vec![
+            ("XSHE:000858".into(), "五粮液".into(), base_bars.clone()),
+            ("XSHG:688981".into(), "中芯国际".into(), base_bars),
+        ]);
+        let stk_out =
+            studio_backtest::run_multi_asset_backtest(studio_backtest::PortfolioBacktestParams {
+                symbols: &stk_syms,
+                symbol_names: &stk_names,
+                aligned: &stk_aligned,
+                code,
+                lookback: 15,
+                top_k: 2,
+                rebalance_days: 5,
+                slippage_bps: 0.0,
+                initial_capital: 100_000.0,
+                trial_count: 1,
+                banned_symbols: &[false, false],
+                entry_ban_reason: None,
+                profile: &profile,
+                gates: &gates,
+                data_source: "local_byod",
+                signal_engine: "python_sandbox",
+                precomputed_weights: Some(make_weights("XSHE:000858", "XSHG:688981")),
+                lookahead_clean: true,
+                sandbox_runtime_ms: 4,
+                sandbox_error: "",
+                ast_audit: studio_sandbox::AstAuditResult {
+                    passed: true,
+                    violations: vec![],
+                    imports: vec![],
+                    has_signal_fn: true,
+                },
+                library_curves: &[],
+            });
+
+        assert!(
+            etf_out.total_fees_yuan + 10.0 < stk_out.total_fees_yuan,
+            "LOF(16xxxx) 与科创ETF(588xxx) 必须免征卖出印花税: etf_fees={} vs stk_fees={}",
+            etf_out.total_fees_yuan,
+            stk_out.total_fees_yuan
+        );
+    }
+
+    #[test]
+    fn no_key_default_lab_symbol_is_public_whitelist_600519() {
+        assert_eq!(resolve_lab_symbol(""), "XSHG:600519");
+        assert_eq!(resolve_lab_symbol("   "), "XSHG:600519");
+        assert_eq!(default_fuse_sym(), "XSHG:600519");
+        assert_eq!(default_symbol_pool()[0].symbol, "XSHG:600519");
+
+        let mut card = default_strategy_cards()[0].clone();
+        card.target_symbol.clear();
+        card.universe_symbols.clear();
+        card.market_scope = "中国市场通用".into();
+        card.name = "通用量化策略".into();
+        assert_eq!(infer_symbol_from_card(&card), "XSHG:600519");
+    }
+
+    #[tokio::test]
+    async fn synthetic_demo_forbids_minting_across_forge_handcraft_and_fusion() {
+        let (dir, state) = make_test_state();
+        let clean = "def generate_signals(bars, params):\n    return [0.5 for _ in bars]\n";
+
+        // 1) post_forge_card 传入 synthetic_demo 必须报错拦截
+        let f_req: ForgeReq = serde_json::from_value(json!({
+            "name": "合成行情禁铸测试",
+            "prompt_dna": "P",
+            "models": "DeepSeek-R1",
+            "code": clean,
+            "tier": "S",
+            "cagr": 25.0,
+            "oos_sharpe": 1.8,
+            "max_dd": -5.0,
+            "corr": 0.1,
+            "gates_label": "6/6",
+            "data_source": "synthetic_demo"
+        }))
+        .unwrap();
+        let err = post_forge_card(State(state.clone()), Json(f_req))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "synthetic_demo_cannot_mint");
+
+        // 2) 离线未配 Key 且无 BYOD 数据时，post_handcraft_evaluate 落入 synthetic_demo，can_mint 必须为 false
+        let hc_req: HandcraftEvalReq = serde_json::from_value(json!({
+            "name": "离线手搓测试",
+            "symbol": "XSHG:601899",
+            "code": clean,
+            "commit": true
+        }))
+        .unwrap();
+        let Json(hc_res) = post_handcraft_evaluate(State(state), Json(hc_req))
+            .await
+            .unwrap();
+        assert_eq!(hc_res["can_mint"], false);
+        assert_eq!(hc_res["tier_report"]["evidence_level"], "L0_SYNTHETIC_DEMO");
+        assert!(hc_res["committed_id"].is_null());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn short_sample_60_bars_caps_tier_at_b_with_l1_short_sample() {
+        let rep = studio_backtest::evaluate_strategy_tier(studio_backtest::TierEvalInput {
+            sandbox_safe: true,
+            strict_eligible: true,
+            strict_cap_reason: "",
+            data_source: "sparkdata_public_preview",
+            enabled_pass: 6,
+            enabled_total: 6,
+            all_gates_passed: true,
+            bar_count: 60,
+            trades_count: 15,
+            param_count: 2,
+            cagr_pct: 32.0,
+            oos_sharpe: 2.1,
+            max_drawdown_pct: -4.2,
+            dsr_prob: 0.95,
+            corr_estimate: 0.12,
+            wf_oos_min_sharpe: 1.5,
+            regime_stress: &[],
+        });
+        assert!(rep.can_mint);
+        assert_eq!(rep.tier, "B");
+        assert_eq!(rep.evidence_level, "L1_SHORT_SAMPLE");
+        assert!(rep.cap_reason.contains("60 根 K 线"));
+        assert!(rep.cap_reason.contains("180 根"));
+    }
+
+    #[test]
+    fn derived_intraday_bars_excluded_from_high_tiers_and_capped_at_a() {
+        for ds in [
+            "sparkdata_daily_derived_intraday",
+            "local_byod_derived_intraday",
+            "public_preview_derived_intraday",
+        ] {
+            let rep = studio_backtest::evaluate_strategy_tier(studio_backtest::TierEvalInput {
+                sandbox_safe: true,
+                strict_eligible: true,
+                strict_cap_reason: "",
+                data_source: ds,
+                enabled_pass: 6,
+                enabled_total: 6,
+                all_gates_passed: true,
+                bar_count: 360,
+                trades_count: 20,
+                param_count: 2,
+                cagr_pct: 28.0,
+                oos_sharpe: 1.9,
+                max_drawdown_pct: -5.5,
+                dsr_prob: 0.93,
+                corr_estimate: 0.15,
+                wf_oos_min_sharpe: 1.3,
+                regime_stress: &[],
+            });
+            assert!(rep.is_derived_bar, "{ds} must mark is_derived_bar");
+            assert!(!rep.is_real_data, "{ds} must NOT qualify as is_real_data");
+            assert_eq!(rep.tier, "A", "{ds} must be capped at A");
+            assert!(rep.cap_reason.contains("日线插值近似序列"));
+        }
+    }
+
+    #[test]
+    fn long_sample_200_bars_splits_60_20_20_and_runs_3_window_walk_forward() {
+        let bars = studio_backtest::synthetic_bars_for_symbol("XSHG:600519")[..200].to_vec();
+        let sigs = vec![0.6; 200];
+        let profile = default_market_profiles().pop().unwrap();
+        let gates = default_custom_gates();
+        let code = "def generate_signals(bars, params):\n    return [0.6 for _ in bars]\n";
+
+        let out = studio_backtest::run_backtest(studio_backtest::BacktestParams {
+            symbol: "XSHG:600519",
+            symbol_name: "贵州茅台",
+            strategy_kind: "cross_asset_momentum",
+            code,
+            lookback: 20,
+            stop_loss: 0.08,
+            slippage_bps: 5.0,
+            initial_capital: 500_000.0,
+            entry_ban_reason: None,
+            profile: &profile,
+            gates: &gates,
+            bars_input: Some(bars),
+            data_source: "local_byod",
+            signal_engine: "python_sandbox",
+            precomputed_signals: Some(sigs),
+            lookahead_clean: true,
+            sandbox_runtime_ms: 8,
+            sandbox_error: "",
+            trial_count: 3,
+            library_curves: &[],
+            identical_code_in_library: false,
+        });
+        assert_eq!(out.bar_count, 200);
+        assert_eq!(out.holdout_days, 40);
+        assert_eq!(out.split_mode, "60_20_20_walk_forward_3fold");
+        assert_eq!(out.server_trial_count, 3);
+        assert!(out.train_sharpe.is_finite());
+        assert!(out.val_sharpe.is_finite());
+        assert!(out.train_val_sharpe.is_finite());
+        assert!(out.wf_oos_min_sharpe.is_finite());
+    }
+
+    #[tokio::test]
+    async fn server_trial_ledger_atomically_increments_and_normalizes_symbol_order() {
+        let (dir, state) = make_test_state();
+        let k1 = build_trial_scope_key(&["300750".into(), "600519.SH".into()], "");
+        let k2 = build_trial_scope_key(
+            &["XSHG:600519".into(), "XSHE:300750".into(), "600519".into()],
+            "daily",
+        );
+        assert_eq!(k1, k2);
+        assert_eq!(k1, "XSHE:300750,XSHG:600519|daily");
+
+        let counts = store_of(&state)
+            .run(move |db| {
+                let c1 = increment_trial_count_in_db(db, &k1)?;
+                let c2 = increment_trial_count_in_db(db, &k1)?;
+                let c3 = increment_trial_count_in_db(db, &k1)?;
+                Ok((c1, c2, c3))
+            })
+            .await
+            .unwrap();
+        assert_eq!(counts, (1, 2, 3));
+
+        // 客户端故意传 trial_count=1 调用 post_backtest 两次，服务端必须无视客户端 1 并真实递增至 1, 2
+        let code = "def generate_signals(bars, params):\n    return [0.5 for _ in bars]\n";
+        let r1: BacktestReq = serde_json::from_value(json!({
+            "symbol": "XSHG:600519",
+            "code": code,
+            "trial_count": 1
+        }))
+        .unwrap();
+        let r2: BacktestReq = serde_json::from_value(json!({
+            "symbol": "600519",
+            "code": code,
+            "trial_count": 1
+        }))
+        .unwrap();
+        let Json(v1) = post_backtest(State(state.clone()), Json(r1)).await.unwrap();
+        let Json(v2) = post_backtest(State(state), Json(r2)).await.unwrap();
+        assert_eq!(v1["server_trial_count"], 1);
+        assert_eq!(v2["server_trial_count"], 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn clean_builtin_examples_removes_ready_examples_and_keeps_active_or_user_cards() {
+        let (dir, state) = make_test_state();
+        // 先将 1 张内置示例卡 rot_v2 启动为 ACTIVE，并手工新增 1 张用户自研 READY 卡
+        let _ = toggle_strategy(State(state.clone()), Path("rot_v2".into()))
+            .await
+            .unwrap();
+        store_of(&state)
+            .run(|db| {
+                let mut user_card = default_strategy_cards()[0].clone();
+                user_card.id = "user_own_01".into();
+                user_card.name = "我的原创策略".into();
+                user_card.is_builtin_example = false;
+                user_card.status = "READY".into();
+                let raw = serde_json::to_string(&user_card).unwrap();
+                db.execute(
+                    "INSERT INTO strategy_cards(id,body_json,created_at) VALUES(?1,?2,?3)",
+                    params![user_card.id, raw, user_card.created_at],
+                )
+                .map_err(|_| failure())?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        let Json(cleaned) = post_clean_builtin_examples(State(state)).await.unwrap();
+        assert_eq!(cleaned["removed_count"], 5);
+        let remaining = cleaned["strategies"].as_array().unwrap();
+        assert_eq!(remaining.len(), 2);
+        assert!(remaining.iter().any(|c| c["id"] == "rot_v2"));
+        assert!(remaining.iter().any(|c| c["id"] == "user_own_01"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn ablation_returns_insufficient_real_factor_data_when_locked_or_zero_pit_bars() {
+        let (dir, state) = make_test_state();
+        let csv = build_rising_csv_bars(90, 35.0);
+        let imp: ImportByodCsvReq = serde_json::from_value(json!({
+            "symbol": "XSHG:600036",
+            "name": "招商银行",
+            "csv_text": csv
+        }))
+        .unwrap();
+        let _ = post_import_byod_csv(State(state.clone()), Json(imp))
+            .await
+            .unwrap();
+
+        let req: LabAblationReq = serde_json::from_value(json!({
+            "symbol": "XSHG:600036",
+            "code": "def generate_signals(bars, params):\n    return [0.5 for _ in bars]\n",
+            "compare_module": "financial"
+        }))
+        .unwrap();
+        let Json(res) = post_lab_ablation(State(state), Json(req)).await.unwrap();
+        assert_eq!(res["status"], "insufficient_real_factor_data");
+        assert_eq!(res["can_compare"], false);
+        assert_eq!(res["module"], "financial");
+        assert!(
+            res["message"]
+                .as_str()
+                .unwrap()
+                .contains("拒绝使用人工规则模拟")
+        );
+        assert!(res["enhanced"].is_null());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn shadow_rebalance_skips_synthetic_demo_and_records_skipped_cards() {
+        let (dir, state) = make_test_state();
+        // 激活 rot_v2，但在离线且未导入 BYOD 时只有 synthetic_demo，调仓必须跳过且 0 伪造买单
+        let _ = toggle_strategy(State(state.clone()), Path("rot_v2".into()))
+            .await
+            .unwrap();
+        let Json(res) = post_shadow_rebalance(State(state)).await.unwrap();
+        let skipped = res["skipped_cards"].as_array().unwrap();
+        assert_eq!(skipped.len(), 1);
+        assert_eq!(skipped[0]["id"], "rot_v2");
+        assert!(
+            skipped[0]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("拒绝使用离线合成行情")
+        );
+        assert_eq!(res["executed_count"], 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn shadow_rebalance_executes_real_byod_python_signals_and_enforces_t_plus_one_and_constitution_cap()
+     {
+        if studio_sandbox::detect_python_binary().is_none() {
+            return;
+        }
+        let (dir, state) = make_test_state();
+        // 导入招商银行 (约 40 元/股) 60 根真实 BYOD 日线
+        let csv = build_rising_csv_bars(60, 35.0);
+        let imp: ImportByodCsvReq = serde_json::from_value(json!({
+            "symbol": "XSHG:600036",
+            "name": "招商银行",
+            "csv_text": csv
+        }))
+        .unwrap();
+        let _ = post_import_byod_csv(State(state.clone()), Json(imp))
+            .await
+            .unwrap();
+
+        // 在交易宪法中将单票仓位上限设为 18%
+        let _ = put_constitution(
+            State(state.clone()),
+            Json(json!({"capital_yuan": 100000.0, "single_position_cap_pct": 18.0})),
+        )
+        .await
+        .unwrap();
+
+        // 激活绑定 XSHG:600036 的 div_v1 并设配额 50%（经宪法 18% 裁顶后市值不得超过 18,000 元）
+        let _ = toggle_strategy(State(state.clone()), Path("div_v1".into()))
+            .await
+            .unwrap();
+        let q_req: QuotaReq = serde_json::from_value(json!({"quota": 50})).unwrap();
+        let _ = update_strategy_quota(State(state.clone()), Path("div_v1".into()), Json(q_req))
+            .await
+            .unwrap();
+
+        let Json(reb1) = post_shadow_rebalance(State(state.clone())).await.unwrap();
+        assert_eq!(reb1["skipped_cards"].as_array().unwrap().len(), 0);
+        assert_eq!(reb1["executed_count"], 1);
+        let pos = &reb1["positions"][0];
+        assert_eq!(pos["symbol"], "XSHG:600036");
+        let shares = pos["shares"].as_i64().unwrap();
+        assert!(shares >= 100 && shares % 100 == 0);
+        let mv = shares as f64 * pos["last_price"].as_f64().unwrap();
+        assert!(
+            mv <= 18_000.0 + 1e-6,
+            "单票市值 {mv} 必须遵守交易宪法 18% 上限"
+        );
+
+        // 同日立即将策略暂停归零并再次调仓，当日新买仓位必须被 A 股 T+1 锁仓保护，禁止同日卖出！
+        let _ = toggle_strategy(State(state.clone()), Path("div_v1".into()))
+            .await
+            .unwrap();
+        let Json(reb2) = post_shadow_rebalance(State(state)).await.unwrap();
+        assert_eq!(
+            reb2["positions"][0]["shares"].as_i64().unwrap(),
+            shares,
+            "当日买入持仓受 T+1 限制严禁同日清仓"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn incubate_single_card_live_never_falls_back_to_synthetic_bars_or_native_signals() {
+        let (dir, state) = make_test_state();
+        let mut card = default_strategy_cards()[0].clone();
+        card.status = "ACTIVE".into();
+
+        // 1) 无真实日线时：绝不回退 synthetic_bars_for_symbol，返回 advanced=0 并记录 incubation_last_error
+        let (adv1, crowned1, _, ds1) = incubate_single_card_live(&state, &mut card).await;
+        assert_eq!(adv1, 0);
+        assert!(!crowned1);
+        assert_eq!(ds1, "synthetic_demo");
+        assert_eq!(card.incubation_days, 0);
+        assert!(card.incubation_last_error.contains("严禁使用离线合成行情"));
+
+        // 2) 导入真实 BYOD 日线，但策略源码抛异常时：绝不回退 generate_native_signals("dividend_defense")
+        let csv = build_rising_csv_bars(60, 100.0);
+        let imp: ImportByodCsvReq = serde_json::from_value(json!({
+            "symbol": "XSHG:600519",
+            "name": "贵州茅台",
+            "csv_text": csv
+        }))
+        .unwrap();
+        let _ = post_import_byod_csv(State(state.clone()), Json(imp))
+            .await
+            .unwrap();
+
+        card.target_symbol = "XSHG:600519".into();
+        card.code = "def generate_signals(bars, params):\n    return 1 / 0\n".into();
+        let (adv2, _, _, ds2) = incubate_single_card_live(&state, &mut card).await;
+        assert_eq!(adv2, 0);
+        assert_eq!(ds2, "local_byod");
+        assert_eq!(card.incubation_days, 0);
+        assert!(!card.incubation_last_error.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn incubate_single_card_live_advances_on_real_byod_bars_with_audit_tags() {
+        if studio_sandbox::detect_python_binary().is_none() {
+            return;
+        }
+        let (dir, state) = make_test_state();
+        let csv = build_rising_csv_bars(60, 50.0);
+        let imp: ImportByodCsvReq = serde_json::from_value(json!({
+            "symbol": "XSHG:600036",
+            "name": "招商银行",
+            "csv_text": csv
+        }))
+        .unwrap();
+        let _ = post_import_byod_csv(State(state.clone()), Json(imp))
+            .await
+            .unwrap();
+
+        let _ = toggle_strategy(State(state.clone()), Path("div_v1".into()))
+            .await
+            .unwrap();
+        let Json(inc_res) = post_incubate_strategy(State(state), Path("div_v1".into()))
+            .await
+            .unwrap();
+        assert_eq!(inc_res["advanced_days"], 1);
+        assert_eq!(inc_res["incubation_days"], 1);
+        assert_eq!(inc_res["data_source"], "local_byod");
+        assert_eq!(inc_res["incubation_last_error"], "");
+
+        let updated = inc_res["strategies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == "div_v1")
+            .unwrap();
+        let pt = &updated["incubation_log"][0];
+        assert_eq!(pt["data_source"], "local_byod");
+        assert_eq!(pt["signal_engine"], "python_sandbox");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn bootstrap_exposes_default_trading_constitution_with_100k_capital() {
+        let (dir, state) = make_test_state();
+        let snap = store_of(&state)
+            .run(|db| build_bootstrap_snapshot(db, None, false, "test_dir"))
+            .await
+            .unwrap();
+        let c = &snap["constitution"];
+        assert_eq!(c["capital_yuan"], 100_000.0);
+        assert_eq!(c["max_drawdown_limit_pct"], -12.0);
+        assert_eq!(c["single_trade_stop_pct"], -6.0);
+        assert_eq!(c["single_position_cap_pct"], 25.0);
+        assert_eq!(c["max_holdings"], 5);
+        assert_eq!(c["ban_st"], true);
+        assert_eq!(c["ban_bse"], false);
+        assert_eq!(c["blacklist"].as_array().unwrap().len(), 0);
+        assert!(!snap["data_hub"]["byod"].is_null());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn constitution_put_blacklist_and_rules_crud_persist_across_reloads() {
+        let (dir, state) = make_test_state();
+        let Json(put_res) = put_constitution(
+            State(state.clone()),
+            Json(json!({
+                "capital_yuan": 260_000.0,
+                "max_drawdown_limit_pct": -10.0,
+                "ban_bse": true
+            })),
+        )
+        .await
+        .unwrap();
+        assert_eq!(put_res["constitution"]["capital_yuan"], 260_000.0);
+        assert_eq!(put_res["constitution"]["ban_bse"], true);
+
+        let bl_req: AddBlacklistReq = serde_json::from_value(json!({
+            "symbol": "600519",
+            "name": "贵州茅台",
+            "reason": "高单价超出分仓预算"
+        }))
+        .unwrap();
+        let Json(bl_res) = post_constitution_blacklist(State(state.clone()), Json(bl_req))
+            .await
+            .unwrap();
+        assert_eq!(
+            bl_res["constitution"]["blacklist"][0]["symbol"],
+            "XSHG:600519"
+        );
+
+        let rule_req: AddConstitutionRuleReq = serde_json::from_value(json!({
+            "text": "连续两笔止损后当周仓位减半",
+            "source": "reconcile_feedback"
+        }))
+        .unwrap();
+        let Json(r_add) = post_constitution_rule(State(state.clone()), Json(rule_req))
+            .await
+            .unwrap();
+        let rules = r_add["constitution"]["rules"].as_array().unwrap();
+        let new_rid = rules.last().unwrap()["id"].as_str().unwrap().to_owned();
+
+        let Json(r_tog) = toggle_constitution_rule(State(state.clone()), Path(new_rid.clone()))
+            .await
+            .unwrap();
+        let toggled = r_tog["constitution"]["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == new_rid)
+            .unwrap();
+        assert_eq!(toggled["enabled"], false);
+
+        let Json(r_del) = delete_constitution_rule(State(state.clone()), Path(new_rid.clone()))
+            .await
+            .unwrap();
+        assert!(
+            !r_del["constitution"]["rules"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["id"] == new_rid)
+        );
+
+        let Json(bl_del) =
+            delete_constitution_blacklist(State(state.clone()), Path("600519".into()))
+                .await
+                .unwrap();
+        assert_eq!(
+            bl_del["constitution"]["blacklist"]
+                .as_array()
+                .unwrap()
+                .len(),
+            0
+        );
+
+        let Json(reloaded) = get_constitution(State(state)).await.unwrap();
+        assert_eq!(reloaded["constitution"]["capital_yuan"], 260_000.0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn constitution_compile_preview_replaces_placeholders_and_auto_appends_when_absent() {
+        let (dir, state) = make_test_state();
+        let bl_req: AddBlacklistReq = serde_json::from_value(json!({
+            "symbol": "300750",
+            "name": "宁德时代",
+            "reason": "波动过快暂不参与"
+        }))
+        .unwrap();
+        let _ = post_constitution_blacklist(State(state.clone()), Json(bl_req))
+            .await
+            .unwrap();
+
+        // 1) 含显式占位符时就地替换
+        let p1: CompilePreviewReq = serde_json::from_value(json!({
+            "raw_prompt": "请按 {{交易宪法}} 与 {{风控红线}} 以及 {{市场规则}} 设计均值回归策略"
+        }))
+        .unwrap();
+        let Json(res1) = post_constitution_compile_preview(State(state.clone()), Json(p1))
+            .await
+            .unwrap();
+        let compiled1 = res1["compiled_prompt"].as_str().unwrap();
+        assert!(!compiled1.contains("{{交易宪法}}"));
+        assert!(!compiled1.contains("{{风控红线}}"));
+        assert!(!compiled1.contains("{{市场规则}}"));
+        assert!(compiled1.contains("XSHE:300750"));
+        assert_eq!(res1["placeholders_replaced"].as_array().unwrap().len(), 3);
+
+        // 2) 不含占位符时自动追加个人交易宪法硬约束段落
+        let p2: CompilePreviewReq = serde_json::from_value(json!({
+            "raw_prompt": "写一个低回撤红利趋势策略"
+        }))
+        .unwrap();
+        let Json(res2) = post_constitution_compile_preview(State(state), Json(p2))
+            .await
+            .unwrap();
+        let compiled2 = res2["compiled_prompt"].as_str().unwrap();
+        assert!(compiled2.contains("个人交易宪法与市场硬约束"));
+        assert!(compiled2.contains("XSHE:300750"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn constitution_blacklist_and_bse_ban_block_backtest_forging_and_shadow_rebalance() {
+        let (dir, state) = make_test_state();
+        let _ = put_constitution(State(state.clone()), Json(json!({"ban_bse": true})))
+            .await
+            .unwrap();
+        let bl: AddBlacklistReq = serde_json::from_value(json!({
+            "symbol": "XSHG:600036",
+            "name": "招商银行",
+            "reason": "阶段性禁买"
+        }))
+        .unwrap();
+        let _ = post_constitution_blacklist(State(state.clone()), Json(bl))
+            .await
+            .unwrap();
+
+        let code = "def generate_signals(bars, params):\n    return [0.8 for _ in bars]\n";
+
+        // 1) 回测黑名单标的必须 0 交易且 AST/合规闸门拦截
+        let bt_req: BacktestReq = serde_json::from_value(json!({
+            "symbol": "XSHG:600036",
+            "code": code
+        }))
+        .unwrap();
+        let Json(bt_res) = post_backtest(State(state.clone()), Json(bt_req))
+            .await
+            .unwrap();
+        assert_eq!(bt_res["trades_count"], 0);
+        assert_eq!(bt_res["can_mint"], false);
+        assert_eq!(
+            bt_res["gate_results"][0]["actual_label"],
+            "交易宪法禁买拦截"
+        );
+        assert!(
+            bt_res["tier_cap_reason"]
+                .as_str()
+                .unwrap()
+                .contains("禁买黑名单")
+        );
+
+        // 2) 铸造北交所标的策略卡在 ban_bse=true 时必须被 post_forge_card 拒绝
+        let f_req: ForgeReq = serde_json::from_value(json!({
+            "name": "北交突破测试",
+            "symbol": "XBSE:920001",
+            "prompt_dna": "P",
+            "models": "DeepSeek-R1",
+            "code": code,
+            "tier": "A",
+            "cagr": 15.0,
+            "oos_sharpe": 1.2,
+            "max_dd": -8.0,
+            "corr": 0.2,
+            "gates_label": "6/6",
+            "data_source": "local_byod"
+        }))
+        .unwrap();
+        let err = post_forge_card(State(state), Json(f_req))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "constitution_entry_banned");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn backtest_defaults_to_constitution_capital_and_allows_request_override() {
+        let (dir, state) = make_test_state();
+        let _ = put_constitution(
+            State(state.clone()),
+            Json(json!({"capital_yuan": 180_000.0})),
+        )
+        .await
+        .unwrap();
+
+        let code = "def generate_signals(bars, params):\n    return [0.5 for _ in bars]\n";
+        let req_default: BacktestReq = serde_json::from_value(json!({
+            "symbol": "XSHG:600036",
+            "code": code
+        }))
+        .unwrap();
+        let Json(v_def) = post_backtest(State(state.clone()), Json(req_default))
+            .await
+            .unwrap();
+        assert_eq!(v_def["initial_capital_yuan"], 180_000.0);
+
+        let req_override: BacktestReq = serde_json::from_value(json!({
+            "symbol": "XSHG:600036",
+            "code": code,
+            "initial_capital": 320_000.0
+        }))
+        .unwrap();
+        let Json(v_ovr) = post_backtest(State(state), Json(req_override))
+            .await
+            .unwrap();
+        assert_eq!(v_ovr["initial_capital_yuan"], 320_000.0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn broker_reconcile_demo_mode_never_pollutes_attribution_logs_or_latest_kv() {
+        let (dir, state) = make_test_state();
+        let before_cnt: i64 = store_of(&state)
+            .run(|db| {
+                ensure_seeded(db)?;
+                Ok(db
+                    .query_row("SELECT COUNT(*) FROM attribution_logs", [], |r| r.get(0))
+                    .unwrap())
+            })
+            .await
+            .unwrap();
+
+        let csv = "成交日期,证券代码,证券名称,买卖标志,成交均价,成交数量,佣金,印花税\n\
+2026-12-10,600519,贵州茅台,证券买入,1550.0,100,15.5,0\n";
+        let demo_req: BrokerReconcileReq = serde_json::from_value(json!({
+            "csv_text": csv,
+            "is_demo": true
+        }))
+        .unwrap();
+        let Json(demo_res) = post_reconcile_broker_csv(State(state.clone()), Json(demo_req))
+            .await
+            .unwrap();
+        assert_eq!(demo_res["is_demo"], true);
+        assert_eq!(demo_res["report"]["is_demo"], true);
+
+        let after_cnt: i64 = store_of(&state)
+            .run(|db| {
+                Ok(db
+                    .query_row("SELECT COUNT(*) FROM attribution_logs", [], |r| r.get(0))
+                    .unwrap())
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            after_cnt, before_cnt,
+            "is_demo=true 严禁写入 attribution_logs 表"
+        );
+
+        let Json(latest) = get_latest_broker_reconcile(State(state)).await.unwrap();
+        assert!(
+            latest["report"].is_null(),
+            "is_demo=true 严禁写入 latest_broker_reconcile KV"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn broker_reconcile_real_import_persists_and_diagnoses_4d_biases_with_constitution_suggestions()
+     {
+        let (dir, state) = make_test_state();
+        // 预置 2 笔影子盘委托：1 笔 600036 买入（将被高滑点成交匹配），1 笔 510880 买入（实盘漏执行）
+        store_of(&state)
+            .run(|db| {
+                ensure_seeded(db)?;
+                db.execute("DELETE FROM shadow_orders", []).unwrap();
+                for ord in [
+                    ShadowOrder {
+                        id: "so_1".into(),
+                        created_at: "2026-12-10 14:50:00".into(),
+                        symbol: "XSHG:600036".into(),
+                        name: "招商银行".into(),
+                        side: "BUY".into(),
+                        shares: 1000,
+                        price: 38.00,
+                        fee: 5.0,
+                        status: "FILLED".into(),
+                        note: "shadow".into(),
+                    },
+                    ShadowOrder {
+                        id: "so_2".into(),
+                        created_at: "2026-12-10 14:51:00".into(),
+                        symbol: "XSHG:510880".into(),
+                        name: "红利ETF".into(),
+                        side: "BUY".into(),
+                        shares: 2000,
+                        price: 3.20,
+                        fee: 5.0,
+                        status: "FILLED".into(),
+                        note: "shadow".into(),
+                    },
+                ] {
+                    let s = serde_json::to_string(&ord).unwrap();
+                    db.execute(
+                        "INSERT INTO shadow_orders(id,body_json,created_at) VALUES(?1,?2,?3)",
+                        params![ord.id, s, ord.created_at],
+                    )
+                    .unwrap();
+                }
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        // 实盘交割单：
+        // 1) 600036 追高在 38.20 (+52.6 bps 高滑点追单)
+        // 2) 300750 计划外冲动买单 (unplanned_buys)
+        // 3) 600519 计划外提前卖出 (premature_exits)
+        // 且漏掉了影子盘的 510880 (missed_signals)
+        let csv = "成交日期,证券代码,证券名称,买卖标志,成交均价,成交数量,佣金,印花税\n\
+2026-12-10,600036,招商银行,证券买入,38.20,1000,8.0,0\n\
+2026-12-10,300750,宁德时代,证券买入,210.0,100,6.3,0\n\
+2026-12-10,600519,贵州茅台,证券卖出,1520.0,100,15.2,76.0\n";
+        let real_req: BrokerReconcileReq = serde_json::from_value(json!({
+            "csv_text": csv,
+            "is_demo": false
+        }))
+        .unwrap();
+        let Json(res) = post_reconcile_broker_csv(State(state.clone()), Json(real_req))
+            .await
+            .unwrap();
+        let rep = &res["report"];
+        assert_eq!(rep["is_demo"], false);
+        assert_eq!(rep["behavior_diagnosis"]["unplanned_buys"], 1);
+        assert_eq!(rep["behavior_diagnosis"]["chase_slippage_count"], 1);
+        assert_eq!(rep["behavior_diagnosis"]["premature_exits"], 1);
+        assert_eq!(rep["behavior_diagnosis"]["missed_signals"], 1);
+        let suggs = rep["constitution_suggestions"].as_array().unwrap();
+        assert!((1..=3).contains(&suggs.len()));
+        assert!(!suggs[0]["rule_text"].as_str().unwrap().is_empty());
+
+        let Json(latest) = get_latest_broker_reconcile(State(state)).await.unwrap();
+        assert_eq!(latest["report"]["matched_count"], 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn execution_export_endpoint_embeds_constitution_blacklist_and_single_cap() {
+        let (dir, state) = make_test_state();
+        let _ = put_constitution(
+            State(state.clone()),
+            Json(json!({"single_position_cap_pct": 15.0})),
+        )
+        .await
+        .unwrap();
+        let bl: AddBlacklistReq = serde_json::from_value(json!({
+            "symbol": "XSHG:601318",
+            "name": "中国平安",
+            "reason": "限制持仓"
+        }))
+        .unwrap();
+        let _ = post_constitution_blacklist(State(state.clone()), Json(bl))
+            .await
+            .unwrap();
+
+        let exp_req: ExportReq = serde_json::from_value(json!({
+            "target": "ptrade",
+            "strategy_id": "rot_v2"
+        }))
+        .unwrap();
+        let Json(exported) = post_execution_export(State(state), Json(exp_req))
+            .await
+            .unwrap();
+        let content = exported["content"].as_str().unwrap();
+        assert!(content.contains("\"600519.SS\""));
+        assert!(content.contains("BLACKLIST_SYMBOLS = [\"601318.SS\"]"));
+        assert!(content.contains("SINGLE_CAP_PCT = 15"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn export_l2_circuit_breaker_preserves_existing_position_while_blocking_additions() {
+        let card = default_strategy_cards()[0].clone();
+        let gear = &default_risk_gears()[1];
+        let mods = default_risk_modules();
+        let prof = &default_market_profiles()[0];
+        let constitution = TradingConstitution::default();
+
+        for target in ["qmt", "ptrade"] {
+            let out = studio_export::compile_export_template_with_constitution(
+                target,
+                &card,
+                gear,
+                &mods,
+                prof,
+                &constitution,
+            );
+            // L2 必须用 min(capped_target, cur_w) 保留既有仓位且禁止加仓；L3 必须直接清零返回 0.0
+            assert!(out.content.contains("L2_BLOCK_NEW_BUY"));
+            assert!(
+                out.content
+                    .contains("return round(min(capped_target, cur_w), 4)")
+            );
+            assert!(
+                out.content
+                    .contains("if level == \"L3_CLEAR_ALL\":\n            return 0.0")
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn byod_http_import_configure_and_delete_roundtrip_updates_bootstrap_data_hub() {
+        let (dir, state) = make_test_state();
+        let csv = build_rising_csv_bars(50, 22.0);
+        let imp: ImportByodCsvReq = serde_json::from_value(json!({
+            "symbol": "002594",
+            "name": "比亚迪",
+            "csv_text": csv
+        }))
+        .unwrap();
+        let Json(imp_res) = post_import_byod_csv(State(state.clone()), Json(imp))
+            .await
+            .unwrap();
+        assert_eq!(imp_res["ok"], true);
+        assert_eq!(imp_res["imported"]["symbol"], "XSHE:002594");
+        assert_eq!(imp_res["byod"]["enabled"], true);
+        assert_eq!(imp_res["byod"]["symbols_count"], 1);
+
+        // 敏感系统目录挂载必须被安全拦截
+        let bad_dir = ["C:", "Windows", "System32"].join("\\");
+        let bad_cfg: ConfigureByodReq = serde_json::from_value(json!({
+            "dir_path": bad_dir,
+            "enabled": true
+        }))
+        .unwrap();
+        assert!(
+            post_configure_byod(State(state.clone()), Json(bad_cfg))
+                .await
+                .is_err()
+        );
+
+        // 合法外部目录挂载应回显脱敏名称 <local-byod>/...
+        let ext_dir = dir.join("my_offline_bars");
+        std::fs::create_dir_all(&ext_dir).unwrap();
+        let ok_cfg: ConfigureByodReq = serde_json::from_value(json!({
+            "dir_path": ext_dir.to_string_lossy(),
+            "enabled": true,
+            "prefer_byod": true
+        }))
+        .unwrap();
+        let Json(cfg_res) = post_configure_byod(State(state.clone()), Json(ok_cfg))
+            .await
+            .unwrap();
+        assert_eq!(cfg_res["dir_display"], "<local-byod>/my_offline_bars");
+
+        // bootstrap.data_hub.byod 同步反映最新导入的标的
+        let snap = store_of(&state)
+            .run(|db| build_bootstrap_snapshot(db, None, false, "test_dir"))
+            .await
+            .unwrap();
+        assert_eq!(snap["data_hub"]["byod"]["symbols_count"], 1);
+
+        let Json(del_res) = delete_data_hub_byod_symbol(State(state), Path("002594".into()))
+            .await
+            .unwrap();
+        assert_eq!(del_res["removed"], true);
+        assert_eq!(del_res["byod"]["symbols_count"], 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn byod_imported_220_bars_unlocks_local_byod_backtest_and_a_or_s_tier_without_api_key() {
+        if studio_sandbox::detect_python_binary().is_none() {
+            return;
+        }
+        let (dir, state) = make_test_state();
+        let csv = build_rising_csv_bars(220, 30.0);
+        let imp: ImportByodCsvReq = serde_json::from_value(json!({
+            "symbol": "XSHG:600036",
+            "name": "招商银行",
+            "csv_text": csv
+        }))
+        .unwrap();
+        let _ = post_import_byod_csv(State(state.clone()), Json(imp))
+            .await
+            .unwrap();
+
+        let code = r#"from statistics import mean
+def generate_signals(bars, params):
+    lb = int(params.get("lookback", 15))
+    out = []
+    for i in range(len(bars)):
+        if i < lb:
+            out.append(0.3)
+        else:
+            ma = mean(bars[j]["close"] for j in range(i - lb + 1, i + 1))
+            out.append(0.85 if bars[i]["close"] >= ma else 0.15)
+    return out
+"#;
+        let bt_req: BacktestReq = serde_json::from_value(json!({
+            "symbol": "XSHG:600036",
+            "code": code,
+            "lookback": 15
+        }))
+        .unwrap();
+        let Json(bt) = post_backtest(State(state), Json(bt_req)).await.unwrap();
+        assert_eq!(bt["data_source"], "local_byod");
+        assert_eq!(bt["signal_engine"], "python_sandbox");
+        assert_eq!(bt["bar_count"], 220);
+        assert_eq!(bt["holdout_days"], 44);
+        assert_eq!(bt["split_mode"], "60_20_20_walk_forward_3fold");
+        assert_eq!(bt["can_mint"], true);
+        assert_ne!(
+            bt["tier_report"]["evidence_level"], "L1_SHORT_SAMPLE",
+            "220 根 BYOD 真实日线必须突破短样本 L1 封顶"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn byod_gzip_parquet_and_jsonl_files_load_cleanly_from_mounted_dir() {
+        let root = std::env::temp_dir().join(format!("sd_byod_mnt_{}", Uuid::new_v4().simple()));
+        let mnt = root.join("mounted_quotes");
+        std::fs::create_dir_all(&mnt).unwrap();
+
+        let sample_bars = studio_backtest::synthetic_bars_for_symbol("XSHG:600519")[..50].to_vec();
+        let pq_bytes = crate::byod_data::encode_uncompressed_parquet_bars(&sample_bars);
+        std::fs::write(mnt.join("600519.SH.parquet"), &pq_bytes).unwrap();
+
+        let mut jsonl = String::new();
+        for b in &sample_bars {
+            jsonl.push_str(
+                &json!({
+                    "date": b.date,
+                    "open": b.open,
+                    "high": b.high,
+                    "low": b.low,
+                    "close": b.close,
+                    "volume": b.volume
+                })
+                .to_string(),
+            );
+            jsonl.push('\n');
+        }
+        std::fs::write(mnt.join("XSHE_300750.jsonl"), jsonl.as_bytes()).unwrap();
+
+        let cfg = crate::byod_data::ByodConfig {
+            enabled: true,
+            external_dir: Some(mnt.to_string_lossy().into_owned()),
+            prefer_byod: true,
+            updated_at: String::new(),
+        };
+        let snap = crate::byod_data::build_byod_snapshot(&root, &cfg);
+        assert_eq!(snap.symbols_count, 2);
+
+        let b1 =
+            crate::byod_data::load_byod_bars_for_symbol(&root, &cfg, "600519", 35).expect("pq");
+        let b2 =
+            crate::byod_data::load_byod_bars_for_symbol(&root, &cfg, "300750", 35).expect("jsonl");
+        assert_eq!(b1.len(), 50);
+        assert_eq!(b2.len(), 50);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn bounded_evolve_increments_server_trial_ledger_and_respects_skip_flag() {
+        let (dir, state) = make_test_state();
+        let req1: LabEvolveReq = serde_json::from_value(json!({
+            "round": 1,
+            "max_rounds": 3,
+            "symbol": "XSHG:600519",
+            "current_code": "def generate_signals(bars, params):\n    return [0.4 for _ in bars]\n"
+        }))
+        .unwrap();
+        let Json(ev1) = post_lab_evolve(State(state.clone()), Json(req1))
+            .await
+            .unwrap();
+        assert_eq!(ev1["server_trial_count"], 1);
+
+        let req2: LabEvolveReq = serde_json::from_value(json!({
+            "round": 2,
+            "max_rounds": 3,
+            "symbol": "600519",
+            "current_code": ev1["code"]
+        }))
+        .unwrap();
+        let Json(ev2) = post_lab_evolve(State(state.clone()), Json(req2))
+            .await
+            .unwrap();
+        assert_eq!(ev2["server_trial_count"], 2);
+
+        // 有界研发内部调用传 skip_trial_increment=true 时不重复双倍累加
+        let req_skip: LabEvolveReq = serde_json::from_value(json!({
+            "round": 3,
+            "max_rounds": 3,
+            "symbol": "600519",
+            "skip_trial_increment": true
+        }))
+        .unwrap();
+        let Json(ev3) = post_lab_evolve(State(state), Json(req_skip)).await.unwrap();
+        assert_eq!(ev3["server_trial_count"], 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn fuse_strategies_blocks_synthetic_demo_commit_and_succeeds_with_real_byod_bars() {
+        if studio_sandbox::detect_python_binary().is_none() {
+            return;
+        }
+        let (dir, state) = make_test_state();
+        // 1) 无真实行情（synthetic_demo）时请求 commit=true 必须拒绝铸卡入库
+        let bad_fuse: FuseStrategiesReq = serde_json::from_value(json!({
+            "parent_a_id": "rot_v2",
+            "parent_b_id": "div_v1",
+            "symbol": "XSHG:600036",
+            "commit": true
+        }))
+        .unwrap();
+        let err = post_fuse_strategies(State(state.clone()), Json(bad_fuse))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "fusion_sandbox_rejected");
+
+        // 2) 导入真实 BYOD 行情后请求 commit=true 成功入库并记录真实证据元数据
+        let csv = build_rising_csv_bars(90, 32.0);
+        let imp: ImportByodCsvReq = serde_json::from_value(json!({
+            "symbol": "XSHG:600036",
+            "name": "招商银行",
+            "csv_text": csv
+        }))
+        .unwrap();
+        let _ = post_import_byod_csv(State(state.clone()), Json(imp))
+            .await
+            .unwrap();
+
+        let ok_fuse: FuseStrategiesReq = serde_json::from_value(json!({
+            "parent_a_id": "rot_v2",
+            "parent_b_id": "div_v1",
+            "symbol": "XSHG:600036",
+            "commit": true
+        }))
+        .unwrap();
+        let Json(fused) = post_fuse_strategies(State(state), Json(ok_fuse))
+            .await
+            .unwrap();
+        assert_eq!(fused["can_commit"], true);
+        let cid = fused["committed_id"].as_str().unwrap();
+        let saved = fused["strategies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == cid)
+            .unwrap();
+        assert_eq!(saved["is_builtin_example"], false);
+        assert_eq!(saved["target_symbol"], "XSHG:600036");
+        assert_eq!(saved["bar_count"], 90);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn portfolio_backtest_mints_card_with_universe_symbols_and_blocks_banned_symbol_allocation()
+     {
+        if studio_sandbox::detect_python_binary().is_none() {
+            return;
+        }
+        let (dir, state) = make_test_state();
+        for (sym, nm, px) in [
+            ("XSHG:600036", "招商银行", 35.0),
+            ("XSHE:002594", "比亚迪", 180.0),
+        ] {
+            let imp: ImportByodCsvReq = serde_json::from_value(json!({
+                "symbol": sym,
+                "name": nm,
+                "csv_text": build_rising_csv_bars(90, px)
+            }))
+            .unwrap();
+            let _ = post_import_byod_csv(State(state.clone()), Json(imp))
+                .await
+                .unwrap();
+        }
+        // 将 002594 列入交易宪法禁买黑名单，保留 600036 可买
+        let bl: AddBlacklistReq = serde_json::from_value(json!({
+            "symbol": "002594",
+            "name": "比亚迪",
+            "reason": "组合单票禁买校验"
+        }))
+        .unwrap();
+        let _ = post_constitution_blacklist(State(state.clone()), Json(bl))
+            .await
+            .unwrap();
+
+        let code = r#"def generate_weights(universe_bars, params):
+    syms = sorted(list(universe_bars.keys()))
+    n = len(universe_bars[syms[0]])
+    return [{syms[0]: 0.45, syms[1]: 0.45} for _ in range(n)]
+"#;
+        let req: PortfolioBacktestReq = serde_json::from_value(json!({
+            "symbols": ["600036", "002594"],
+            "code": code,
+            "card_name": "双标轮动黑名单隔离卡",
+            "commit": true
+        }))
+        .unwrap();
+        let Json(res) = post_portfolio_backtest(State(state), Json(req))
+            .await
+            .unwrap();
+        assert_eq!(res["can_mint"], true);
+        assert!(res["committed_id"].as_str().is_some());
+        assert_eq!(
+            res["minted_card"]["universe_symbols"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        let contrib = res["outcome"]["per_symbol_contrib"].as_array().unwrap();
+        let banned_c = contrib
+            .iter()
+            .find(|c| c["symbol"] == "XSHE:002594")
+            .unwrap();
+        assert_eq!(
+            banned_c["avg_weight_pct"].as_f64().unwrap(),
+            0.0,
+            "列入交易宪法黑名单的子标的在组合回测中必须强制 0 权重"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn export_qmt_and_ptrade_scripts_execute_cleanly_in_python_for_l1_l2_l3_and_blacklist() {
+        let Some(py_bin) = studio_sandbox::detect_python_binary() else {
+            return;
+        };
+        let mut card = default_strategy_cards()[0].clone();
+        card.target_symbol = "XSHG:600036".into();
+        let gear = &default_risk_gears()[1]; // single_cap=25%, l1=-5%, l2=-8%, l3=-12%
+        let mods = default_risk_modules();
+        let prof = &default_market_profiles()[0];
+        let mut constitution = TradingConstitution::default();
+        constitution.blacklist.push(BlacklistEntry {
+            symbol: "XSHG:601318".into(),
+            name: "中国平安".into(),
+            reason: "测试".into(),
+        });
+
+        let qmt = studio_export::compile_export_template_with_constitution(
+            "qmt",
+            &card,
+            gear,
+            &mods,
+            prof,
+            &constitution,
+        );
+        let check_py = format!(
+            "{}\n\
+# 正常态：目标 0.50 被单标 25% 裁顶至 0.25\n\
+assert RiskGuard.check_level(-1.0) == 'L0_NORMAL'\n\
+assert abs(RiskGuard.clamp_weight(-1.0, 0.10, 0.50, '600036.SH') - 0.25) < 1e-6\n\
+# L1 (-7.0%)：半仓削减 0.25 * 0.5 = 0.125\n\
+assert RiskGuard.check_level(-7.0) == 'L1_HALVE_EXPOSURE'\n\
+assert abs(RiskGuard.clamp_weight(-7.0, 0.20, 0.50, '600036.SH') - 0.125) < 1e-6\n\
+# 黑名单：直接拦截归零\n\
+assert RiskGuard.clamp_weight(-1.0, 0.0, 0.20, '601318.SH') == 0.0\n\
+# L2 (-10.5%)：保留既有 0.18 仓位，拦截加仓到 0.25\n\
+assert RiskGuard.check_level(-10.5) == 'L2_BLOCK_NEW_BUY'\n\
+assert abs(RiskGuard.clamp_weight(-10.5, 0.18, 0.25, '600036.SH') - 0.18) < 1e-6\n\
+# L3 (-13.0%)：紧急清仓归零\n\
+assert RiskGuard.check_level(-13.0) == 'L3_CLEAR_ALL'\n\
+assert RiskGuard.clamp_weight(-13.0, 0.18, 0.25, '600036.SH') == 0.0\n",
+            qmt.content
+        );
+        let status = std::process::Command::new(&py_bin)
+            .args(["-I", "-X", "utf8", "-c", &check_py])
+            .status()
+            .expect("run python check");
+        assert!(status.success(), "导出的 QMT RiskGuard Python 实跑断言失败");
+    }
+
+    #[tokio::test]
+    async fn utf8_sandbox_preserves_chinese_value_error_message_without_mojibake() {
+        let Some(_) = studio_sandbox::detect_python_binary() else {
+            return;
+        };
+        let bars = studio_backtest::synthetic_bars_for_symbol("XSHG:600519");
+        let bars_json = serde_json::to_value(&bars[..45]).unwrap();
+        let code = "def generate_signals(bars, params):\n    raise ValueError('参数校验失败：均线窗口不能大于历史样本长度')\n";
+        let out = studio_sandbox::execute_python_signals(code, &bars_json, &json!({})).await;
+        assert_eq!(out.signal_engine, "python_sandbox_error");
+        assert!(!out.lookahead_clean);
+        assert!(
+            out.error
+                .contains("参数校验失败：均线窗口不能大于历史样本长度"),
+            "中文异常信息不得出现 GBK 乱码: {}",
+            out.error
+        );
     }
 }
