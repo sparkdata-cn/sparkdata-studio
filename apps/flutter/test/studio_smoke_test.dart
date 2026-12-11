@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sparkdata_studio/api.dart';
 import 'package:sparkdata_studio/main.dart';
 import 'package:sparkdata_studio/state/nav_routes.dart';
 import 'package:sparkdata_studio/state/studio_store.dart';
@@ -1100,4 +1101,61 @@ void main() {
     expect(find.text('均线红利示例配方'), findsNothing);
     expect(find.text('我的自研趋势策略 v1'), findsWidgets);
   });
+
+  testWidgets('Trading constitution saves negative defaults (-12 / -6) and rolls back honestly on API failure', (tester) async {
+    tester.view.physicalSize = const Size(1600, 960);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final mockApi = _MockConstitutionApi();
+    final store = StudioStore(api: mockApi);
+    store.loading = false;
+    store.selectNav(4);
+
+    await tester.pumpWidget(SparkDataStudioApp(store: store));
+    await tester.pump(const Duration(milliseconds: 200));
+
+    // 1) 新用户未改动默认 -12.0 / -6.0 直接点击「✓ 保存交易宪法参数」应成功提交至 PUT /api/v2/constitution
+    await tester.tap(find.text('✓ 保存交易宪法参数'));
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(mockApi.putCount, 1);
+    expect(mockApi.lastBody?['max_drawdown_limit_pct'], -12.0);
+    expect(mockApi.lastBody?['single_trade_stop_pct'], -6.0);
+    expect(store.toast, contains('✓ 个人交易宪法已保存并全局生效'));
+
+    // 2) 当后端返回失败时：必须回滚内存状态并弹错误通知，绝不谎报「✓ 已更新当前会话」
+    mockApi.shouldFail = true;
+    final ok = await store.saveConstitution({'capital_yuan': 888888.0});
+    await tester.pump();
+    expect(ok, isFalse);
+    expect(store.constitution['capital_yuan'], 100000.0);
+    expect(store.notices.last.tone, 'error');
+    expect(store.toast, isNot(contains('✓ 已更新')));
+    expect(store.toast, contains('保存个人交易宪法失败'));
+  });
+}
+
+class _MockConstitutionApi extends Api {
+  bool shouldFail = false;
+  int putCount = 0;
+  JsonMap? lastBody;
+
+  @override
+  Future<JsonMap> request(String path, {String method = 'GET', Object? body}) async {
+    if (path == '/api/v2/constitution' && method == 'PUT') {
+      if (shouldFail) {
+        throw ApiFailure('模拟落盘拒绝');
+      }
+      putCount += 1;
+      lastBody = body is JsonMap ? Map<String, dynamic>.from(body) : null;
+      return {
+        'ok': true,
+        'constitution': {
+          ...?lastBody,
+          'updated_at': '2026-12-11 14:00:00',
+        },
+      };
+    }
+    return {'ok': true};
+  }
 }

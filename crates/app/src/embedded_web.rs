@@ -72,6 +72,23 @@ pub async fn serve_embedded_with_token(headers: HeaderMap, uri: Uri, token: &str
     let path = uri.path();
     let trimmed = path.trim_start_matches('/');
     let is_index_req = trimmed.is_empty() || trimmed == "index.html";
+    if trimmed.starts_with("assets/fonts/offline-fallback/") {
+        let lower = trimmed.to_ascii_lowercase();
+        let fallback_key = if lower.contains("emoji") {
+            "assets/assets/fonts/NotoEmoji.ttf"
+        } else if lower.contains("mono") {
+            "assets/assets/fonts/DejaVuSansMono.ttf"
+        } else if lower.contains("symbol") {
+            "assets/assets/fonts/DejaVuSans.ttf"
+        } else {
+            "assets/assets/fonts/NotoSansSC.ttf"
+        };
+        if let Some((mime, bytes, is_gz)) =
+            lookup(fallback_key).or_else(|| lookup("assets/assets/fonts/NotoSansSC.ttf"))
+        {
+            return build_asset_response(mime, bytes, is_gz, accepts_gzip);
+        }
+    }
     if !is_index_req && let Some((mime, bytes, is_gz)) = lookup(path) {
         return build_asset_response(mime, bytes, is_gz, accepts_gzip);
     }

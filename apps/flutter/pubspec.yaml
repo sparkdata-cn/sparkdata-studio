@@ -23,3 +23,15 @@ flutter:
     - family: NotoSansSC
       fonts:
         - asset: assets/fonts/NotoSansSC.ttf
+    - family: Roboto
+      fonts:
+        - asset: assets/fonts/NotoSansSC.ttf
+    - family: Consolas
+      fonts:
+        - asset: assets/fonts/DejaVuSansMono.ttf
+    - family: StudioSymbols
+      fonts:
+        - asset: assets/fonts/DejaVuSans.ttf
+    - family: StudioEmoji
+      fonts:
+        - asset: assets/fonts/NotoEmoji.ttf

@@ -199,21 +199,32 @@ class StudioStore extends ChangeNotifier {
 
   static JsonMap defaultConstitutionSnapshot() => <String, dynamic>{
         'capital_yuan': 100000.0,
-        'max_drawdown_limit_pct': 12.0,
-        'single_trade_stop_pct': 8.0,
-        'single_position_cap_pct': 30.0,
+        'max_drawdown_limit_pct': -12.0,
+        'single_trade_stop_pct': -6.0,
+        'single_position_cap_pct': 25.0,
         'max_holdings': 5,
-        'holding_horizon': '波段持仓（5–20 交易日）',
-        'style_tags': <String>['ETF 趋势轮动', '低波红利防守'],
+        'holding_horizon': '中波段（10~40 交易日）',
+        'preferred_styles': <String>['ETF 趋势轮动', '低波红利防守', '财报 PIT 排雷'],
+        'style_tags': <String>['ETF 趋势轮动', '低波红利防守', '财报 PIT 排雷'],
+        'ban_st': true,
         'forbid_st': true,
+        'ban_bse': false,
         'forbid_bse': false,
+        'ban_new_ipo_days': 60,
         'forbid_sub_new_60d': true,
         'blacklist': <JsonMap>[],
         'rules': <JsonMap>[
           {
-            'id': 'r_seed_1',
-            'text': '大盘跌破 60 日均线且波动率放大时，总仓位不超过 50%，不逆势摊平亏损单',
+            'id': 'rule_stop_loss',
+            'text': '单笔亏损触及止损红线无条件执行降仓，禁止向下摊平死扛。',
             'source': '手动立规',
+            'enabled': true,
+            'trigger_count': 0,
+          },
+          {
+            'id': 'rule_causal_pit',
+            'text': '所有基本面与估值因子必须严格遵守公告披露次日生效（PIT），严禁引入未来函数。',
+            'source': '回测失败记忆提炼',
             'enabled': true,
             'trigger_count': 0,
           },
@@ -1049,13 +1060,28 @@ class StudioStore extends ChangeNotifier {
     }
     merged['blacklist'] = objects(payload['blacklist'] ?? merged['blacklist']);
     merged['rules'] = objects(payload['rules'] ?? payload['constitution_rules'] ?? merged['rules']);
-    if (payload['style_tags'] is List) {
-      merged['style_tags'] = (payload['style_tags'] as List).map((e) => '$e').toList();
+    final rawStyles = payload['preferred_styles'] ?? payload['style_tags'];
+    if (rawStyles is List) {
+      final styles = rawStyles.map((e) => '$e').toList();
+      merged['preferred_styles'] = styles;
+      merged['style_tags'] = styles;
     }
-    if (payload['forbid_beijing'] is bool && payload['forbid_bse'] == null) {
+    if (payload['ban_st'] is bool) {
+      merged['forbid_st'] = payload['ban_st'];
+    } else if (payload['forbid_st'] is bool) {
+      merged['ban_st'] = payload['forbid_st'];
+    }
+    if (payload['ban_bse'] is bool) {
+      merged['forbid_bse'] = payload['ban_bse'];
+      merged['forbid_beijing'] = payload['ban_bse'];
+    } else if (payload['forbid_beijing'] is bool && payload['forbid_bse'] == null) {
       merged['forbid_bse'] = payload['forbid_beijing'];
     }
-    if (payload['forbid_sub_new'] is bool && payload['forbid_sub_new_60d'] == null) {
+    if (payload['ban_new_ipo_days'] is num) {
+      final on = (payload['ban_new_ipo_days'] as num) > 0;
+      merged['forbid_sub_new_60d'] = on;
+      merged['forbid_sub_new'] = on;
+    } else if (payload['forbid_sub_new'] is bool && payload['forbid_sub_new_60d'] == null) {
       merged['forbid_sub_new_60d'] = payload['forbid_sub_new'];
     }
     constitution = merged;
@@ -1654,9 +1680,10 @@ class StudioStore extends ChangeNotifier {
           'spark_points': objects(bt['curve']).map((pt) => (pt['strategy_nav'] as num? ?? 1.0).toDouble()).toList(),
       });
       strategies = objects(res['strategies']);
+      final actualTier = '${res['tier'] ?? 'B'}';
       await _refreshBootstrapSoft();
       if (!silentToast) {
-        showToast('✦ 证据验印通过！「$name」已直接入库策略资产库');
+        showToast('✦ 服务端沙箱证据验印通过！「$name」已按实测证据定级为 $actualTier 级并入库');
       }
       notifyListeners();
       return '${res['id'] ?? ''}';
@@ -2219,12 +2246,22 @@ class StudioStore extends ChangeNotifier {
   }
 
   Future<bool> saveConstitution(JsonMap patch, {bool silentToast = false}) async {
+    final prev = Map<String, dynamic>.from(constitution);
     final next = Map<String, dynamic>.from(constitution)..addAll(patch);
-    // 兼容后端可能使用的同义布尔字段
-    next['forbid_beijing'] = next['forbid_bse'] == true;
+    if (patch.containsKey('forbid_st') && !patch.containsKey('ban_st')) {
+      next['ban_st'] = patch['forbid_st'] == true;
+    }
+    if (patch.containsKey('forbid_bse') && !patch.containsKey('ban_bse')) {
+      next['ban_bse'] = patch['forbid_bse'] == true;
+    }
+    if (patch.containsKey('forbid_sub_new_60d') && !patch.containsKey('ban_new_ipo_days')) {
+      next['ban_new_ipo_days'] = patch['forbid_sub_new_60d'] == true ? 60 : 0;
+    }
+    if (patch.containsKey('style_tags') && !patch.containsKey('preferred_styles')) {
+      next['preferred_styles'] = patch['style_tags'];
+    }
+    next['forbid_beijing'] = next['ban_bse'] == true || next['forbid_bse'] == true;
     next['forbid_sub_new'] = next['forbid_sub_new_60d'] != false;
-    constitution = next;
-    notifyListeners();
     try {
       final res = await api.request('/api/v2/constitution', method: 'PUT', body: next);
       _applyConstitutionPayload(res);
@@ -2234,8 +2271,10 @@ class StudioStore extends ChangeNotifier {
       }
       return true;
     } catch (e) {
+      constitution = prev;
+      notifyListeners();
       if (!silentToast) {
-        showToast('✓ 已更新当前会话个人交易宪法（离线提示：$e）');
+        showToast('保存个人交易宪法失败（未生效）：$e', tone: 'error');
       }
       return false;
     }
@@ -2248,7 +2287,7 @@ class StudioStore extends ChangeNotifier {
   }) async {
     final normSym = stockSymbol(symbol);
     if (normSym.isEmpty) {
-      showToast('请输入有效的禁买标的代码');
+      showToast('请输入有效的禁买标的代码', tone: 'error');
       return false;
     }
     final cleanName = name.trim().isEmpty ? normSym : name.trim();
@@ -2260,29 +2299,20 @@ class StudioStore extends ChangeNotifier {
         'reason': cleanReason,
       });
       _applyConstitutionPayload(res);
-      if (!objects(constitution['blacklist']).any((b) => '${b['symbol']}' == normSym)) {
-        final list = List<JsonMap>.from(objects(constitution['blacklist']));
-        list.insert(0, {'symbol': normSym, 'name': cleanName, 'reason': cleanReason});
-        constitution['blacklist'] = list;
-      }
       notifyListeners();
       showToast('✓ 已将 $cleanName（$normSym）加入个人交易宪法禁买黑名单');
       return true;
-    } catch (_) {
-      final list = List<JsonMap>.from(objects(constitution['blacklist']));
-      list.removeWhere((b) => '${b['symbol']}' == normSym);
-      list.insert(0, {'symbol': normSym, 'name': cleanName, 'reason': cleanReason});
-      constitution['blacklist'] = list;
-      notifyListeners();
-      showToast('✓ 已将 $cleanName（$normSym）加入禁买黑名单');
-      return true;
+    } catch (e) {
+      showToast('添加禁买黑名单失败：$e', tone: 'error');
+      return false;
     }
   }
 
   Future<void> removeConstitutionBlacklist(String symbol) async {
+    final prev = Map<String, dynamic>.from(constitution);
     final list = List<JsonMap>.from(objects(constitution['blacklist']))
       ..removeWhere((b) => '${b['symbol']}' == symbol);
-    constitution['blacklist'] = list;
+    constitution = {...constitution, 'blacklist': list};
     notifyListeners();
     try {
       final res = await api.request(
@@ -2291,18 +2321,12 @@ class StudioStore extends ChangeNotifier {
       );
       _applyConstitutionPayload(res);
       notifyListeners();
-    } catch (_) {
-      try {
-        final res = await api.request(
-          '/api/v2/constitution/blacklist',
-          method: 'DELETE',
-          body: {'symbol': symbol},
-        );
-        _applyConstitutionPayload(res);
-        notifyListeners();
-      } catch (_) {}
+      showToast('已从禁买黑名单移除 $symbol');
+    } catch (e) {
+      constitution = prev;
+      notifyListeners();
+      showToast('移除禁买黑名单失败：$e', tone: 'error');
     }
-    showToast('已从禁买黑名单移除 $symbol');
   }
 
   Future<bool> addConstitutionRule(
@@ -2311,7 +2335,7 @@ class StudioStore extends ChangeNotifier {
   }) async {
     final clean = ruleText.trim();
     if (clean.isEmpty) {
-      showToast('请输入有效的交易铁律内容');
+      showToast('请输入有效的交易铁律内容', tone: 'error');
       return false;
     }
     try {
@@ -2323,37 +2347,17 @@ class StudioStore extends ChangeNotifier {
         'enabled': true,
       });
       _applyConstitutionPayload(res);
-      final existing = objects(constitution['rules']);
-      if (!existing.any((r) => '${r['text'] ?? r['rule_text'] ?? r['content'] ?? ''}'.trim() == clean)) {
-        existing.insert(0, {
-          'id': 'rule_${DateTime.now().millisecondsSinceEpoch}',
-          'text': clean,
-          'source': source,
-          'enabled': true,
-          'trigger_count': 0,
-        });
-        constitution['rules'] = existing;
-      }
       notifyListeners();
       showToast('✓ 新铁律已写入你的交易宪法并即刻生效（来源：$source）');
       return true;
-    } catch (_) {
-      final existing = List<JsonMap>.from(objects(constitution['rules']));
-      existing.insert(0, {
-        'id': 'rule_${DateTime.now().millisecondsSinceEpoch}',
-        'text': clean,
-        'source': source,
-        'enabled': true,
-        'trigger_count': 0,
-      });
-      constitution['rules'] = existing;
-      notifyListeners();
-      showToast('✓ 新铁律已写入你的交易宪法并即刻生效（来源：$source）');
-      return true;
+    } catch (e) {
+      showToast('写入交易宪法铁律失败：$e', tone: 'error');
+      return false;
     }
   }
 
   Future<void> toggleConstitutionRule(String ruleId, bool enabled) async {
+    final prev = Map<String, dynamic>.from(constitution);
     final rules = List<JsonMap>.from(objects(constitution['rules']));
     for (var i = 0; i < rules.length; i++) {
       if ('${rules[i]['id']}' == ruleId) {
@@ -2361,28 +2365,29 @@ class StudioStore extends ChangeNotifier {
         break;
       }
     }
-    constitution['rules'] = rules;
+    constitution = {...constitution, 'rules': rules};
     notifyListeners();
     try {
       final res = await api.request(
-        '/api/v2/constitution/rules/${Uri.encodeComponent(ruleId)}',
-        method: 'PUT',
+        '/api/v2/constitution/rules/${Uri.encodeComponent(ruleId)}/toggle',
+        method: 'POST',
         body: {'id': ruleId, 'enabled': enabled},
       );
       _applyConstitutionPayload(res);
       notifyListeners();
-    } catch (_) {
-      try {
-        await api.request('/api/v2/constitution', method: 'PUT', body: constitution);
-      } catch (_) {}
+      showToast(enabled ? '✓ 已启用该条个人交易铁律' : '已暂停该条个人交易铁律');
+    } catch (e) {
+      constitution = prev;
+      notifyListeners();
+      showToast('切换交易铁律状态失败：$e', tone: 'error');
     }
-    showToast(enabled ? '✓ 已启用该条个人交易铁律' : '已暂停该条个人交易铁律');
   }
 
   Future<void> deleteConstitutionRule(String ruleId) async {
+    final prev = Map<String, dynamic>.from(constitution);
     final rules = List<JsonMap>.from(objects(constitution['rules']))
       ..removeWhere((r) => '${r['id']}' == ruleId);
-    constitution['rules'] = rules;
+    constitution = {...constitution, 'rules': rules};
     notifyListeners();
     try {
       final res = await api.request(
@@ -2391,16 +2396,12 @@ class StudioStore extends ChangeNotifier {
       );
       _applyConstitutionPayload(res);
       notifyListeners();
-    } catch (_) {
-      try {
-        await api.request(
-          '/api/v2/constitution/rules',
-          method: 'DELETE',
-          body: {'id': ruleId},
-        );
-      } catch (_) {}
+      showToast('已从个人交易宪法移除该条规则');
+    } catch (e) {
+      constitution = prev;
+      notifyListeners();
+      showToast('移除个人交易铁律失败：$e', tone: 'error');
     }
-    showToast('已从个人交易宪法移除该条规则');
   }
 
   Future<String> previewCompiledConstitutionPrompt({String? template}) async {

@@ -30,7 +30,7 @@ SparkData Studio combines a **single-binary Rust local engine** (`sparkdata-stud
   - **Zero Silent Degradation**: Missing Python runtimes, sandbox errors, or missing market data fail transparently with exact classification — synthetic demo bars cannot mint cards, and 30-day post-close shadow incubation advances strictly on real daily closes + real Python sandbox signals.
 - **Broker CSV Behavioral Diagnosis -> Constitution Feedback Loop & Compliant L3 Scaffolds**:
   - Import offline broker delivery CSVs to diagnose 4 behavioral slippage sources (unplanned buys, chase slippage, premature exits, missed signals) and adopt 1-click **Constitution Revision Suggestions**;
-  - Never stores broker passwords or places live orders. Exports auditable **QMT / miniQMT** and **Ptrade** scaffolds compiled with the card's real symbols, parameters, `BLACKLIST_SYMBOLS`, `is_last_bar` guard, distinct `L1 / L2 (block new buys) / L3 (clear all)` circuit breakers, and `REQUIRE_MANUAL_CONFIRM = True` default lock.
+  - **The Studio application itself never stores broker passwords, embeds live broker connections, or places live orders directly**. Exports auditable **QMT / miniQMT** and **Ptrade** scaffolds for users to review and run inside their own licensed broker terminals — locked by default to `REQUIRE_MANUAL_CONFIRM = True` (log-only), and compiled with `MAX_SINGLE_ORDER_YUAN` single-order notional caps, `MAX_DAILY_ORDERS` daily order-count caps, `BAN_ST` / `BLACKLIST_SYMBOLS` guards, `is_last_bar` debounce, and distinct `L1 / L2 (block new buys) / L3 (clear all)` circuit breakers.
 
 ## Quick Start
 

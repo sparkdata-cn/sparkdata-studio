@@ -138,6 +138,8 @@ pub struct StrategyCard {
     #[serde(default)]
     pub incubation_last_date: String,
     #[serde(default)]
+    pub incubation_last_wall_date: String,
+    #[serde(default)]
     pub incubation_log: Vec<IncubationPoint>,
     #[serde(default)]
     pub crown_verified: bool,
@@ -774,6 +776,7 @@ def generate_signals(bars, params):
             incubation_nav: 1.0,
             incubation_max_dd: 0.0,
             incubation_last_date: String::new(),
+            incubation_last_wall_date: String::new(),
             incubation_log: vec![],
             crown_verified: false,
             proven_30d: false,
@@ -837,6 +840,7 @@ def generate_signals(bars, params):
             incubation_nav: 1.0,
             incubation_max_dd: 0.0,
             incubation_last_date: String::new(),
+            incubation_last_wall_date: String::new(),
             incubation_log: vec![],
             crown_verified: false,
             proven_30d: false,
@@ -891,6 +895,7 @@ def generate_signals(bars, params):
             incubation_nav: 1.0,
             incubation_max_dd: 0.0,
             incubation_last_date: String::new(),
+            incubation_last_wall_date: String::new(),
             incubation_log: vec![],
             crown_verified: false,
             proven_30d: false,
@@ -942,6 +947,7 @@ def generate_signals(bars, params):
             incubation_nav: 1.0,
             incubation_max_dd: 0.0,
             incubation_last_date: String::new(),
+            incubation_last_wall_date: String::new(),
             incubation_log: vec![],
             crown_verified: false,
             proven_30d: false,
@@ -996,6 +1002,7 @@ def generate_signals(bars, params):
             incubation_nav: 1.0,
             incubation_max_dd: 0.0,
             incubation_last_date: String::new(),
+            incubation_last_wall_date: String::new(),
             incubation_log: vec![],
             crown_verified: false,
             proven_30d: false,
@@ -1048,6 +1055,7 @@ def generate_signals(bars, params):
             incubation_nav: 1.0,
             incubation_max_dd: 0.0,
             incubation_last_date: String::new(),
+            incubation_last_wall_date: String::new(),
             incubation_log: vec![],
             crown_verified: false,
             proven_30d: false,

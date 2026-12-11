@@ -2112,11 +2112,13 @@ mod tests {
         assert_eq!(adv_dup, 0);
         assert_eq!(card.incubation_days, 1);
 
-        // 真实推进后续 29 个新交易日后（若回撤守住 -12%）自动加冕王冠 SSS
+        // 逐个交易日真实推进后续 29 个新交易日（单自然日仅允许单步 +1，严禁单次跳满 29 天）
         card.incubation_max_dd = -2.0;
-        let (adv_next, _, _) =
-            advance_card_incubation_with_bars(&mut card, &bars[..69], &signals[..69]);
-        assert_eq!(adv_next, 29);
+        for end_idx in 41..=69 {
+            let (adv_step, _, _) =
+                advance_card_incubation_with_bars(&mut card, &bars[..end_idx], &signals[..end_idx]);
+            assert_eq!(adv_step, 1);
+        }
         assert_eq!(card.incubation_days, 30);
         if card.incubation_max_dd >= -12.0 {
             assert!(card.crown_verified);
@@ -3002,8 +3004,10 @@ def generate_weights(universe_bars, params):
         s_card.status = "ACTIVE".into();
         let bars = studio_backtest::synthetic_bars_for_symbol("XSHG:510300");
         let sigs = vec![0.35; bars.len()];
-        let _ = advance_card_incubation_with_bars(&mut s_card, &bars[..40], &sigs[..40]);
-        let _ = advance_card_incubation_with_bars(&mut s_card, &bars[..69], &sigs[..69]);
+        for end_idx in 40..=69 {
+            let _ =
+                advance_card_incubation_with_bars(&mut s_card, &bars[..end_idx], &sigs[..end_idx]);
+        }
         assert_eq!(s_card.incubation_days, 30);
         if s_card.incubation_max_dd >= -12.0 {
             assert!(s_card.proven_30d, "S 级满 30 日应授予 proven_30d");
@@ -4856,5 +4860,196 @@ assert RiskGuard.clamp_weight(-13.0, 0.18, 0.25, '600036.SH') == 0.0\n",
             "中文异常信息不得出现 GBK 乱码: {}",
             out.error
         );
+    }
+
+    #[tokio::test]
+    async fn redteam_forge_card_ignores_spoofed_sss_metrics_and_verifies_in_sandbox() {
+        if studio_sandbox::detect_python_binary().is_none() {
+            return;
+        }
+        let (dir, state) = make_test_state();
+        // 准备 60 根短样本真实行情（短于 180 根，按证据阶梯必须硬封顶 B 级 L1_SHORT_SAMPLE）
+        let imp: ImportByodCsvReq = serde_json::from_value(json!({
+            "symbol": "XSHG:600519",
+            "name": "贵州茅台",
+            "csv_text": build_rising_csv_bars(60, 1400.0)
+        }))
+        .unwrap();
+        let _ = post_import_byod_csv(State(state.clone()), Json(imp))
+            .await
+            .unwrap();
+
+        // 模拟红队攻击：上传「永远满仓」脚本并伪造 SSS 级、199.9% 年化、500 根 K 线与已认证数据源
+        let spoof_req: ForgeReq = serde_json::from_value(json!({
+            "name": "红队伪造永远满仓卡",
+            "prompt_dna": "Always Long Spoof",
+            "models": "Manual",
+            "symbol": "XSHG:600519",
+            "code": "def generate_signals(bars, params):\n    return [1.0 for _ in bars]\n",
+            "tier": "SSS",
+            "cagr": 199.9,
+            "oos_sharpe": 4.8,
+            "max_dd": -0.3,
+            "corr": 0.01,
+            "gates_label": "6/6 全过闸",
+            "bar_count": 500,
+            "trades_count": 36,
+            "dsr_prob": 0.99,
+            "wf_oos_min_sharpe": 2.4,
+            "data_source": "sparkdata_authenticated",
+            "gates_passed": 6,
+            "gates_total": 6
+        }))
+        .unwrap();
+        let Json(res) = post_forge_card(State(state), Json(spoof_req))
+            .await
+            .expect("60-bar real data should mint B-tier experience card, never SSS");
+        assert_eq!(
+            res["tier"], "B",
+            "服务端必须忽略客户端伪造的 SSS 并按真实 60 根样本封顶 B 级"
+        );
+        assert_eq!(res["tier_report"]["evidence_level"], "L1_SHORT_SAMPLE");
+        let cid = res["id"].as_str().unwrap();
+        let saved = res["strategies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == cid)
+            .unwrap();
+        assert_eq!(saved["tier"], "B");
+        assert_eq!(saved["bar_count"], 60);
+        assert!(
+            (saved["cagr"].as_f64().unwrap() - 199.9).abs() > 1.0,
+            "入库指标必须来自服务端沙箱实跑，绝不可写入客户端伪造的 199.9%"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn redteam_incubation_blocks_future_dates_multi_day_batch_and_byod_crowning() {
+        use super::library_community::advance_card_incubation_with_bars_tagged_at;
+
+        let base_bars = studio_backtest::synthetic_bars_for_symbol("XSHG:510300");
+        let sigs = vec![0.45; base_bars.len()];
+
+        // 1) 未来日期攻击：K 线含晚于当前已收盘基准日（2026-12-11）的未来日期（2099-01-xx）必须直接拦截
+        let mut fut_bars = base_bars[..20].to_vec();
+        for (k, b) in fut_bars.iter_mut().enumerate() {
+            b.date = format!("2099-01-{:02}", (k % 28) + 1);
+        }
+        let mut c_fut = default_strategy_cards().remove(0);
+        c_fut.status = "ACTIVE".into();
+        c_fut.tier = "SSS".into();
+        let (adv_fut, crown_fut, _) = advance_card_incubation_with_bars_tagged_at(
+            &mut c_fut,
+            &fut_bars,
+            &sigs[..20],
+            "local_byod",
+            "python_sandbox",
+            "2026-12-11",
+            "2026-12-11",
+        );
+        assert_eq!(adv_fut, 0, "未来日期行情必须 0 推进");
+        assert!(!crown_fut);
+        assert!(c_fut.incubation_last_error.contains("超前/未来行情日期"));
+
+        // 2) 同自然日连刷 & 单次灌入多根新 K 线跳天攻击：同自然日第 2 次返回 0，跨多日单次最多 +1
+        let mut c_step = default_strategy_cards().remove(0);
+        c_step.status = "ACTIVE".into();
+        c_step.tier = "SSS".into();
+        let (a1, _, _) = advance_card_incubation_with_bars_tagged_at(
+            &mut c_step,
+            &base_bars[..30],
+            &sigs[..30],
+            "sparkdata_authenticated",
+            "python_sandbox",
+            "2026-12-10",
+            "2026-12-10",
+        );
+        assert_eq!(a1, 1);
+        // 同一挂钟自然日（2026-12-10）即使喂入新 K 线也必须返回 0
+        let (a_same_wall, _, _) = advance_card_incubation_with_bars_tagged_at(
+            &mut c_step,
+            &base_bars[..35],
+            &sigs[..35],
+            "sparkdata_authenticated",
+            "python_sandbox",
+            "2026-12-10",
+            "2026-12-10",
+        );
+        assert_eq!(a_same_wall, 0);
+        // 下一自然日（2026-12-11）一次性喂入 29 根新 K 线，单次最多也只能推进 1 天（绝不可跳满 30 天）
+        let (a_next_wall, _, _) = advance_card_incubation_with_bars_tagged_at(
+            &mut c_step,
+            &base_bars[..59],
+            &sigs[..59],
+            "sparkdata_authenticated",
+            "python_sandbox",
+            "2026-12-11",
+            "2026-12-11",
+        );
+        assert_eq!(a_next_wall, 1);
+        assert_eq!(c_step.incubation_days, 2);
+
+        // 3) 本地 BYOD 自备数据源跑满 30 个独立自然日：可记录本地孵化天数，但严禁授予 proven_30d 与王冠 SSS
+        let mut c_byod = default_strategy_cards().remove(0);
+        c_byod.status = "ACTIVE".into();
+        c_byod.tier = "SSS".into();
+        for step in 0..30usize {
+            let end_i = 20 + step;
+            let wall = format!("2026-{:02}-{:02}", 10 + (step / 28), (step % 28) + 1);
+            let (adv, crowned, _) = advance_card_incubation_with_bars_tagged_at(
+                &mut c_byod,
+                &base_bars[..=end_i],
+                &sigs[..=end_i],
+                "local_byod",
+                "python_sandbox",
+                &wall,
+                "2026-12-31",
+            );
+            assert_eq!(adv, 1);
+            assert!(!crowned);
+        }
+        assert_eq!(c_byod.incubation_days, 30);
+        assert!(
+            !c_byod.crown_verified,
+            "local_byod 自备行情严禁加冕王冠 SSS"
+        );
+        assert!(
+            !c_byod.proven_30d,
+            "local_byod 自备行情严禁授予官方 30 日实证"
+        );
+    }
+
+    #[tokio::test]
+    async fn redteam_constitution_put_accepts_negative_defaults_and_frontend_forbid_aliases() {
+        let (dir, state) = make_test_state();
+        let payload = json!({
+            "capital_yuan": 120_000.0,
+            "max_drawdown_limit_pct": -12.0,
+            "single_trade_stop_pct": -6.0,
+            "single_position_cap_pct": 25.0,
+            "max_holdings": 5,
+            "forbid_st": false,
+            "forbid_bse": true,
+            "forbid_sub_new_60d": false,
+            "style_tags": ["动量顺势突破", "财报 PIT 排雷"]
+        });
+        let Json(res) = put_constitution(State(state), Json(payload)).await.unwrap();
+        assert_eq!(res["ok"], true);
+        assert_eq!(res["max_drawdown_limit_pct"], -12.0);
+        assert_eq!(res["single_trade_stop_pct"], -6.0);
+        assert_eq!(res["ban_st"], false);
+        assert_eq!(res["forbid_st"], false);
+        assert_eq!(res["ban_bse"], true);
+        assert_eq!(res["forbid_bse"], true);
+        assert_eq!(res["ban_new_ipo_days"], 0);
+        assert_eq!(res["forbid_sub_new_60d"], false);
+        assert_eq!(
+            res["preferred_styles"],
+            json!(["动量顺势突破", "财报 PIT 排雷"])
+        );
+        assert_eq!(res["style_tags"], json!(["动量顺势突破", "财报 PIT 排雷"]));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -33,10 +33,12 @@ class _RiskCenterPageState extends State<RiskCenterPage> {
   final _ruleCtrl = TextEditingController();
   List<JsonMap> _blSearchHits = [];
   bool _savingConstitution = false;
+  String _lastSyncedUpdatedAt = '';
 
   static const _horizonOptions = <String>[
     '短线快反（1–5 交易日）',
     '波段持仓（5–20 交易日）',
+    '中波段（10~40 交易日）',
     '中长线稳持（20+ 交易日）',
   ];
 
@@ -52,12 +54,24 @@ class _RiskCenterPageState extends State<RiskCenterPage> {
   void initState() {
     super.initState();
     final c = widget.store.constitution;
+    _lastSyncedUpdatedAt = '${c['updated_at'] ?? ''}';
     _capCtrl = TextEditingController(text: '${((c['capital_yuan'] as num?)?.toDouble() ?? 100000).round()}');
-    _maxDdCtrl = TextEditingController(text: '${(c['max_drawdown_limit_pct'] as num?)?.toDouble() ?? 12.0}');
-    _stopCtrl = TextEditingController(text: '${(c['single_trade_stop_pct'] as num?)?.toDouble() ?? 8.0}');
-    _posCapCtrl = TextEditingController(text: '${(c['single_position_cap_pct'] as num?)?.toDouble() ?? 30.0}');
+    _maxDdCtrl = TextEditingController(text: '${(c['max_drawdown_limit_pct'] as num?)?.toDouble() ?? -12.0}');
+    _stopCtrl = TextEditingController(text: '${(c['single_trade_stop_pct'] as num?)?.toDouble() ?? -6.0}');
+    _posCapCtrl = TextEditingController(text: '${(c['single_position_cap_pct'] as num?)?.toDouble() ?? 25.0}');
     _maxHoldCtrl = TextEditingController(text: '${(c['max_holdings'] as num?)?.toInt() ?? 5}');
     _bindCallbacks();
+  }
+
+  void _syncControllersFromStoreIfNeeded(JsonMap c) {
+    final upd = '${c['updated_at'] ?? ''}';
+    if (upd.isEmpty || upd == _lastSyncedUpdatedAt || _savingConstitution) return;
+    _lastSyncedUpdatedAt = upd;
+    _capCtrl.text = '${((c['capital_yuan'] as num?)?.toDouble() ?? 100000).round()}';
+    _maxDdCtrl.text = '${(c['max_drawdown_limit_pct'] as num?)?.toDouble() ?? -12.0}';
+    _stopCtrl.text = '${(c['single_trade_stop_pct'] as num?)?.toDouble() ?? -6.0}';
+    _posCapCtrl.text = '${(c['single_position_cap_pct'] as num?)?.toDouble() ?? 25.0}';
+    _maxHoldCtrl.text = '${(c['max_holdings'] as num?)?.toInt() ?? 5}';
   }
 
   @override
@@ -96,39 +110,48 @@ class _RiskCenterPageState extends State<RiskCenterPage> {
 
   Future<void> _saveNumericConstitution(StudioStore s) async {
     final cap = double.tryParse(_capCtrl.text.replaceAll(',', '').trim());
-    final dd = double.tryParse(_maxDdCtrl.text.trim());
-    final sl = double.tryParse(_stopCtrl.text.trim());
-    final posCap = double.tryParse(_posCapCtrl.text.trim());
+    final ddRaw = double.tryParse(_maxDdCtrl.text.replaceAll('%', '').trim());
+    final slRaw = double.tryParse(_stopCtrl.text.replaceAll('%', '').trim());
+    final posCap = double.tryParse(_posCapCtrl.text.replaceAll('%', '').trim());
     final maxH = int.tryParse(_maxHoldCtrl.text.trim());
-    if (cap == null || cap < 1000) {
-      s.showToast('请输入有效的实盘参考本金（至少 ¥1,000）');
+    if (cap == null || cap < 10000 || cap > 100000000) {
+      s.showToast('请输入有效的实盘参考本金（¥10,000 ~ ¥100,000,000）', tone: 'error');
       return;
     }
-    if (dd == null || dd <= 0 || dd > 60) {
-      s.showToast('账户最大回撤红线须在 0.5% ~ 60% 之间');
+    if (ddRaw == null || ddRaw.abs() < 1.0 || ddRaw.abs() > 60.0) {
+      s.showToast('账户最大回撤红线幅度须在 1% ~ 60% 之间（支持填写 -12 或 12）', tone: 'error');
       return;
     }
-    if (sl == null || sl <= 0 || sl > 40) {
-      s.showToast('单笔止损红线须在 0.5% ~ 40% 之间');
+    if (slRaw == null || slRaw.abs() < 1.0 || slRaw.abs() > 40.0) {
+      s.showToast('单笔止损红线幅度须在 1% ~ 40% 之间（支持填写 -6 或 6）', tone: 'error');
       return;
     }
     if (posCap == null || posCap < 5 || posCap > 100) {
-      s.showToast('单票仓位上限须在 5% ~ 100% 之间');
+      s.showToast('单票仓位上限须在 5% ~ 100% 之间', tone: 'error');
       return;
     }
-    if (maxH == null || maxH < 1 || maxH > 50) {
-      s.showToast('最大持仓只数须在 1 ~ 50 只之间');
+    if (maxH == null || maxH < 1 || maxH > 30) {
+      s.showToast('最大持仓只数须在 1 ~ 30 只之间', tone: 'error');
       return;
     }
+    final normDd = -ddRaw.abs();
+    final normSl = -slRaw.abs();
     setState(() => _savingConstitution = true);
-    await s.saveConstitution({
+    final ok = await s.saveConstitution({
       'capital_yuan': cap,
-      'max_drawdown_limit_pct': dd,
-      'single_trade_stop_pct': sl,
+      'max_drawdown_limit_pct': normDd,
+      'single_trade_stop_pct': normSl,
       'single_position_cap_pct': posCap,
       'max_holdings': maxH,
     });
-    if (mounted) setState(() => _savingConstitution = false);
+    if (mounted) {
+      if (ok) {
+        _lastSyncedUpdatedAt = '${s.constitution['updated_at'] ?? ''}';
+        _maxDdCtrl.text = '$normDd';
+        _stopCtrl.text = '$normSl';
+      }
+      setState(() => _savingConstitution = false);
+    }
   }
 
   Future<void> _openCompilePreviewDialog(BuildContext context, StudioStore s, StudioPalette p) async {
@@ -182,6 +205,7 @@ class _RiskCenterPageState extends State<RiskCenterPage> {
                       compiled,
                       style: const TextStyle(
                         fontFamily: 'Consolas',
+                        fontFamilyFallback: kStudioFontFallback,
                         fontSize: 11.8,
                         color: Color(0xFFE4E4E7),
                         height: 1.55,
@@ -211,19 +235,23 @@ class _RiskCenterPageState extends State<RiskCenterPage> {
 
   Widget _buildConstitutionSection(BuildContext context, StudioPalette p, StudioStore s) {
     final c = s.constitution;
+    _syncControllersFromStoreIfNeeded(c);
     final capNum = (c['capital_yuan'] as num?)?.toDouble() ?? 100000.0;
-    final maxDd = (c['max_drawdown_limit_pct'] as num?)?.toDouble() ?? 12.0;
-    final singleStop = (c['single_trade_stop_pct'] as num?)?.toDouble() ?? 8.0;
-    final posCap = (c['single_position_cap_pct'] as num?)?.toDouble() ?? 30.0;
+    final maxDd = (c['max_drawdown_limit_pct'] as num?)?.toDouble() ?? -12.0;
+    final singleStop = (c['single_trade_stop_pct'] as num?)?.toDouble() ?? -6.0;
+    final posCap = (c['single_position_cap_pct'] as num?)?.toDouble() ?? 25.0;
     final maxHold = (c['max_holdings'] as num?)?.toInt() ?? 5;
-    final rawHorizon = '${c['holding_horizon'] ?? _horizonOptions[1]}';
-    final horizon = _horizonOptions.contains(rawHorizon) ? rawHorizon : _horizonOptions[1];
-    final styleTags = (c['style_tags'] is List)
-        ? (c['style_tags'] as List).map((e) => '$e').toList()
-        : <String>['ETF 趋势轮动', '低波红利防守'];
-    final forbidSt = c['forbid_st'] != false;
-    final forbidBse = c['forbid_bse'] == true || c['forbid_beijing'] == true;
-    final forbidSubNew = c['forbid_sub_new_60d'] != false;
+    final rawHorizon = '${c['holding_horizon'] ?? _horizonOptions[2]}';
+    final horizon = _horizonOptions.contains(rawHorizon) ? rawHorizon : _horizonOptions[2];
+    final rawStyles = c['preferred_styles'] ?? c['style_tags'];
+    final styleTags = (rawStyles is List)
+        ? rawStyles.map((e) => '$e').toList()
+        : <String>['ETF 趋势轮动', '低波红利防守', '财报 PIT 排雷'];
+    final forbidSt = (c['ban_st'] ?? c['forbid_st']) != false;
+    final forbidBse = (c['ban_bse'] ?? c['forbid_bse'] ?? c['forbid_beijing']) == true;
+    final forbidSubNew = c['ban_new_ipo_days'] is num
+        ? (c['ban_new_ipo_days'] as num) > 0
+        : (c['forbid_sub_new_60d'] != false);
     final blacklist = objects(c['blacklist']);
     final rules = objects(c['rules']);
     final activeRulesCnt = rules.where((r) => r['enabled'] != false).length;
@@ -281,9 +309,9 @@ class _RiskCenterPageState extends State<RiskCenterPage> {
             children: [
               Expanded(child: _constKpiTile(p, '实盘参考本金', _fmtYuan(capNum), '回测整手购买力基准', p.brandAccent)),
               const SizedBox(width: 8),
-              Expanded(child: _constKpiTile(p, '账户最大回撤红线', '≤ ${maxDd.toStringAsFixed(1)}%', '触线强制降仓/熔断', p.coral)),
+              Expanded(child: _constKpiTile(p, '账户最大回撤红线', '≤ -${maxDd.abs().toStringAsFixed(1)}%', '触线强制降仓/熔断', p.coral)),
               const SizedBox(width: 8),
-              Expanded(child: _constKpiTile(p, '单笔止损红线', '≤ ${singleStop.toStringAsFixed(1)}%', '截断单笔失控亏损', p.amber)),
+              Expanded(child: _constKpiTile(p, '单笔止损红线', '≤ -${singleStop.abs().toStringAsFixed(1)}%', '截断单笔失控亏损', p.amber)),
               const SizedBox(width: 8),
               Expanded(child: _constKpiTile(p, '单票仓位上限', '≤ ${posCap.toStringAsFixed(0)}%', '防止单吊重仓暴露', p.emerald)),
               const SizedBox(width: 8),
@@ -384,19 +412,22 @@ class _RiskCenterPageState extends State<RiskCenterPage> {
                       p,
                       label: '禁买 ST/*ST',
                       value: forbidSt,
-                      onTap: () => s.saveConstitution({'forbid_st': !forbidSt}),
+                      onTap: () => s.saveConstitution({'ban_st': !forbidSt, 'forbid_st': !forbidSt}),
                     ),
                     _hardToggleChip(
                       p,
                       label: '禁买北交所',
                       value: forbidBse,
-                      onTap: () => s.saveConstitution({'forbid_bse': !forbidBse}),
+                      onTap: () => s.saveConstitution({'ban_bse': !forbidBse, 'forbid_bse': !forbidBse}),
                     ),
                     _hardToggleChip(
                       p,
                       label: '禁买上市不满 60 日次新',
                       value: forbidSubNew,
-                      onTap: () => s.saveConstitution({'forbid_sub_new_60d': !forbidSubNew}),
+                      onTap: () => s.saveConstitution({
+                        'ban_new_ipo_days': !forbidSubNew ? 60 : 0,
+                        'forbid_sub_new_60d': !forbidSubNew,
+                      }),
                     ),
                   ],
                 ),
@@ -416,7 +447,7 @@ class _RiskCenterPageState extends State<RiskCenterPage> {
                           } else {
                             next.add(tag);
                           }
-                          s.saveConstitution({'style_tags': next});
+                          s.saveConstitution({'preferred_styles': next, 'style_tags': next});
                         },
                         borderRadius: BorderRadius.circular(99),
                         child: MiniTag.tone(p, on ? '✓ $tag' : '＋ $tag', on ? 'violet' : 'muted'),

@@ -100,7 +100,7 @@ pub(crate) fn preprocess_python_lines(code: &str) -> (Vec<(usize, String)>, Vec<
             if !ch.is_ascii() && !flagged_non_ascii {
                 flagged_non_ascii = true;
                 lexical_violations.push(format!(
-                    "第 {} 行：可执行语句与标识符仅允许 ASCII 字符，禁止全角/Unicode NFKC 混淆绕过",
+                    "第 {} 行：为防范 Unicode NFKC 混淆绕过风险，可执行语句与变量/函数标识符仅允许英文 ASCII 字符（中文 # 注释与中文字符串字面量不受限制）",
                     line_no + 1
                 ));
             }

@@ -104,6 +104,14 @@ pub(super) fn save_constitution_in_db(
 
 fn build_constitution_api_response(c: &TradingConstitution) -> Result<Value, AppError> {
     let mut val = serde_json::to_value(c).map_err(|_| failure())?;
+    if let Some(obj) = val.as_object_mut() {
+        obj.insert("forbid_st".into(), json!(c.ban_st));
+        obj.insert("forbid_bse".into(), json!(c.ban_bse));
+        obj.insert("forbid_beijing".into(), json!(c.ban_bse));
+        obj.insert("forbid_sub_new_60d".into(), json!(c.ban_new_ipo_days > 0));
+        obj.insert("forbid_sub_new".into(), json!(c.ban_new_ipo_days > 0));
+        obj.insert("style_tags".into(), json!(c.preferred_styles));
+    }
     let snapshot = val.clone();
     if let Some(obj) = val.as_object_mut() {
         obj.insert("ok".into(), json!(true));
@@ -339,16 +347,35 @@ pub(super) async fn put_constitution(
             if let Some(v) = src.get("max_holdings").and_then(Value::as_u64) {
                 cur.max_holdings = v as usize;
             }
-            if let Some(v) = src.get("ban_st").and_then(Value::as_bool) {
+            if let Some(v) = src
+                .get("ban_st")
+                .or_else(|| src.get("forbid_st"))
+                .and_then(Value::as_bool)
+            {
                 cur.ban_st = v;
             }
-            if let Some(v) = src.get("ban_bse").and_then(Value::as_bool) {
+            if let Some(v) = src
+                .get("ban_bse")
+                .or_else(|| src.get("forbid_bse"))
+                .or_else(|| src.get("forbid_beijing"))
+                .and_then(Value::as_bool)
+            {
                 cur.ban_bse = v;
             }
             if let Some(v) = src.get("ban_new_ipo_days").and_then(Value::as_u64) {
                 cur.ban_new_ipo_days = v as u32;
+            } else if let Some(b) = src
+                .get("forbid_sub_new_60d")
+                .or_else(|| src.get("forbid_sub_new"))
+                .and_then(Value::as_bool)
+            {
+                cur.ban_new_ipo_days = if b { 60 } else { 0 };
             }
-            if let Some(arr) = src.get("preferred_styles").and_then(Value::as_array) {
+            if let Some(arr) = src
+                .get("preferred_styles")
+                .or_else(|| src.get("style_tags"))
+                .and_then(Value::as_array)
+            {
                 cur.preferred_styles = arr
                     .iter()
                     .filter_map(Value::as_str)

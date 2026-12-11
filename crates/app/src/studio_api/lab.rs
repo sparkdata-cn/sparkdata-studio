@@ -135,12 +135,16 @@ pub(super) async fn post_backtest(
     ) = store_of(&state)
         .run({
             let sym_q = sym.clone();
+            let code_kv = code_trim.clone();
             move |db| {
                 ensure_seeded(db)?;
                 let prof = active_profile(db)?;
                 let constitution = load_constitution_in_db(db)?;
                 let sym_name = lookup_symbol_name_in_db(db, &sym_q);
                 let trial_cnt = increment_trial_count_in_db(db, &scope_key)?;
+                if !code_kv.is_empty() {
+                    let _ = set_kv(db, &format!("last_bt_code:{scope_key}"), &json!(code_kv));
+                }
                 let cards: Vec<StrategyCard> = load_json_rows(
                     db,
                     "SELECT body_json FROM strategy_cards ORDER BY created_at DESC, id ASC",
@@ -934,21 +938,29 @@ pub(super) struct ForgeReq {
     regime_stress: Vec<studio_backtest::RegimeStressItem>,
 }
 
-fn parse_gates_fraction(label: &str, default_total: usize, tier_hint: &str) -> (usize, usize) {
-    if let Some(first) = label.split_whitespace().next()
-        && let Some((p_str, t_str)) = first.split_once('/')
-        && let (Ok(p), Ok(t)) = (p_str.trim().parse::<usize>(), t_str.trim().parse::<usize>())
-        && t > 0
-    {
-        return (p.min(t), t);
+#[allow(dead_code)]
+impl ForgeReq {
+    fn has_ignored_client_claims(&self) -> bool {
+        !self.tier.is_empty()
+            || self.cagr != 0.0
+            || self.oos_sharpe != 0.0
+            || self.max_dd != 0.0
+            || self.corr != 0.0
+            || !self.gates_label.is_empty()
+            || self.params != 0
+            || !self.annual_returns.is_empty()
+            || !self.spark_points.is_empty()
+            || self.dsr_prob.is_some()
+            || self.wf_oos_min_sharpe.is_some()
+            || self.bar_count.is_some()
+            || self.trades_count.is_some()
+            || !self.date_range.is_empty()
+            || self.server_trial_count.is_some()
+            || self.holdout_days.is_some()
+            || self.gates_passed.is_some()
+            || self.gates_total.is_some()
+            || !self.regime_stress.is_empty()
     }
-    let total = default_total.max(1);
-    let passed = match tier_hint {
-        "SSS" | "SS" | "S" => total,
-        "A" => ((total * 2).div_ceil(3)).min(total),
-        _ => 1.min(total),
-    };
-    (passed, total)
 }
 
 fn extract_symbol_from_scope(scope: &str) -> Option<String> {
@@ -961,187 +973,406 @@ fn extract_symbol_from_scope(scope: &str) -> Option<String> {
     None
 }
 
+/// 服务端零信任铸卡端点（`POST /api/v2/lab/forge`）：
+/// 严禁采信任何客户端自报的 `tier`、`cagr`、`oos_sharpe`、`max_dd`、`bar_count`、`data_source` 等回测指标；
+/// 强制在服务端拉取真实行情并在隔离 Python 沙箱现场重跑验证，卡牌稀有度与统计证据 100% 取自服务端本次实跑输出。
 pub(super) async fn post_forge_card(
     State(state): State<AppState>,
     Json(req): Json<ForgeReq>,
 ) -> Result<Json<Value>, AppError> {
-    let audit = if req.code.contains("def generate_weights")
-        && !req.code.contains("def generate_signals")
-    {
-        studio_sandbox::inspect_portfolio_strategy(&req.code)
+    let _ = req.has_ignored_client_claims();
+    let raw_code = req.code.trim().to_owned();
+    if raw_code.is_empty() {
+        return Err(AppError::bad(
+            "empty_strategy_code",
+            "策略源码不能为空，请提供完整的确定性 Python 策略函数后再铸卡",
+        ));
+    }
+    let is_portfolio =
+        raw_code.contains("def generate_weights") && !raw_code.contains("def generate_signals");
+    let audit = if is_portfolio {
+        studio_sandbox::inspect_portfolio_strategy(&raw_code)
     } else {
-        studio_sandbox::inspect_python_strategy(&req.code)
+        studio_sandbox::inspect_python_strategy(&raw_code)
     };
-    let sig_eng = req.signal_engine.as_deref().unwrap_or("python_sandbox");
-    let lookahead_ok = req.lookahead_clean.unwrap_or(true);
-    let sb_err = req.sandbox_error.as_deref().unwrap_or("");
-    if let Some((err_code, err_msg)) =
-        crate::ashare_rules::classify_sandbox_rejection(&audit, sig_eng, lookahead_ok, sb_err)
-    {
+
+    // 客户端显式报告的失败标志仅允许触发快速拒绝（Fail-Fast），绝不允许跳过服务端真实验证
+    let sig_eng_hint = req.signal_engine.as_deref().unwrap_or("python_sandbox");
+    let lookahead_hint = req.lookahead_clean.unwrap_or(true);
+    let sb_err_hint = req.sandbox_error.as_deref().unwrap_or("");
+    if let Some((err_code, err_msg)) = crate::ashare_rules::classify_sandbox_rejection(
+        &audit,
+        sig_eng_hint,
+        lookahead_hint,
+        sb_err_hint,
+    ) {
         return Err(AppError::bad(err_code, &err_msg));
     }
-
-    let name = req.name.trim().to_owned();
-    if name.is_empty() || name.chars().count() > 40 {
-        return Err(AppError::bad("invalid_name", "策略名称需为 1 至 40 个字符"));
+    if req.data_source.as_deref() == Some("synthetic_demo") {
+        return Err(AppError::bad(
+            "synthetic_demo_cannot_mint",
+            "离线合成演示行情（非真实历史数据），仅供界面预览，禁止铸卡入库",
+        ));
     }
 
-    let target_sym = if !req.symbol.trim().is_empty() {
+    let raw_name = req.name.trim();
+    if raw_name.is_empty() || raw_name.chars().count() > 40 {
+        return Err(AppError::bad("invalid_name", "策略名称需为 1 至 40 个字符"));
+    }
+    let (clean_name, _) = sparkdata_harness::sanitize_public_export_text(raw_name);
+    let name: String = studio_llm::sanitize_neutral_research_text(&clean_name)
+        .chars()
+        .take(40)
+        .collect();
+    if name.trim().is_empty() {
+        return Err(AppError::bad("invalid_name", "策略名称无效"));
+    }
+
+    let explicit_sym = if !req.symbol.trim().is_empty() {
         normalize_symbol(&req.symbol)
     } else {
         extract_symbol_from_scope(&req.market_scope).unwrap_or_default()
     };
+    let target_sym = if explicit_sym.is_empty() {
+        resolve_lab_symbol("")
+    } else {
+        explicit_sym
+    };
 
-    // 校验交易宪法禁买红线（ST / 北交所 / 禁买黑名单）
-    if !target_sym.is_empty() {
-        let sym_chk = target_sym.clone();
-        let ban_opt = store_of(&state)
-            .run(move |db| {
-                ensure_seeded(db)?;
-                let constitution = load_constitution_in_db(db)?;
-                let sym_name = lookup_symbol_name_in_db(db, &sym_chk);
-                Ok(crate::ashare_rules::check_constitution_entry_ban(
-                    &sym_chk,
-                    &sym_name,
-                    &constitution,
-                ))
-            })
-            .await?;
-        if let Some(ban_msg) = ban_opt {
-            return Err(AppError::bad("constitution_entry_banned", &ban_msg));
-        }
-    }
-
-    let id = format!("strat_{}", &Uuid::new_v4().simple().to_string()[..6]);
-    let effective_gates = if req.custom_gates.is_empty() {
+    let mut effective_gates = if req.custom_gates.is_empty() {
         default_custom_gates()
     } else {
         req.custom_gates
     };
+    if !effective_gates.iter().any(|g| g.metric == "ast") {
+        effective_gates.insert(0, default_custom_gates().remove(0));
+    }
+    effective_gates.truncate(10);
+    for g in &mut effective_gates {
+        if g.metric == "ast" {
+            g.enabled = true;
+            g.locked = true;
+        }
+    }
     let closed_cnt = effective_gates
         .iter()
         .filter(|g| g.enabled || g.locked)
-        .count()
-        .max(1);
-    let (strict_eligible, cap_reason) = studio_backtest::evaluate_sss_eligibility(&effective_gates);
-    let eff_params = if req.params <= 0 {
-        studio_sandbox::count_strategy_params(&req.code).max(1) as i64
-    } else {
-        req.params
-    };
-    let (parsed_passed, parsed_total) =
-        parse_gates_fraction(&req.gates_label, closed_cnt, req.tier.trim());
-    let gates_total = req.gates_total.unwrap_or(parsed_total).max(1);
-    let gates_passed = req.gates_passed.unwrap_or(parsed_passed).min(gates_total);
-    let data_source = req.data_source.as_deref().unwrap_or_else(|| {
-        if req.gates_label.contains("合成") || req.market_scope.contains("合成") {
-            "synthetic_demo"
-        } else if state.config.market_key.is_some() {
-            "sparkdata_authenticated"
-        } else {
-            "sparkdata_public_preview"
-        }
-    });
-    let eff_bar_count = req.bar_count.unwrap_or(match req.tier.as_str() {
-        "SSS" => 260,
-        "SS" => 200,
-        _ => {
-            if state.config.market_key.is_some() {
-                180
-            } else {
-                60
-            }
-        }
-    });
-    let mut tier_report = studio_backtest::evaluate_strategy_tier(studio_backtest::TierEvalInput {
-        sandbox_safe: audit.passed,
-        strict_eligible,
-        strict_cap_reason: &cap_reason,
-        data_source,
-        enabled_pass: gates_passed,
-        enabled_total: gates_total,
-        all_gates_passed: gates_passed >= gates_total,
-        bar_count: eff_bar_count,
-        trades_count: req.trades_count.unwrap_or(match req.tier.as_str() {
-            "SSS" => 12,
-            "SS" => 8,
-            "B" => 2,
-            _ => 6,
-        }),
-        param_count: eff_params as usize,
-        cagr_pct: req.cagr,
-        oos_sharpe: req.oos_sharpe,
-        max_drawdown_pct: req.max_dd,
-        dsr_prob: req.dsr_prob.unwrap_or(match req.tier.as_str() {
-            "SSS" => 0.88,
-            "SS" => 0.76,
-            _ => 0.65,
-        }),
-        corr_estimate: req.corr,
-        wf_oos_min_sharpe: req.wf_oos_min_sharpe.unwrap_or(match req.tier.as_str() {
-            "SSS" => 1.05,
-            "SS" => 0.70,
-            _ => 0.35,
-        }),
-        regime_stress: &req.regime_stress,
-    });
-    if let Some(tc) = req.server_trial_count {
-        tier_report.server_trial_count = tc;
-    }
-    if let Some(hd) = req.holdout_days {
-        tier_report.holdout_days = hd;
-    }
-    if !tier_report.can_mint {
+        .count();
+    if closed_cnt < 2 {
         return Err(AppError::bad(
-            "synthetic_demo_cannot_mint",
-            &tier_report.cap_reason,
+            "too_few_active_gates",
+            "策略闯关至少须保留 2 道闭合闸门（含 AST 安全沙箱），请先恢复默认闸门后再铸卡",
         ));
     }
 
-    let tier = tier_report.tier.clone();
-    let deps_text = if req.data_deps.trim().is_empty() {
-        "SparkData (基础行情)".into()
-    } else {
-        req.data_deps.trim().to_owned()
+    let scope_key = build_trial_scope_key(std::slice::from_ref(&target_sym), "daily");
+    let sym_chk = target_sym.clone();
+    let code_for_kv = raw_code.clone();
+    let (profile, constitution, sym_name, server_trial_count, library_curves, identical_in_lib) =
+        store_of(&state)
+            .run(move |db| {
+                ensure_seeded(db)?;
+                let prof = active_profile(db)?;
+                let constitution = load_constitution_in_db(db)?;
+                let sym_name = lookup_symbol_name_in_db(db, &sym_chk);
+                let last_code = get_kv(db, &format!("last_bt_code:{scope_key}"), json!(""))?
+                    .as_str()
+                    .unwrap_or("")
+                    .to_owned();
+                let existing_tc = db
+                    .query_row(
+                        "SELECT trial_count FROM strategy_trial_ledger WHERE scope_key=?1",
+                        params![scope_key],
+                        |r| r.get::<_, i64>(0),
+                    )
+                    .unwrap_or(0);
+                let trial_cnt = if existing_tc >= 1 && last_code == code_for_kv {
+                    existing_tc as usize
+                } else {
+                    let next = increment_trial_count_in_db(db, &scope_key)?;
+                    let _ = set_kv(
+                        db,
+                        &format!("last_bt_code:{scope_key}"),
+                        &json!(code_for_kv),
+                    );
+                    next
+                };
+                let cards: Vec<StrategyCard> = load_json_rows(
+                    db,
+                    "SELECT body_json FROM strategy_cards ORDER BY created_at DESC, id ASC",
+                )?;
+                let mut curves = Vec::new();
+                let mut identical = false;
+                for c in cards.into_iter().filter(|c| c.status == "ACTIVE") {
+                    if c.code.trim() == code_for_kv {
+                        identical = true;
+                    }
+                    if c.spark_points.len() >= 4 {
+                        curves.push(c.spark_points);
+                    }
+                }
+                Ok((prof, constitution, sym_name, trial_cnt, curves, identical))
+            })
+            .await?;
+
+    if let Some(ban_msg) =
+        crate::ashare_rules::check_constitution_entry_ban(&target_sym, &sym_name, &constitution)
+    {
+        return Err(AppError::bad("constitution_entry_banned", &ban_msg));
+    }
+
+    // 服务端强制拉取真实历史日线（绝不信任客户端自报的 data_source / bar_count）
+    let (real_bars_opt, real_data_source) =
+        fetch_symbol_daily_bars(&state, &target_sym, 900, 35).await;
+    let Some(mut real_bars) = real_bars_opt.filter(|_| real_data_source != "synthetic_demo") else {
+        return Err(AppError::bad(
+            "synthetic_demo_cannot_mint",
+            "离线合成演示行情（非真实历史数据），仅供界面预览，禁止铸卡入库",
+        ));
     };
-    let scope_text = if req.market_scope.trim().is_empty() {
-        if target_sym.is_empty() {
-            "中国市场 · 有界研发过闸晋级".into()
-        } else {
-            format!("中国市场 · {target_sym} 有界研发过闸晋级")
+
+    let req_modules = super::library_community::extract_required_modules_from_deps(&req.data_deps);
+    let _ =
+        enrich_bars_with_live_pit_factors(&state, &target_sym, &mut real_bars, &req_modules).await;
+
+    let extracted_params = studio_export::extract_strategy_params_json(&raw_code, is_portfolio);
+    let lookback = extracted_params["lookback"]
+        .as_u64()
+        .map(|v| v as usize)
+        .unwrap_or(20)
+        .clamp(3, 120);
+    let stop_loss = extracted_params["stop_loss"]
+        .as_f64()
+        .unwrap_or(0.08)
+        .clamp(0.01, 0.40);
+
+    struct VerifiedForgeMetrics {
+        ast_audit: studio_sandbox::AstAuditResult,
+        signal_engine: String,
+        lookahead_clean: bool,
+        sandbox_error: String,
+        tier_report: studio_backtest::TierReport,
+        suggested_tier: String,
+        gate_results: Vec<studio_backtest::GateEvaluation>,
+        curve: Vec<studio_backtest::BacktestPoint>,
+        cagr_pct: f64,
+        oos_sharpe: f64,
+        max_drawdown_pct: f64,
+        corr_estimate: f64,
+        param_count: usize,
+        annual_returns: Vec<(String, f64)>,
+        bar_count: usize,
+    }
+
+    let outcome = if is_portfolio {
+        let (aligned_syms, aligned_names, aligned_series) = studio_backtest::align_universe_bars(
+            vec![(target_sym.clone(), sym_name.clone(), real_bars.clone())],
+        );
+        let mut umap = serde_json::Map::new();
+        for (usym, ubars) in &aligned_series {
+            umap.insert(
+                usym.clone(),
+                serde_json::to_value(ubars).unwrap_or(json!([])),
+            );
+        }
+        let ujson = Value::Object(umap);
+        let py_exec =
+            studio_sandbox::execute_python_portfolio_weights(&raw_code, &ujson, &extracted_params)
+                .await;
+        let po =
+            studio_backtest::run_multi_asset_backtest(studio_backtest::PortfolioBacktestParams {
+                symbols: &aligned_syms,
+                symbol_names: &aligned_names,
+                aligned: &aligned_series,
+                code: &raw_code,
+                lookback,
+                top_k: 1,
+                rebalance_days: 5,
+                slippage_bps: profile.default_slippage_bps,
+                initial_capital: constitution.capital_yuan,
+                trial_count: server_trial_count,
+                banned_symbols: &[false],
+                entry_ban_reason: None,
+                profile: &profile,
+                gates: &effective_gates,
+                data_source: real_data_source,
+                signal_engine: &py_exec.signal_engine,
+                precomputed_weights: py_exec.weights,
+                lookahead_clean: py_exec.lookahead_clean,
+                sandbox_runtime_ms: py_exec.runtime_ms,
+                sandbox_error: &py_exec.error,
+                ast_audit: audit,
+                library_curves: &library_curves,
+            });
+        VerifiedForgeMetrics {
+            ast_audit: po.ast_audit,
+            signal_engine: po.signal_engine,
+            lookahead_clean: po.lookahead_clean,
+            sandbox_error: po.sandbox_error,
+            tier_report: po.tier_report,
+            suggested_tier: po.suggested_tier,
+            gate_results: po.gate_results,
+            curve: po.curve,
+            cagr_pct: po.cagr_pct,
+            oos_sharpe: po.oos_sharpe,
+            max_drawdown_pct: po.max_drawdown_pct,
+            corr_estimate: po.corr_estimate,
+            param_count: po.param_count,
+            annual_returns: po.annual_returns,
+            bar_count: po.bar_count,
         }
     } else {
-        req.market_scope.trim().to_owned()
+        let bars_json = serde_json::to_value(&real_bars).unwrap_or(Value::Array(vec![]));
+        let mut params_obj = extracted_params;
+        if let Some(map) = params_obj.as_object_mut() {
+            map.insert(
+                "context".into(),
+                json!({
+                    "symbol": target_sym,
+                    "data_source": real_data_source,
+                }),
+            );
+        }
+        let py_exec =
+            studio_sandbox::execute_python_signals(&raw_code, &bars_json, &params_obj).await;
+        let bo = studio_backtest::run_backtest(studio_backtest::BacktestParams {
+            symbol: &target_sym,
+            symbol_name: &sym_name,
+            strategy_kind: "verified_forge",
+            code: &raw_code,
+            lookback,
+            stop_loss,
+            slippage_bps: profile.default_slippage_bps,
+            initial_capital: constitution.capital_yuan,
+            entry_ban_reason: None,
+            profile: &profile,
+            gates: &effective_gates,
+            bars_input: Some(real_bars),
+            data_source: real_data_source,
+            signal_engine: &py_exec.signal_engine,
+            precomputed_signals: py_exec.signals,
+            lookahead_clean: py_exec.lookahead_clean,
+            sandbox_runtime_ms: py_exec.runtime_ms,
+            sandbox_error: &py_exec.error,
+            trial_count: server_trial_count,
+            library_curves: &library_curves,
+            identical_code_in_library: identical_in_lib,
+        });
+        VerifiedForgeMetrics {
+            ast_audit: bo.ast_audit,
+            signal_engine: bo.signal_engine,
+            lookahead_clean: bo.lookahead_clean,
+            sandbox_error: bo.sandbox_error,
+            tier_report: bo.tier_report,
+            suggested_tier: bo.suggested_tier,
+            gate_results: bo.gate_results,
+            curve: bo.curve,
+            cagr_pct: bo.cagr_pct,
+            oos_sharpe: bo.oos_sharpe,
+            max_drawdown_pct: bo.max_drawdown_pct,
+            corr_estimate: bo.corr_estimate,
+            param_count: bo.param_count,
+            annual_returns: bo.annual_returns,
+            bar_count: bo.bar_count,
+        }
     };
+
+    if let Some((err_code, err_msg)) = crate::ashare_rules::classify_sandbox_rejection(
+        &outcome.ast_audit,
+        &outcome.signal_engine,
+        outcome.lookahead_clean,
+        &outcome.sandbox_error,
+    ) {
+        return Err(AppError::bad(err_code, &err_msg));
+    }
+    if !outcome.tier_report.can_mint {
+        let code = if real_data_source == "synthetic_demo"
+            || outcome.tier_report.evidence_level == "L0_SYNTHETIC_DEMO"
+        {
+            "synthetic_demo_cannot_mint"
+        } else {
+            "cannot_mint_unverified"
+        };
+        return Err(AppError::bad(code, &outcome.tier_report.cap_reason));
+    }
+
+    let id = format!("strat_{}", &Uuid::new_v4().simple().to_string()[..6]);
+    let tier_report = outcome.tier_report.clone();
+    let tier = outcome.suggested_tier.clone();
+    let closed_gates: Vec<_> = outcome.gate_results.iter().filter(|g| !g.skipped).collect();
+    let skipped_cnt = outcome
+        .gate_results
+        .len()
+        .saturating_sub(closed_gates.len());
+    let passed_cnt = closed_gates.iter().filter(|g| g.passed).count();
+    let gates_label = if skipped_cnt > 0 {
+        format!(
+            "{passed_cnt}/{} 实测过闸（{skipped_cnt} 敞开）",
+            closed_gates.len()
+        )
+    } else {
+        format!("{passed_cnt}/{} 服务端验真", closed_gates.len())
+    };
+    let spark_points: Vec<f64> = {
+        let sampled: Vec<f64> = outcome
+            .curve
+            .iter()
+            .step_by((outcome.curve.len() / 16).max(1))
+            .map(|pt| pt.strategy_nav)
+            .collect();
+        if sampled.len() >= 2 {
+            sampled
+        } else {
+            vec![1.0, 1.0]
+        }
+    };
+    let date_range = match (outcome.curve.first(), outcome.curve.last()) {
+        (Some(f), Some(l)) => format!("{} ~ {}", f.date, l.date),
+        _ => String::new(),
+    };
+    let deps_text = super::library_community::format_module_deps_label(&req_modules);
+    let scope_text = if req.market_scope.trim().is_empty() {
+        format!("中国市场 · {target_sym} 服务端沙箱验真")
+    } else {
+        let (clean_sc, _) = sparkdata_harness::sanitize_public_export_text(req.market_scope.trim());
+        studio_llm::sanitize_neutral_research_text(&clean_sc)
+            .chars()
+            .take(64)
+            .collect()
+    };
+    let (clean_dna, _) = sparkdata_harness::sanitize_public_export_text(req.prompt_dna.trim());
+    let safe_dna: String = studio_llm::sanitize_neutral_research_text(&clean_dna)
+        .chars()
+        .take(120)
+        .collect();
+    let safe_models = super::library_community::normalize_models_for_export(&req.models);
+
     let card = StrategyCard {
         id: id.clone(),
         tier,
         name,
         status: "READY".into(),
-        gates_label: req.gates_label,
-        prompt_dna: req.prompt_dna,
-        models: req.models,
+        gates_label,
+        prompt_dna: safe_dna,
+        models: safe_models,
         data_deps: deps_text,
         market_scope: scope_text,
-        cagr: req.cagr,
-        oos_sharpe: req.oos_sharpe,
-        max_dd: req.max_dd,
-        corr: req.corr,
+        cagr: outcome.cagr_pct,
+        oos_sharpe: outcome.oos_sharpe,
+        max_dd: outcome.max_drawdown_pct,
+        corr: outcome.corr_estimate,
         quota: 0,
-        params: eff_params,
-        code: req.code,
+        params: outcome.param_count as i64,
+        code: raw_code,
         custom_gates: effective_gates,
-        annual_returns: req.annual_returns,
-        spark_points: if req.spark_points.is_empty() {
-            vec![1.0, 1.0]
-        } else {
-            req.spark_points
-        },
+        annual_returns: outcome.annual_returns,
+        spark_points,
         created_at: now_date(),
         incubation_days: 0,
         incubation_nav: 1.0,
         incubation_max_dd: 0.0,
         incubation_last_date: String::new(),
+        incubation_last_wall_date: String::new(),
         incubation_log: vec![],
         crown_verified: false,
         proven_30d: false,
@@ -1149,8 +1380,8 @@ pub(super) async fn post_forge_card(
         community_source_id: String::new(),
         is_builtin_example: false,
         evidence_level: tier_report.evidence_level.clone(),
-        bar_count: eff_bar_count,
-        date_range: req.date_range,
+        bar_count: outcome.bar_count,
+        date_range,
         server_trial_count: tier_report.server_trial_count,
         holdout_days: tier_report.holdout_days,
         incubation_last_error: String::new(),
@@ -1770,6 +2001,7 @@ pub(super) async fn post_handcraft_evaluate(
             incubation_nav: 1.0,
             incubation_max_dd: 0.0,
             incubation_last_date: String::new(),
+            incubation_last_wall_date: String::new(),
             incubation_log: vec![],
             crown_verified: false,
             proven_30d: false,
@@ -2189,6 +2421,7 @@ pub(super) async fn post_portfolio_backtest(
             incubation_nav: 1.0,
             incubation_max_dd: 0.0,
             incubation_last_date: String::new(),
+            incubation_last_wall_date: String::new(),
             incubation_log: vec![],
             crown_verified: false,
             proven_30d: false,

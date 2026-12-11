@@ -388,13 +388,19 @@ class StrategyTierSpec {
   }
 }
 
+const List<String> kStudioFontFallback = <String>[
+  'NotoSansSC',
+  'StudioSymbols',
+  'StudioEmoji',
+];
+
 ThemeData buildStudioTheme(bool isDark) {
   final p = StudioPalette.of(isDark);
   return ThemeData(
     useMaterial3: true,
     brightness: isDark ? Brightness.dark : Brightness.light,
     fontFamily: 'NotoSansSC',
-    fontFamilyFallback: const ['PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'sans-serif'],
+    fontFamilyFallback: kStudioFontFallback,
     scaffoldBackgroundColor: p.canvas,
     canvasColor: p.surface,
     dialogTheme: DialogThemeData(
@@ -480,6 +486,7 @@ class MiniTag extends StatelessWidget {
         text,
         style: TextStyle(
           fontFamily: 'NotoSansSC',
+          fontFamilyFallback: kStudioFontFallback,
           fontSize: 10.6,
           fontWeight: FontWeight.w500,
           color: fg,

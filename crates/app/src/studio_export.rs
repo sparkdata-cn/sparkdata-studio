@@ -428,11 +428,18 @@ pub fn compile_export_template_with_constitution(
     let eff_single_cap = (gear.single_cap_pct as f64)
         .min(constitution.single_position_cap_pct.clamp(5.0, 100.0))
         .round() as u32;
+    let max_single_order_yuan = (constitution.capital_yuan.max(10_000.0)
+        * (eff_single_cap as f64 / 100.0))
+        .clamp(5_000.0, 5_000_000.0)
+        .round();
+    let max_daily_orders: usize = 4;
     let risk_summary = format!(
-        "风控档位：{}（净敞口顶额 {}% · 单标上限 {}% · L1/L2/L3 熔断 {:.0}%/{:.0}%/{:.0}% · 黑名单 {} 只 · 启用 {} 道防线）",
+        "风控档位：{}（净敞口顶额 {}% · 单标上限 {}% · 单笔限额 ¥{:.0} · 日内限 {} 笔 · L1/L2/L3 熔断 {:.0}%/{:.0}%/{:.0}% · 黑名单 {} 只 · 启用 {} 道防线）",
         gear.name,
         gear.max_exposure_pct,
         eff_single_cap,
+        max_single_order_yuan,
+        max_daily_orders,
         gear.l1_dd_pct,
         gear.l2_dd_pct,
         gear.l3_dd_pct,
@@ -509,8 +516,26 @@ class RiskGuard:
     LOT_SIZE = {lot}
     T_PLUS_ONE = {t1}
     BAN_ST = {ban_st}
+    MAX_SINGLE_ORDER_YUAN = {max_single_order_yuan:.1}
+    MAX_DAILY_ORDERS = {max_daily_orders}
     BLACKLIST_SYMBOLS = {py_blacklist}
     ACTIVE_DEFENSES = {py_defenses}
+
+    @classmethod
+    def is_st_blocked(cls, symbol: str, display_name: str = "") -> bool:
+        if not cls.BAN_ST:
+            return False
+        tag = (str(symbol or "") + " " + str(display_name or "")).upper()
+        return ("ST" in tag) or ("退" in tag)
+
+    @classmethod
+    def cap_buy_lots_by_notional(cls, desired_shares: int, price: float) -> int:
+        px = float(price or 0.0)
+        if px <= 0.0 or desired_shares < cls.LOT_SIZE:
+            return 0
+        max_notional_shares = int(cls.MAX_SINGLE_ORDER_YUAN // (px * cls.LOT_SIZE)) * cls.LOT_SIZE
+        aligned = (int(desired_shares) // cls.LOT_SIZE) * cls.LOT_SIZE
+        return max(0, min(aligned, max_notional_shares))
 
     @classmethod
     def check_circuit_breaker(cls, drawdown_pct: float) -> str:
@@ -567,6 +592,8 @@ def initialize(context):
     g.universe_symbols = {py_universe_syms}
     g.peak_portfolio_value = 0.0
     g._last_exec_dt = ""
+    g._daily_order_day = ""
+    g._daily_order_cnt = 0
     g.strategy_params = {py_params}
     log.info("SparkData Studio Ptrade 风控脚手架已加载：" + RiskGuard.GEAR_NAME + " target=" + g.target_symbol)
 
@@ -621,19 +648,39 @@ def handle_data(context, data):
             f"当前权重={{cur_weight:.2%}} 原始信号={{raw_weight:.2%}} 风控后建议权重={{safe_weight:.2%}}"
         )
     if not REQUIRE_MANUAL_CONFIRM:
-        # 标准 Ptrade 100 股整手差额委托（仅在用户本机审阅后手动将 REQUIRE_MANUAL_CONFIRM 改为 False 时启用）
+        # 标准 Ptrade 100 股整手差额委托（仅在用户本机审阅后手动将 REQUIRE_MANUAL_CONFIRM 改为 False 时启用，受单笔金额与日内笔数双重硬熔断约束）
+        trade_day = cur_dt_tag[:10] if len(cur_dt_tag) >= 10 else cur_dt_tag
+        if getattr(g, "_daily_order_day", "") != trade_day:
+            g._daily_order_day = trade_day
+            g._daily_order_cnt = 0
+        if getattr(g, "_daily_order_cnt", 0) >= RiskGuard.MAX_DAILY_ORDERS:
+            log.warn(f"[风控熔断] 今日（{{trade_day}}）累计自动报单已达上限 {{RiskGuard.MAX_DAILY_ORDERS}} 笔，已阻断后续自动委托")
+            return
+        sec_name = ""
+        if "get_security_info" in globals():
+            try:
+                info = get_security_info(g.target_symbol)
+                sec_name = str(getattr(info, "display_name", "") or getattr(info, "stock_name", "") or "")
+            except Exception:
+                sec_name = ""
         if cur_val > 0.0 and last_px > 0.0:
             target_lots = int((cur_val * safe_weight) // (last_px * RiskGuard.LOT_SIZE))
             target_shares = target_lots * RiskGuard.LOT_SIZE
             delta_shares = target_shares - cur_shares
-            if delta_shares >= RiskGuard.LOT_SIZE and g.target_symbol not in RiskGuard.BLACKLIST_SYMBOLS:
-                buy_qty = (delta_shares // RiskGuard.LOT_SIZE) * RiskGuard.LOT_SIZE
+            if (
+                delta_shares >= RiskGuard.LOT_SIZE
+                and g.target_symbol not in RiskGuard.BLACKLIST_SYMBOLS
+                and not RiskGuard.is_st_blocked(g.target_symbol, sec_name)
+            ):
+                buy_qty = RiskGuard.cap_buy_lots_by_notional(delta_shares, last_px)
                 if buy_qty >= RiskGuard.LOT_SIZE:
                     order(g.target_symbol, buy_qty)
+                    g._daily_order_cnt = int(getattr(g, "_daily_order_cnt", 0)) + 1
             elif delta_shares <= -RiskGuard.LOT_SIZE and sellable_shares > 0:
                 sell_qty = sellable_shares if safe_weight <= 0.0001 else (min(-delta_shares, sellable_shares) // RiskGuard.LOT_SIZE) * RiskGuard.LOT_SIZE
                 if sell_qty > 0:
                     order(g.target_symbol, -sell_qty)
+                    g._daily_order_cnt = int(getattr(g, "_daily_order_cnt", 0)) + 1
 "#,
                 name = safe_name,
                 dna = safe_dna,
@@ -647,6 +694,8 @@ def handle_data(context, data):
                 lot = profile.lot_size,
                 t1 = if profile.t_plus_one { "True" } else { "False" },
                 ban_st = if constitution.ban_st { "True" } else { "False" },
+                max_single_order_yuan = max_single_order_yuan,
+                max_daily_orders = max_daily_orders,
                 py_defenses = py_defenses,
                 portfolio_notice = portfolio_notice,
                 embedded_code = embedded_code,
@@ -693,6 +742,8 @@ def handle_data(context, data):
                     "gear": gear.name,
                     "max_exposure_pct": gear.max_exposure_pct,
                     "single_cap_pct": eff_single_cap,
+                    "max_single_order_yuan": max_single_order_yuan,
+                    "max_daily_orders": max_daily_orders,
                     "ban_st": constitution.ban_st,
                     "ban_bse": constitution.ban_bse,
                     "blacklist_symbols": constitution.blacklist.iter().map(|b| b.symbol.clone()).collect::<Vec<_>>(),
@@ -739,8 +790,26 @@ class RiskGuard:
     LOT_SIZE = {lot}
     T_PLUS_ONE = {t1}
     BAN_ST = {ban_st}
+    MAX_SINGLE_ORDER_YUAN = {max_single_order_yuan:.1}
+    MAX_DAILY_ORDERS = {max_daily_orders}
     BLACKLIST_SYMBOLS = {py_blacklist}
     ACTIVE_DEFENSES = {py_defenses}
+
+    @classmethod
+    def is_st_blocked(cls, symbol: str, display_name: str = "") -> bool:
+        if not cls.BAN_ST:
+            return False
+        tag = (str(symbol or "") + " " + str(display_name or "")).upper()
+        return ("ST" in tag) or ("退" in tag)
+
+    @classmethod
+    def cap_buy_lots_by_notional(cls, desired_shares: int, price: float) -> int:
+        px = float(price or 0.0)
+        if px <= 0.0 or desired_shares < cls.LOT_SIZE:
+            return 0
+        max_notional_shares = int(cls.MAX_SINGLE_ORDER_YUAN // (px * cls.LOT_SIZE)) * cls.LOT_SIZE
+        aligned = (int(desired_shares) // cls.LOT_SIZE) * cls.LOT_SIZE
+        return max(0, min(aligned, max_notional_shares))
 
     @classmethod
     def check_level(cls, drawdown_pct: float) -> str:
@@ -824,6 +893,8 @@ def init(ContextInfo):
     ContextInfo.accid = ""  # 请在 QMT 本地策略配置中填入资金账号 ID（绝不写入密码）
     ContextInfo.peak_nav = 0.0
     ContextInfo._last_exec_barpos = None
+    ContextInfo._daily_order_day = ""
+    ContextInfo._daily_order_cnt = 0
     ContextInfo.strategy_params = {py_params}
     print("[SparkData Studio QMT] 已加载硬熔断风控脚手架：", RiskGuard.GEAR_NAME, ContextInfo.target_symbol, RiskGuard.ACTIVE_DEFENSES)
 
@@ -888,13 +959,36 @@ def handlebar(ContextInfo):
             f"当前权重={{cur_weight:.2%}} 原始信号={{raw_weight:.2%}} 风控后建议目标权重={{safe_weight:.2%}}（待本机终端人工确认）"
         )
     if not REQUIRE_MANUAL_CONFIRM:
-        # 标准 xtquant / QMT passorder 100 股整手差额委托（仅在用户本机审阅后手动将 REQUIRE_MANUAL_CONFIRM 改为 False 时启用）
+        # 标准 xtquant / QMT passorder 100 股整手差额委托（仅在用户本机审阅后手动将 REQUIRE_MANUAL_CONFIRM 改为 False 时启用，受单笔金额与日内笔数双重硬熔断约束）
+        trade_day = ""
+        if callable(getattr(ContextInfo, "get_bar_timetag", None)) and bar_tag is not None:
+            try:
+                trade_day = str(ContextInfo.get_bar_timetag(bar_tag))[:8]
+            except Exception:
+                trade_day = ""
+        if trade_day and getattr(ContextInfo, "_daily_order_day", "") != trade_day:
+            ContextInfo._daily_order_day = trade_day
+            ContextInfo._daily_order_cnt = 0
+        if int(getattr(ContextInfo, "_daily_order_cnt", 0)) >= RiskGuard.MAX_DAILY_ORDERS:
+            print(f"[风控熔断] 今日累计自动报单已达上限 {{RiskGuard.MAX_DAILY_ORDERS}} 笔，已阻断后续自动委托")
+            return
+        sec_name = ""
+        if callable(getattr(ContextInfo, "get_instrument_detail", None)):
+            try:
+                detail = ContextInfo.get_instrument_detail(ContextInfo.target_symbol) or {{}}
+                sec_name = str(detail.get("InstrumentName", "") if isinstance(detail, dict) else "")
+            except Exception:
+                sec_name = ""
         if ContextInfo.accid and cur_nav > 0.0 and last_px > 0.0:
             target_lots = int((cur_nav * safe_weight) // (last_px * RiskGuard.LOT_SIZE))
             target_shares = target_lots * RiskGuard.LOT_SIZE
             delta_shares = target_shares - cur_shares
-            if delta_shares >= RiskGuard.LOT_SIZE and ContextInfo.target_symbol not in RiskGuard.BLACKLIST_SYMBOLS:
-                buy_qty = (delta_shares // RiskGuard.LOT_SIZE) * RiskGuard.LOT_SIZE
+            if (
+                delta_shares >= RiskGuard.LOT_SIZE
+                and ContextInfo.target_symbol not in RiskGuard.BLACKLIST_SYMBOLS
+                and not RiskGuard.is_st_blocked(ContextInfo.target_symbol, sec_name)
+            ):
+                buy_qty = RiskGuard.cap_buy_lots_by_notional(delta_shares, last_px)
                 if buy_qty >= RiskGuard.LOT_SIZE:
                     if "xt_trader" in globals() and globals()["xt_trader"] is not None and "xtconstant" in globals():
                         xt_trader.order_stock(
@@ -907,8 +1001,10 @@ def handlebar(ContextInfo):
                             ContextInfo.strategy_id,
                             "sparkdata_buy",
                         )
+                        ContextInfo._daily_order_cnt = int(getattr(ContextInfo, "_daily_order_cnt", 0)) + 1
                     elif "passorder" in globals():
                         passorder(23, 1101, ContextInfo.accid, ContextInfo.target_symbol, 5, -1, buy_qty, ContextInfo.strategy_id, 1, ContextInfo)
+                        ContextInfo._daily_order_cnt = int(getattr(ContextInfo, "_daily_order_cnt", 0)) + 1
             elif delta_shares <= -RiskGuard.LOT_SIZE and sellable_shares > 0:
                 sell_qty = sellable_shares if safe_weight <= 0.0001 else (min(-delta_shares, sellable_shares) // RiskGuard.LOT_SIZE) * RiskGuard.LOT_SIZE
                 if sell_qty > 0:
@@ -923,8 +1019,10 @@ def handlebar(ContextInfo):
                             ContextInfo.strategy_id,
                             "sparkdata_sell",
                         )
+                        ContextInfo._daily_order_cnt = int(getattr(ContextInfo, "_daily_order_cnt", 0)) + 1
                     elif "passorder" in globals():
                         passorder(24, 1101, ContextInfo.accid, ContextInfo.target_symbol, 5, -1, sell_qty, ContextInfo.strategy_id, 1, ContextInfo)
+                        ContextInfo._daily_order_cnt = int(getattr(ContextInfo, "_daily_order_cnt", 0)) + 1
 "#,
                 name = safe_name,
                 dna = safe_dna,
@@ -938,6 +1036,8 @@ def handlebar(ContextInfo):
                 lot = profile.lot_size,
                 t1 = if profile.t_plus_one { "True" } else { "False" },
                 ban_st = if constitution.ban_st { "True" } else { "False" },
+                max_single_order_yuan = max_single_order_yuan,
+                max_daily_orders = max_daily_orders,
                 py_defenses = py_defenses,
                 portfolio_notice = portfolio_notice,
                 embedded_code = embedded_code,
@@ -1145,11 +1245,15 @@ mod tests {
         assert!(ptrade.content.contains("if not REQUIRE_MANUAL_CONFIRM:"));
         assert!(ptrade.content.contains("order(g.target_symbol,"));
 
-        // 若本机存在 Python 3.10+，直接加载生成的 QMT / Ptrade 脚本校验语法与 L2 (-10.5%) vs L3 (-12.5%) / 黑名单行为！
+        // 若本机存在 Python 3.10+，直接加载生成的 QMT / Ptrade 脚本校验语法与 L2 (-10.5%) vs L3 (-12.5%) / 黑名单 / 单笔金额上限 / ST 阻断行为！
+        assert!(qmt.content.contains("MAX_SINGLE_ORDER_YUAN = 25000.0"));
+        assert!(qmt.content.contains("MAX_DAILY_ORDERS = 4"));
+        assert!(ptrade.content.contains("MAX_SINGLE_ORDER_YUAN = 25000.0"));
+        assert!(ptrade.content.contains("MAX_DAILY_ORDERS = 4"));
         if let Some(py_bin) = crate::studio_sandbox::detect_python_binary() {
             for script in [&qmt.content, &ptrade.content] {
                 let probe = format!(
-                    "{script}\nassert RiskGuard.clamp_weight(-10.5, 0.20, 0.25, '300750.SZ') == 0.20\nassert RiskGuard.clamp_weight(-10.5, 0.20, 0.10, '300750.SZ') == 0.10\nassert RiskGuard.clamp_weight(-10.5, 0.0, 0.25, '300750.SZ') == 0.0\nassert RiskGuard.clamp_weight(-12.5, 0.20, 0.25, '300750.SZ') == 0.0\nassert RiskGuard.clamp_weight(-1.0, 0.20, 0.25, BLACKLIST_SYMBOLS[0]) == 0.0\n"
+                    "{script}\nassert RiskGuard.clamp_weight(-10.5, 0.20, 0.25, '300750.SZ') == 0.20\nassert RiskGuard.clamp_weight(-10.5, 0.20, 0.10, '300750.SZ') == 0.10\nassert RiskGuard.clamp_weight(-10.5, 0.0, 0.25, '300750.SZ') == 0.0\nassert RiskGuard.clamp_weight(-12.5, 0.20, 0.25, '300750.SZ') == 0.0\nassert RiskGuard.clamp_weight(-1.0, 0.20, 0.25, BLACKLIST_SYMBOLS[0]) == 0.0\nassert RiskGuard.cap_buy_lots_by_notional(5000, 10.0) == 2500\nassert RiskGuard.is_st_blocked('600111.SH', '*ST样本') is True\nassert RiskGuard.is_st_blocked('300750.SZ', '宁德时代') is False\n"
                 );
                 let out = std::process::Command::new(&py_bin)
                     .arg("-I")

@@ -282,14 +282,68 @@ pub(super) fn normalize_models_for_export(raw: &str) -> String {
     }
 }
 
-/// 盘后孵化核心纯函数：严格按新收盘交易日幂等推进单张 ACTIVE 策略卡的盘后真实孵化（禁止同日重复刷天）。
+/// 计算当前北京时间（UTC+8）挂钟自然日与允许进入盘后结算的最新已收盘交易基准日：
+/// - 北京时间 `15:05` 之前：当日 A 股尚未完成收盘清算，最新允许结算的收盘日上限为前一自然日；
+/// - 北京时间 `15:05` 及之后：允许结算至当日（`wall_bj_date`）。
+pub(super) fn beijing_incubation_clock() -> (String, String) {
+    let bj = Utc::now() + chrono::Duration::hours(8);
+    let wall_bj_date = bj.format("%Y-%m-%d").to_string();
+    let hm = bj.format("%H:%M").to_string();
+    let max_closed_date = if hm.as_str() < "15:05" {
+        (bj - chrono::Duration::days(1))
+            .format("%Y-%m-%d")
+            .to_string()
+    } else {
+        wall_bj_date.clone()
+    };
+    (wall_bj_date, max_closed_date)
+}
+
+/// 判定孵化行情来源是否属于可授予官方 `30 日实证` 与 `👑 王冠 SSS` 的受信任在线行情源（严格排除 `local_byod` 与 `synthetic_demo`）。
+pub(super) fn is_official_incubation_source(ds: &str) -> bool {
+    matches!(ds, "sparkdata_authenticated" | "sparkdata_public_preview")
+}
+
+fn normalize_strict_bar_ymd(raw: &str) -> Option<&str> {
+    let s = raw.trim();
+    if s.len() < 10 {
+        return None;
+    }
+    let ymd = &s[..10];
+    let b = ymd.as_bytes();
+    if b[4] == b'-'
+        && b[7] == b'-'
+        && b[0..4].iter().all(|c| c.is_ascii_digit())
+        && b[5..7].iter().all(|c| c.is_ascii_digit())
+        && b[8..10].iter().all(|c| c.is_ascii_digit())
+    {
+        Some(ymd)
+    } else {
+        None
+    }
+}
+
+/// 盘后孵化核心纯函数（测试辅助入口：模拟按最新 K 线对应自然日逐日推进官方验真孵化）。
 #[cfg(test)]
 pub(super) fn advance_card_incubation_with_bars(
     card: &mut StrategyCard,
     bars: &[DailyBar],
     signals: &[f64],
 ) -> (u32, bool, String) {
-    advance_card_incubation_with_bars_tagged(card, bars, signals, "verified_bars", "python_sandbox")
+    let sim_day = bars
+        .last()
+        .and_then(|b| normalize_strict_bar_ymd(&b.date))
+        .unwrap_or("2026-12-11")
+        .to_owned();
+    advance_card_incubation_with_bars_tagged_at(
+        card,
+        bars,
+        signals,
+        "sparkdata_authenticated",
+        "python_sandbox",
+        &sim_day,
+        &sim_day,
+    )
 }
 
 pub(super) fn advance_card_incubation_with_bars_tagged(
@@ -299,8 +353,38 @@ pub(super) fn advance_card_incubation_with_bars_tagged(
     data_source: &str,
     signal_engine: &str,
 ) -> (u32, bool, String) {
+    let (wall_bj_date, max_closed_date) = beijing_incubation_clock();
+    advance_card_incubation_with_bars_tagged_at(
+        card,
+        bars,
+        signals,
+        data_source,
+        signal_engine,
+        &wall_bj_date,
+        &max_closed_date,
+    )
+}
+
+/// 零刷分盘后真实孵化状态机：
+/// 1. 严禁未来日期：任何 `bar.date > max_closed_date` 的超前/未收盘 K 线一律剔除并拦截报错；
+/// 2. 单自然日单步锁：同一北京挂钟自然日（`wall_bj_date`）最多结算 1 次，且单次最多推进 1 个真实收盘交易日（严禁批量灌入多日 K 线一次跳满 30 天）；
+/// 3. 数据源分层验印：`local_byod` 自备 CSV/Parquet 仅作本机净值跟踪，严禁点亮官方 `proven_30d` 与 `👑 王冠 SSS`（加冕要求近 30 个结算日 100% 出自官方真实行情源）。
+pub(super) fn advance_card_incubation_with_bars_tagged_at(
+    card: &mut StrategyCard,
+    bars: &[DailyBar],
+    signals: &[f64],
+    data_source: &str,
+    signal_engine: &str,
+    wall_bj_date: &str,
+    max_closed_date: &str,
+) -> (u32, bool, String) {
     if card.status != "ACTIVE" {
         return (0, false, "仅运行中（ACTIVE）策略可累计盘后真实孵化".into());
+    }
+    if data_source == "synthetic_demo" {
+        let err = "离线合成演示行情严禁推进 30 日实证孵化".to_owned();
+        card.incubation_last_error = err.clone();
+        return (0, false, err);
     }
     if bars.len() < 2 {
         return (
@@ -309,21 +393,54 @@ pub(super) fn advance_card_incubation_with_bars_tagged(
             "行情样本不足 2 个交易日，暂无法完成盘后结算".into(),
         );
     }
-    card.incubation_last_error.clear();
+    if !wall_bj_date.is_empty() && card.incubation_last_wall_date == wall_bj_date {
+        return (
+            0,
+            false,
+            format!(
+                "今日（{wall_bj_date}）已完成 1 次盘后孵化结算，单自然日最多推进 1 个真实收盘交易日"
+            ),
+        );
+    }
+
+    let mut saw_future_bar: Option<String> = None;
+    let mut valid_closed_indices: Vec<(usize, String)> = Vec::new();
+    for (i, b) in bars.iter().enumerate() {
+        let Some(ymd) = normalize_strict_bar_ymd(&b.date) else {
+            continue;
+        };
+        if !max_closed_date.is_empty() && ymd > max_closed_date {
+            if saw_future_bar.is_none() {
+                saw_future_bar = Some(ymd.to_owned());
+            }
+            continue;
+        }
+        if i >= 1 {
+            valid_closed_indices.push((i, ymd.to_owned()));
+        }
+    }
+
+    // 若数据源中混入未来日期 K 线（如手工构造未来日期的 BYOD 文件），直接拒绝整批行情以防污染基准时间轴
+    if let Some(fut_dt) = saw_future_bar {
+        let err = format!(
+            "检测到晚于当前已收盘基准日（{max_closed_date}）的超前/未来行情日期 {fut_dt}，已拦截孵化结算"
+        );
+        card.incubation_last_error = err.clone();
+        return (0, false, err);
+    }
+
     let last_settled = card.incubation_last_date.clone();
-    // 筛选待结算的新收盘交易日索引（首次结算仅取最近 1 个已收盘日作为起点，严禁倒填历史老 K 线刷满 30 天）
-    let pending_indices: Vec<usize> = if last_settled.is_empty() {
-        vec![bars.len() - 1]
+    let next_target: Option<(usize, String)> = if last_settled.is_empty() {
+        valid_closed_indices.last().cloned()
     } else {
-        bars.iter()
-            .enumerate()
-            .skip(1)
-            .filter(|(_, b)| b.date.as_str() > last_settled.as_str())
-            .map(|(i, _)| i)
-            .collect()
+        let last_ymd = normalize_strict_bar_ymd(&last_settled).unwrap_or(last_settled.as_str());
+        // 单步推进铁律：即使跨越多个交易日未开机，单次结算亦仅认证最新 1 个已收盘交易日（杜绝先锚定老日期再一次跳满 30 天）
+        valid_closed_indices
+            .into_iter()
+            .rfind(|(_, ymd)| ymd.as_str() > last_ymd)
     };
 
-    if pending_indices.is_empty() {
+    let Some((idx, settle_ymd)) = next_target else {
         return (
             0,
             false,
@@ -336,63 +453,75 @@ pub(super) fn advance_card_incubation_with_bars_tagged(
                 }
             ),
         );
+    };
+
+    let prev_close = bars[idx - 1].close;
+    let close = bars[idx].close;
+    if prev_close <= 0.0 || close <= 0.0 {
+        let err = "最新收盘行情价格异常（<= 0），已跳过本次结算".to_owned();
+        card.incubation_last_error = err.clone();
+        return (0, false, err);
     }
 
+    card.incubation_last_error.clear();
     let mut peak_nav = card
         .incubation_log
         .iter()
         .map(|pt| pt.nav)
         .fold(1.0_f64, f64::max)
         .max(card.incubation_nav.max(1.0));
-    let mut advanced = 0u32;
     let was_crown = card.crown_verified;
     let was_proven = card.proven_30d;
 
-    for idx in pending_indices {
-        let prev_close = bars[idx - 1].close;
-        let close = bars[idx].close;
-        if prev_close <= 0.0 || close <= 0.0 {
-            continue;
-        }
-        // 昨日收盘生成的目标仓位决定今日真实涨跌收益（严格无未来函数）
-        let w = signals.get(idx - 1).copied().unwrap_or(0.0).clamp(0.0, 1.0);
-        let raw_ret = close / prev_close - 1.0;
-        let prev_w = card
-            .incubation_log
-            .last()
-            .map(|p| p.target_weight)
-            .unwrap_or(0.0);
-        let turnover_cost = (w - prev_w).abs() * 0.0008;
-        let strat_ret = w * raw_ret - turnover_cost;
-        let next_nav =
-            ((card.incubation_nav * (1.0 + strat_ret)).max(0.01) * 10000.0).round() / 10000.0;
-        card.incubation_nav = next_nav;
-        if next_nav > peak_nav {
-            peak_nav = next_nav;
-        }
-        let dd = ((next_nav / peak_nav - 1.0) * 100.0 * 100.0).round() / 100.0;
-        if dd < card.incubation_max_dd {
-            card.incubation_max_dd = dd;
-        }
-        card.incubation_days = card.incubation_days.saturating_add(1);
-        card.incubation_last_date = bars[idx].date.clone();
-        card.incubation_log.push(IncubationPoint {
-            date: bars[idx].date.clone(),
-            close,
-            target_weight: (w * 100.0).round() / 100.0,
-            daily_ret_pct: (strat_ret * 100.0 * 100.0).round() / 100.0,
-            nav: next_nav,
-            data_source: data_source.to_owned(),
-            signal_engine: signal_engine.to_owned(),
-        });
-        if card.incubation_log.len() > 30 {
-            let drain_n = card.incubation_log.len() - 30;
-            card.incubation_log.drain(0..drain_n);
-        }
-        advanced += 1;
+    // 昨日收盘生成的目标仓位决定今日真实涨跌收益（严格无未来函数）
+    let w = signals.get(idx - 1).copied().unwrap_or(0.0).clamp(0.0, 1.0);
+    let raw_ret = close / prev_close - 1.0;
+    let prev_w = card
+        .incubation_log
+        .last()
+        .map(|p| p.target_weight)
+        .unwrap_or(0.0);
+    let turnover_cost = (w - prev_w).abs() * 0.0008;
+    let strat_ret = w * raw_ret - turnover_cost;
+    let next_nav =
+        ((card.incubation_nav * (1.0 + strat_ret)).max(0.01) * 10000.0).round() / 10000.0;
+    card.incubation_nav = next_nav;
+    if next_nav > peak_nav {
+        peak_nav = next_nav;
+    }
+    let dd = ((next_nav / peak_nav - 1.0) * 100.0 * 100.0).round() / 100.0;
+    if dd < card.incubation_max_dd {
+        card.incubation_max_dd = dd;
+    }
+    card.incubation_days = card.incubation_days.saturating_add(1);
+    card.incubation_last_date = settle_ymd.clone();
+    if !wall_bj_date.is_empty() {
+        card.incubation_last_wall_date = wall_bj_date.to_owned();
+    }
+    card.incubation_log.push(IncubationPoint {
+        date: settle_ymd,
+        close,
+        target_weight: (w * 100.0).round() / 100.0,
+        daily_ret_pct: (strat_ret * 100.0 * 100.0).round() / 100.0,
+        nav: next_nav,
+        data_source: data_source.to_owned(),
+        signal_engine: signal_engine.to_owned(),
+    });
+    if card.incubation_log.len() > 30 {
+        let drain_n = card.incubation_log.len() - 30;
+        card.incubation_log.drain(0..drain_n);
     }
 
-    if card.incubation_days >= 30 && card.incubation_max_dd >= -12.0 {
+    let all_30_official = is_official_incubation_source(data_source)
+        && card.incubation_log.len() >= 30
+        && card
+            .incubation_log
+            .iter()
+            .rev()
+            .take(30)
+            .all(|pt| is_official_incubation_source(&pt.data_source));
+
+    if card.incubation_days >= 30 && card.incubation_max_dd >= -12.0 && all_30_official {
         if card.tier == "SSS" {
             card.crown_verified = true;
             card.proven_30d = true;
@@ -402,23 +531,33 @@ pub(super) fn advance_card_incubation_with_bars_tagged(
     }
     let newly_crowned = !was_crown && card.crown_verified;
     let newly_proven = !was_proven && card.proven_30d && !newly_crowned;
+    let byod_suffix = if !is_official_incubation_source(data_source)
+        || card
+            .incubation_log
+            .iter()
+            .any(|pt| !is_official_incubation_source(&pt.data_source))
+    {
+        "（含本地 BYOD 自备行情记录，仅作本地净值跟踪，不计入官方 30 日实证与王冠加冕）"
+    } else {
+        ""
+    };
     let msg = if newly_crowned {
         format!(
-            "👑 恭喜！「{}」已完成 {} 个真实交易日盘后试炼且回撤守住红线，正式加冕王冠 SSS！",
+            "👑 恭喜！「{}」已完成 {} 个官方真实交易日盘后试炼且回撤守住红线，正式加冕王冠 SSS！",
             card.name, card.incubation_days
         )
     } else if newly_proven {
         format!(
-            "🏅 恭喜！「{}」已完成 {} 个真实交易日盘后试炼且回撤守住红线，正式获得 30 日实证徽章！",
+            "🏅 恭喜！「{}」已完成 {} 个官方真实交易日盘后试炼且回撤守住红线，正式获得 30 日实证徽章！",
             card.name, card.incubation_days
         )
     } else {
         format!(
-            "✓ 已完成 {} 盘后真实结算（累计 {}/30 交易日 · 孵化净值 {:.4}）",
-            card.incubation_last_date, card.incubation_days, card.incubation_nav
+            "✓ 已完成 {} 盘后真实结算（累计 {}/30 交易日 · 孵化净值 {:.4}）{}",
+            card.incubation_last_date, card.incubation_days, card.incubation_nav, byod_suffix
         )
     };
-    (advanced, newly_crowned, msg)
+    (1, newly_crowned, msg)
 }
 
 /// 零替身真实盘后孵化结算：
@@ -1088,6 +1227,7 @@ pub(super) async fn post_import_strategy_card(
         incubation_nav: 1.0,
         incubation_max_dd: 0.0,
         incubation_last_date: String::new(),
+        incubation_last_wall_date: String::new(),
         incubation_log: vec![],
         crown_verified: false,
         proven_30d: false,
@@ -1448,6 +1588,7 @@ pub(super) async fn post_fuse_strategies(
             incubation_nav: 1.0,
             incubation_max_dd: 0.0,
             incubation_last_date: String::new(),
+            incubation_last_wall_date: String::new(),
             incubation_log: vec![],
             crown_verified: false,
             proven_30d: false,
@@ -1724,6 +1865,7 @@ pub(super) async fn post_import_community_card(
                 incubation_nav: 1.0,
                 incubation_max_dd: 0.0,
                 incubation_last_date: String::new(),
+                incubation_last_wall_date: String::new(),
                 incubation_log: vec![],
                 crown_verified: false,
                 proven_30d: false,

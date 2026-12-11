@@ -1,7 +1,7 @@
-# 第三方配置来源
+# 第三方开源资源与许可证声明
 
-`news-sources.json` 的公开 RSS 源目录改编自 investment-news，MIT 许可，版本 ae793f69e738752060397929a712041d9eab75a3。`industries.json` 研究主题名称、描述与环节框架改编自 Vibe-Research，MIT 许可，版本 d643728e79b955dfdcdcd8b0dd362bd7c90c35c8；已移除原仓库校验状态标签，不将框架当作本项目已核验事实。
-
-上述开源许可原文分别保留在 `investment-news-LICENSE` 和 `vibe-research-LICENSE`。许可适用于对应开源配置，不表示获得其所列新闻出版物的全文转载许可。本项目默认使用公开标题、短摘要和原文链接。
-
-SparkData 开放市场数据目录与接口定义均在运行时动态同步自 `https://spark-data.cn/v1/catalog/*`，实际字段与权限以在线响应为准。
+1. **内嵌离线字体（100% 本地打包，零外网 CDN 请求）**：
+   - `NotoSansSC.ttf` 与 `NotoEmoji.ttf`：来自 Google Noto Fonts 项目，采用 **SIL Open Font License 1.1（OFL-1.1）** 开源许可；
+   - `DejaVuSans.ttf` 与 `DejaVuSansMono.ttf`：来自 DejaVu Fonts 项目（基于 Bitstream Vera Fonts），采用 **Bitstream Vera / DejaVu Free License** 开源许可。
+2. **公开接口目录运行时同步**：
+   - SparkData 开放市场数据目录与接口定义均在运行时按需同步自 `https://spark-data.cn/v1/catalog/*`，实际字段与订阅权限以在线响应为准。
