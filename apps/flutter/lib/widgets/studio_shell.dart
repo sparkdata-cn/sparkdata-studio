@@ -916,7 +916,12 @@ class StudioShell extends StatelessWidget {
           ],
           RichText(
             text: TextSpan(
-              style: TextStyle(fontFamily: 'NotoSansSC', fontSize: 11.6, color: textColor),
+              style: TextStyle(
+                fontFamily: 'NotoSansSC',
+                fontFamilyFallback: kStudioFontFallback,
+                fontSize: 11.6,
+                color: textColor,
+              ),
               children: [
                 if (prefix != null) TextSpan(text: prefix),
                 TextSpan(

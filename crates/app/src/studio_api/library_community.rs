@@ -594,6 +594,7 @@ pub(super) async fn incubate_single_card_live(
         }
         let mut raw_series = Vec::new();
         let mut eff_ds: &'static str = "sparkdata_authenticated";
+        let mut any_byod = false;
         for usym in universe_syms.iter().take(8) {
             let (b_opt, ds) = fetch_symbol_daily_bars(state, usym, 180, 15).await;
             let Some(b) = b_opt.filter(|v| v.len() >= 15 && ds != "synthetic_demo") else {
@@ -603,8 +604,12 @@ pub(super) async fn incubate_single_card_live(
                 card.incubation_last_error = err.clone();
                 return (0, false, err, ds);
             };
+            any_byod |= ds == "local_byod";
             eff_ds = ds;
             raw_series.push((usym.clone(), usym.clone(), b));
+        }
+        if any_byod {
+            eff_ds = "local_byod";
         }
         let (_, _, aligned) = studio_backtest::align_universe_bars(raw_series);
         let common_len = aligned.first().map(|(_, b)| b.len()).unwrap_or(0);

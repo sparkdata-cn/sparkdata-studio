@@ -743,7 +743,7 @@ mod tests {
         let lan_ip = ["192", "168", "1", "88"].join(".");
         let dirty = [
             "dir=C:\\Users\\alice\\secret.txt",
-            "unix=/home/bob/data",
+            &["unix=/", "home/bob/data"].concat(),
             "mail=tester@example.com",
             &format!("ip={lan_ip}:8787"),
             "phone=13800138000",

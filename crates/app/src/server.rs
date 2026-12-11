@@ -496,6 +496,34 @@ pub(crate) async fn try_focus_existing_instance(port: u16, open_browser: bool) -
     true
 }
 
+async fn serve_dir_offline_font_fallback(dir: PathBuf, tail: String) -> Response {
+    let lower = tail.to_ascii_lowercase();
+    let rel = if lower.contains("emoji") {
+        "assets/assets/fonts/NotoEmoji.ttf"
+    } else if lower.contains("mono") {
+        "assets/assets/fonts/DejaVuSansMono.ttf"
+    } else if lower.contains("symbol") {
+        "assets/assets/fonts/DejaVuSans.ttf"
+    } else {
+        "assets/assets/fonts/NotoSansSC.ttf"
+    };
+    let candidate = dir.join(rel);
+    let target = if candidate.is_file() {
+        candidate
+    } else {
+        dir.join("assets/assets/fonts/NotoSansSC.ttf")
+    };
+    match tokio::fs::read(&target).await {
+        Ok(bytes) => {
+            let mut resp = (StatusCode::OK, bytes).into_response();
+            resp.headers_mut()
+                .insert(header::CONTENT_TYPE, HeaderValue::from_static("font/ttf"));
+            resp
+        }
+        Err(_) => (StatusCode::NOT_FOUND, "local fallback font not found").into_response(),
+    }
+}
+
 async fn serve_dir_index_with_token(dir: PathBuf, token: Arc<String>) -> Response {
     let index_path = dir.join("index.html");
     match tokio::fs::read_to_string(&index_path).await {
@@ -602,6 +630,7 @@ pub async fn serve_with_lifecycle(
             let label = format!("external directory ({})", dir.display());
             let dir_root = dir.clone();
             let dir_idx = dir.clone();
+            let dir_font = dir.clone();
             let tok_root = session_token.clone();
             let tok_idx = session_token.clone();
             (
@@ -613,6 +642,14 @@ pub async fn serve_with_lifecycle(
                     .route(
                         "/index.html",
                         get(move || serve_dir_index_with_token(dir_idx.clone(), tok_idx.clone())),
+                    )
+                    .route(
+                        "/assets/fonts/offline-fallback/{*tail}",
+                        get(
+                            move |axum::extract::Path(tail): axum::extract::Path<String>| {
+                                serve_dir_offline_font_fallback(dir_font.clone(), tail)
+                            },
+                        ),
                     )
                     .fallback_service(ServeDir::new(dir).append_index_html_on_directories(true)),
                 label,
@@ -639,6 +676,7 @@ pub async fn serve_with_lifecycle(
             let label = format!("directory ({})", fallback_dir.display());
             let dir_root = fallback_dir.clone();
             let dir_idx = fallback_dir.clone();
+            let dir_font = fallback_dir.clone();
             let tok_root = session_token.clone();
             let tok_idx = session_token.clone();
             (
@@ -650,6 +688,14 @@ pub async fn serve_with_lifecycle(
                     .route(
                         "/index.html",
                         get(move || serve_dir_index_with_token(dir_idx.clone(), tok_idx.clone())),
+                    )
+                    .route(
+                        "/assets/fonts/offline-fallback/{*tail}",
+                        get(
+                            move |axum::extract::Path(tail): axum::extract::Path<String>| {
+                                serve_dir_offline_font_fallback(dir_font.clone(), tail)
+                            },
+                        ),
                     )
                     .fallback_service(
                         ServeDir::new(fallback_dir).append_index_html_on_directories(true),

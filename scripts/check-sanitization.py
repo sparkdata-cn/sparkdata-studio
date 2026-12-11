@@ -63,7 +63,7 @@ RULES: list[tuple[str, re.Pattern[str]]] = [
     (
         "developer_local_path",
         re.compile(
-            r"/Users/[A-Za-z0-9._-]+|C:\\Users\\[A-Za-z0-9._-]+|/mnt/[a-z]/[A-Za-z0-9._-]+",
+            r"/Users/[A-Za-z0-9._-]+|/home/[A-Za-z0-9._-]+/|C:\\Users\\[A-Za-z0-9._-]+|/mnt/[a-z]/[A-Za-z0-9._-]+",
             re.IGNORECASE,
         ),
     ),
@@ -89,7 +89,8 @@ RAW_WIRE_VOCAB_RE = re.compile(
     r"\b(stockObject|indexObject|finStatementSubject|fundObject|"
     r"conceptObject|industryObject|limitUp|dragonTiger|marginObject|holderObject|"
     r"forecastObject|dividendObject|repurchaseObject|pledgeObject|blockTrade|"
-    r"stk_limit|daily_basic|fina_indicator)\b"
+    r"stk_limit|daily_basic|fina_indicator)\b",
+    re.IGNORECASE,
 )
 
 IPV4_RE = re.compile(r"(?<![0-9.])(\d{1,3}(?:\.\d{1,3}){3})(?![0-9.])")
@@ -160,6 +161,22 @@ def main() -> int:
             continue
         scanned += 1
         violations.extend(scan_file(path, rel))
+
+    # 额外对 dist/ 预编译单二进制制品（若存在）执行字节级本机路径与镜像指纹零泄露扫描
+    dist_dir = ROOT / "dist"
+    bin_leak_re = re.compile(
+        r"/home/[A-Za-z0-9._-]+/|/Users/[A-Za-z0-9._-]+/|C:\\Users\\[A-Za-z0-9._-]+|/mnt/[a-z]/[A-Za-z0-9._-]+|rsproxy\.cn",
+        re.IGNORECASE,
+    )
+    if dist_dir.is_dir():
+        for bin_path in sorted(dist_dir.rglob("sparkdata-studio*")):
+            if not bin_path.is_file() or bin_path.suffix.lower() in {".txt", ".md", ".zip", ".gz", ".bak"}:
+                continue
+            raw_latin1 = bin_path.read_bytes().decode("latin1")
+            m = bin_leak_re.search(raw_latin1)
+            if m:
+                rel_bin = bin_path.relative_to(ROOT)
+                violations.append(f"{rel_bin} [binary_local_path_leak:{m.group(0)}]")
 
     if violations:
         print(f"SANITIZATION FAILED: {len(violations)} violation(s) found across {scanned} files:", file=sys.stderr)

@@ -47,8 +47,21 @@ $NativeCargo = Get-Command cargo -ErrorAction SilentlyContinue
 if ($NativeCargo) {
     Push-Location $RepoRoot
     try {
+        $CargoHomeWin = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
+        $RustupHomeWin = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
+        $RemapFlags = @(
+            "--remap-path-prefix=$RepoRoot=/sparkdata-studio",
+            "--remap-path-prefix=$RustupHomeWin=/rustup",
+            "--remap-path-prefix=$CargoHomeWin=/cargo"
+        )
+        $RegSrcWin = Join-Path $CargoHomeWin "registry\src"
+        if (Test-Path $RegSrcWin) {
+            foreach ($d in Get-ChildItem -Directory $RegSrcWin) {
+                $RemapFlags += "--remap-path-prefix=$($d.FullName)=/cargo/src"
+            }
+        }
         $env:SPARKDATA_EMBED_WEB = "1"
-        $env:RUSTFLAGS = "--remap-path-prefix=$RepoRoot=/sparkdata-studio"
+        $env:RUSTFLAGS = ($RemapFlags -join " ")
         if ($DebugBuild) {
             & cargo build @FeatureArgs --bin sparkdata-studio
         } else {
@@ -70,7 +83,17 @@ if ($NativeCargo) {
 set -e
 export PATH="${ExtraBin}`$HOME/.cargo/bin:`$PATH"
 export SPARKDATA_EMBED_WEB=1
-export RUSTFLAGS='--remap-path-prefix=$WslRepo=/sparkdata-studio'
+CARGO_DIR="`${CARGO_HOME:-`$HOME/.cargo}"
+RUSTUP_DIR="`${RUSTUP_HOME:-`$HOME/.rustup}"
+REMAP_FLAGS="--remap-path-prefix=$WslRepo=/sparkdata-studio --remap-path-prefix=`$RUSTUP_DIR=/rustup --remap-path-prefix=`$CARGO_DIR=/cargo"
+if [ -d "`$CARGO_DIR/registry/src" ]; then
+  for reg_sub in "`$CARGO_DIR/registry/src"/*; do
+    if [ -d "`$reg_sub" ]; then
+      REMAP_FLAGS="`$REMAP_FLAGS --remap-path-prefix=`$reg_sub=/cargo/src"
+    fi
+  done
+fi
+export RUSTFLAGS="`$REMAP_FLAGS"
 export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc
 export CC_x86_64_pc_windows_gnu=x86_64-w64-mingw32-gcc
 export CXX_x86_64_pc_windows_gnu=x86_64-w64-mingw32-g++
@@ -147,6 +170,22 @@ if ($CargoTomlText -match '(?m)^version\s*=\s*"([^"]+)"') {
     }
     Write-Host "Verified binary version: $ActualVer" -ForegroundColor Cyan
 }
+
+# 字节级扫描打包二进制：强制阻断任何本机个人用户路径（/home/<user>、C:\Users\<user>、/mnt/<drive>）或本地镜像源指纹残留
+$BinTextLatin1 = [System.Text.Encoding]::GetEncoding("ISO-8859-1").GetString([System.IO.File]::ReadAllBytes($TargetExe))
+$LeakPatterns = @(
+    '/home/[A-Za-z0-9._-]+/',
+    'C:\\Users\\[A-Za-z0-9._-]+',
+    '/mnt/[a-z]/[A-Za-z0-9._-]+',
+    'rsproxy\.cn'
+)
+foreach ($pat in $LeakPatterns) {
+    $m = [regex]::Match($BinTextLatin1, $pat, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+    if ($m.Success) {
+        throw "SECURITY BLOCK: Packaged binary leaked local developer path/mirror pattern '$pat' (matched: '$($m.Value)')"
+    }
+}
+Write-Host "Verified binary path sanitization: 0 local developer path leaks" -ForegroundColor Cyan
 
 Write-Host "Done! Standalone desktop package ready at: $OutDir\sparkdata-studio.exe" -ForegroundColor Green
 Write-Host "Double-click sparkdata-studio.exe to launch native desktop window (or pass --browser for system browser mode)." -ForegroundColor Green
