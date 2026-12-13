@@ -763,7 +763,7 @@ class _SettingsPageState extends State<SettingsPage> {
                               ),
                               const SizedBox(height: 5),
                               Text(
-                                '${ds['detail']} · 免费注册领取的 SPARKDATA_API_KEY 解锁基础行情全市场历史日线，进阶模块按需订阅解锁（实时资费见官网） · 凭据存于${s.secretStorageLabel}',
+                                '${ds['detail']} · 免费版 API Key（https://spark-data.cn/auth?mode=signup）解锁基础行情全市场历史日线，其余 7 大模块按需订阅（https://spark-data.cn/plans） · 凭据存于${s.secretStorageLabel}',
                                 style: TextStyle(fontSize: 11.4, color: dsTone == 'red' ? p.coral : p.textMuted),
                               ),
                               const SizedBox(height: 10),

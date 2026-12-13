@@ -771,9 +771,11 @@ mod server_security_tests {
     #[test]
     fn browser_url_validator_blocks_non_http_and_injection_chars_while_keeping_query_ampersands() {
         assert_eq!(
-            validate_safe_external_http_url("https://spark-data.cn/plans?tier=pro&from=studio")
-                .as_deref(),
-            Some("https://spark-data.cn/plans?tier=pro&from=studio")
+            validate_safe_external_http_url(
+                "https://spark-data.cn/plans?from=studio&module=financial"
+            )
+            .as_deref(),
+            Some("https://spark-data.cn/plans?from=studio&module=financial")
         );
         assert!(validate_safe_external_http_url("http://127.0.0.1:8787").is_some());
         assert!(validate_safe_external_http_url("file:///C:/Windows/System32/calc.exe").is_none());

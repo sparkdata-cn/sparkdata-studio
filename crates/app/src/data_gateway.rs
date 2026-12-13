@@ -486,10 +486,11 @@ async fn request_inner(
         })?;
         let status = response.status();
         if status == StatusCode::NOT_MODIFIED
-            && let Some((_, mut cached)) = cached_etag {
-                cached["local_scope"] = coverage(path, query, &cached)?;
-                return Ok(cached);
-            }
+            && let Some((_, mut cached)) = cached_etag
+        {
+            cached["local_scope"] = coverage(path, query, &cached)?;
+            return Ok(cached);
+        }
         let response_etag = response
             .headers()
             .get("etag")
@@ -513,52 +514,7 @@ async fn request_inner(
             Err(_) => Value::Null,
         };
         if !status.is_success() {
-            let problem_code = raw["code"].as_str().unwrap_or("");
-            let err = if problem_code == "feature_not_purchased" || problem_code == "module_not_subscribed" {
-                AppError::new(
-                    StatusCode::FORBIDDEN,
-                    "market_feature_not_purchased",
-                    "当前 API Key 未开通该数据模块，请在 https://spark-data.cn/plans 查看对应模块权限",
-                )
-            } else if problem_code == "not_in_free_pool" {
-                AppError::new(
-                    StatusCode::FORBIDDEN,
-                    "not_in_free_pool",
-                    "该标的不在免 Key 公开预览白名单内；请前往 https://spark-data.cn/auth?mode=signup 免费领取 API Key 解锁全市场直查",
-                )
-            } else if problem_code == "free_quota_exceeded" || status == StatusCode::TOO_MANY_REQUESTS {
-                AppError::new(
-                    StatusCode::TOO_MANY_REQUESTS,
-                    if problem_code == "free_quota_exceeded" { "free_quota_exceeded" } else { "market_http_429" },
-                    &format!("当前触发频率或匿名预览额度限制，请至少等待 {retry_after} 秒后再试；注册免费 API Key 可切换为账号维度配额"),
-                )
-            } else if status == StatusCode::UNAUTHORIZED {
-                AppError::new(
-                    StatusCode::UNAUTHORIZED,
-                    "market_http_401",
-                    "API Key 无效、已过期或已吊销，请在设置页更新密钥",
-                )
-            } else if status == StatusCode::FORBIDDEN {
-                AppError::new(
-                    StatusCode::FORBIDDEN,
-                    "market_http_403",
-                    "当前账号暂无该接口访问权限，请检查模块订阅状态",
-                )
-            } else if status == StatusCode::BAD_REQUEST {
-                AppError::new(
-                    StatusCode::BAD_REQUEST,
-                    "market_http_400",
-                    raw["detail"]
-                        .as_str()
-                        .unwrap_or("请求参数不符合接口契约，请检查标的代码与日期格式"),
-                )
-            } else {
-                AppError::new(
-                    StatusCode::BAD_GATEWAY,
-                    &format!("market_http_{}", status.as_u16()),
-                    "市场资料暂未取得，请稍后重试或查看资料状态",
-                )
-            };
+            let err = classify_market_http_error(status, &raw, retry_after);
             return Err(FetchFailure {
                 error: err,
                 retry_after,
@@ -699,4 +655,107 @@ async fn backup(State(state): State<AppState>) -> Result<Json<Value>, AppError> 
         .unwrap_or("runtime.sqlite3")
         .to_owned();
     state.config.data_runtime.store.run(move|db|{db.execute("VACUUM INTO ?1",[path.to_string_lossy().into_owned()]).map_err(|_|data_store::failure())?;Ok(Json(json!({"path":format!("runtime-backups/{file_name}"),"scope":"cache_jobs_watch_and_agent","notice":"已备份本机缓存、研究任务、盯盘记录、助手对话和本机记忆。API 密钥与 Webhook 凭据不在此备份中；报告、资料凭证和私人账本需另行备份。"})))}).await
+}
+
+fn classify_market_http_error(status: StatusCode, raw: &Value, retry_after: i64) -> AppError {
+    let problem_code = raw["code"].as_str().unwrap_or("");
+    if problem_code == "feature_not_purchased" || problem_code == "module_not_subscribed" {
+        let mod_label = raw["module"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .and_then(crate::catalog_sync::module_name_zh);
+        let msg = match mod_label {
+            Some(name) => format!(
+                "当前 API Key 未开通「{name}」数据模块，请在 https://spark-data.cn/plans 查看对应模块权限"
+            ),
+            None => {
+                "当前 API Key 未开通该数据模块，请在 https://spark-data.cn/plans 查看对应模块权限"
+                    .to_owned()
+            }
+        };
+        AppError::new(StatusCode::FORBIDDEN, "market_feature_not_purchased", &msg)
+    } else if problem_code == "not_in_free_pool" {
+        AppError::new(
+            StatusCode::FORBIDDEN,
+            "not_in_free_pool",
+            "该标的不在免 Key 公开预览白名单内；请前往 https://spark-data.cn/auth?mode=signup 免费领取 API Key 解锁全市场直查",
+        )
+    } else if problem_code == "free_quota_exceeded" || status == StatusCode::TOO_MANY_REQUESTS {
+        AppError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            if problem_code == "free_quota_exceeded" {
+                "free_quota_exceeded"
+            } else {
+                "market_http_429"
+            },
+            &format!(
+                "当前触发频率或匿名预览额度限制，请至少等待 {retry_after} 秒后再试；注册免费 API Key 可切换为账号维度配额"
+            ),
+        )
+    } else if status == StatusCode::UNAUTHORIZED {
+        AppError::new(
+            StatusCode::UNAUTHORIZED,
+            "market_http_401",
+            "API Key 无效、已过期或已吊销，请在设置页更新密钥",
+        )
+    } else if status == StatusCode::FORBIDDEN {
+        AppError::new(
+            StatusCode::FORBIDDEN,
+            "market_http_403",
+            "当前账号暂无该接口访问权限，请检查模块订阅状态",
+        )
+    } else if status == StatusCode::BAD_REQUEST {
+        AppError::new(
+            StatusCode::BAD_REQUEST,
+            "market_http_400",
+            raw["detail"]
+                .as_str()
+                .unwrap_or("请求参数不符合接口契约，请检查标的代码与日期格式"),
+        )
+    } else {
+        AppError::new(
+            StatusCode::BAD_GATEWAY,
+            &format!("market_http_{}", status.as_u16()),
+            "市场资料暂未取得，请稍后重试或查看资料状态",
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn public_path_allows_catalog_and_pricing_endpoints() {
+        assert!(is_public_path("/v1/catalog/modules"));
+        assert!(is_public_path("/v1/catalog/operations"));
+        assert!(is_public_path("/v1/catalog/operations/AShareTickQuote"));
+        assert!(is_public_path("/v1/billing/pricing"));
+        assert!(!is_public_path("/v1/data/operations/FinancialStatement"));
+    }
+
+    #[test]
+    fn error_mapper_guides_module_not_subscribed_and_signup_urls() {
+        let mod_err = classify_market_http_error(
+            StatusCode::FORBIDDEN,
+            &json!({"code": "module_not_subscribed", "module": "financial"}),
+            30,
+        );
+        assert_eq!(mod_err.code, "market_feature_not_purchased");
+        assert!(mod_err.message.contains("财务与基本面"));
+        assert!(mod_err.message.contains("https://spark-data.cn/plans"));
+
+        let free_err = classify_market_http_error(
+            StatusCode::FORBIDDEN,
+            &json!({"code": "not_in_free_pool"}),
+            30,
+        );
+        assert_eq!(free_err.code, "not_in_free_pool");
+        assert!(
+            free_err
+                .message
+                .contains("https://spark-data.cn/auth?mode=signup")
+        );
+    }
 }

@@ -1083,10 +1083,11 @@ void main() {
     expect(find.textContaining('单日亏损超2%停止开新仓'), findsOneWidget);
     expect(find.textContaining('预览注入 AI 的完整宪法上下文'), findsOneWidget);
 
-    // 4. 数据枢纽页：BYOD 本地行情挂载卡片且零写死人民币月费
+    // 4. 数据枢纽页：BYOD 本地行情挂载卡片、SDK 0.3.0 指引且零写死人民币月费
     store.selectNav(1);
     await tester.pump(const Duration(milliseconds: 200));
     expect(find.textContaining('本地自有行情挂载（BYOD · CSV / Parquet）'), findsOneWidget);
+    expect(find.text('pip install sparkdata>=0.3.0'), findsOneWidget);
     expect(find.textContaining('+¥15/月'), findsNothing);
     expect(find.textContaining('+¥39/月'), findsNothing);
 

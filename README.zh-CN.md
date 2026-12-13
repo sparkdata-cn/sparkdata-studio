@@ -22,7 +22,7 @@ SparkData Studio 将 **单二进制 Rust 本地撮合引擎**、**零黑框原�
 - **📜 我的个人交易宪法（一等公民硬约束）**：结构化沉淀个人实盘参考本金、总账户最大回撤红线、单票仓位上限、ST / 北交所 / 次新股排除开关、自定义禁买黑名单与实战踩坑铁律；全自动编译注入所有 AI 提示词（真替换 `{{交易宪法}}` / `{{风控红线}}` / `{{市场规则}}`），并在回测、影子盘调仓与终端导出脚手架中作为硬护栏生效。
 - **诚实三层数据梯度 + 本地 BYOD（`CSV / Parquet`）开放兼容**：
   - **免 Key 公开预览**：开箱直连 11 只 A 股公开白名单近期日线（约 60 根交易日 K 线，因样本跨度较短最高封顶 `B` 级体验卡）并浏览现网 **8 大模块 / 197 个在售接口**目录；
-  - **免费注册基础版（¥0）与按需进阶模块**：填入官网免费注册的 `SPARKDATA_API_KEY` 即解锁 **`basic` 基础行情模块**（全市场 A 股显式复权长周期历史日线，`20 req/min`、单批 `20` 标的，满足 `≥ 180` 根日线三段盲测门槛）；按需订阅 `financial`、`valuation`、`index_sector`、`capital`、`fund`、`research`、`intraday` 模块后解锁严格按公告披露日（`< bar.date`）对齐的 PIT 因子注入（实时资费以官网为准）；
+  - **免费版 API Key（¥0）与按需模块订阅**：前往 [官网注册](https://spark-data.cn/auth?mode=signup) 领取免费 `SPARKDATA_API_KEY` 即解锁 **`basic` 基础行情模块**（全市场 A 股显式复权长周期历史日线，`20 req/min`、单批 `20` 标的，满足 `≥ 180` 根日线三段盲测门槛）；其余 7 大模块（`financial`、`index_sector`、`capital`、`valuation`、`fund`、`research`、`intraday`）可在 [订阅方案页](https://spark-data.cn/plans) 按需订阅以解锁严格按公告披露日（`< bar.date`）对齐的 PIT 因子注入（实时资费以官网 `GET /v1/billing/pricing?view=current` 为准）；
   - **本地自有行情挂载（BYOD）**：支持在「数据枢纽」直接挂载或导入本机离线 `CSV / Parquet` 日线文件，零云端账号绑定亦可跑通完整策略沙箱与交易宪法闭环。
 - **按「证据强度」授勋的 6 阶认证体系 & 零静默降级**：
   - **A 股全板块真实撮合（`ashare_rules` + `rust_decimal`）**：`i-1` 收盘出信号、`i` 开盘成交，完整覆盖主板 `10%`、主板 ST/*ST `5%`、创业板 `300/301` 与科创板 `688/689` `20%`、北交所 `30%` 涨跌停，全代码段场内 ETF（`51/56/58/15/16`）免征卖出印花税，统一采用 `244` 交易日年化基数；
@@ -87,7 +87,7 @@ bash scripts/package-single-binary.sh
 | [模型预设、环境变量与凭据保护](docs/settings.md) | 1～8 个大模型热插拔、三态连通测试、Webhook 通知与防网盘同步建议 |
 | [社区配方投稿指南](docs/COMMUNITY_CARDS.md) | `.sdcard.json` 零泄露脱敏导出与开源研究配方共享契约 |
 | [本地研发与门禁指南](docs/development.md) | 前后端本地构建、双平台单测与 `check-sanitization.py` 门禁 |
-| [SparkData 官网](https://spark-data.cn) / [sparkdata-examples](https://github.com/sparkdata-cn/sparkdata-examples) | 在线数据目录、`/llms.txt` 机器契约与官方零依赖 Python SDK 示例 |
+| [SparkData 官网](https://spark-data.cn) / [sparkdata-examples](https://github.com/sparkdata-cn/sparkdata-examples) | 在线数据目录、`/llms.txt` 机器契约与官方零依赖 Python SDK（`sparkdata 0.3.0`）示例 |
 
 ## 免责声明
 

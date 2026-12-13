@@ -27,14 +27,14 @@ SparkData Studio 采用**本地优先（Local-First）单机双层架构**，全
        (https://spark-data.cn 或离线 CSV)     (热插拔增删、真实连通测试与宪法上下文强制注入)
 ```
 
-## 2. 免 Key 公开预览、免费基础版、进阶模块与本地 BYOD
+## 2. 免 Key 公开预览、免费版 API Key、按需模块与本地 BYOD
 
 - **免 Key 公开预览模式（`public_preview`）**：本机未配置 `SPARKDATA_API_KEY` 时，自动走公开免登通道：
   - `GET /v1/public/instruments` 与 `GET /v1/public/klines/daily`：开放 **11 只 A 股白名单标的近期日线（每只约 60 根交易日 K 线）**，支持内存 `ETag` / `If-None-Match` 缓存；因样本跨度较短，免 Key 体验回测最高封顶 `B` 级体验卡；
-  - `GET /v1/catalog/modules`，实时展示 SparkData 全站开放的 **8 大模块 / 197 个在售结构化接口**目录。
-- **免费注册基础模式与按需订阅进阶模块（`authenticated`）**：
-  - 在官网注册获取免费 `SPARKDATA_API_KEY`（¥0）填入设置页后，解锁 **`basic` 基础行情模块**（全市场 A 股与指数显式复权长周期历史日线、证券基础资料、停复牌与交易日历，账号级 `20 req/min`、单批 `20` 标的），满足 `≥ 180` 根日线的三段盲测与 `A / S` 级评审门槛；
-  - 按需订阅 `financial`（财务报表与公告日 PIT 指标）、`valuation`（估值与历史分位）、`index_sector`（指数权重与申万 SW2021 行业）、`capital`（资金流与筹码）、`fund`（公募与 ETF）、`research`（一致预期与评级）、`intraday`（日内分时行情）后，可进一步解锁多模块因果 PIT 注入与深度研报切片（实时资费与配额以官网 `GET /v1/billing/pricing` 为准）。
+  - `GET /v1/catalog/modules` 与 `GET /v1/billing/pricing?view=current`，实时展示 SparkData 全站开放的 **8 大模块 / 197 个在售结构化接口**目录与官方模块名称。
+- **免费版 API Key 与按需模块订阅（`authenticated`）**：
+  - 在 [官网注册页](https://spark-data.cn/auth?mode=signup) 获取免费 `SPARKDATA_API_KEY`（¥0）填入设置页后，解锁 **`basic` 基础行情模块**（全市场 A 股与指数显式复权长周期历史日线、证券基础资料、停复牌与交易日历，账号级 `20 req/min`、单批 `20` 标的），满足 `≥ 180` 根日线的三段盲测与 `A / S` 级评审门槛；
+  - 在 [订阅方案页](https://spark-data.cn/plans) 按需订阅其余 7 大模块——5 个标准模块 `financial`（财务与基本面）、`index_sector`（指数与板块）、`capital`（资金与交易）、`valuation`（估值与因子）、`fund`（基金与 ETF）及 2 个进阶模块 `research`（一致预期与评级）、`intraday`（日内分时行情）后，可进一步解锁多模块因果 PIT 注入与深度研报切片（实时资费与配额以官网 `GET /v1/billing/pricing?view=current` 为准；同源官方 Python SDK 为 `sparkdata 0.3.0`）。
 - **本地自有行情挂载（`local_byod`）**：支持直接挂载或上传本机离线标准 `CSV / Parquet` 日线文件，不绑定云端账号即可在本地完整运行交易宪法、Python 沙箱回测、证据验印与交割单复盘。
 
 ## 3. 安全边界（Security-by-Default）

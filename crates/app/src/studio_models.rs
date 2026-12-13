@@ -1089,7 +1089,7 @@ pub fn default_attributions() -> Vec<AttributionLog> {
     Vec::new()
 }
 
-/// 8 大现网已上线 SparkData 官方模块能力矩阵（1:1 对齐现网 `/v1/catalog/modules` 与 `/v1/billing/pricing`：8 模块 / 197 接口）。
+/// 8 大现网已上线 SparkData 官方模块能力矩阵（1:1 对齐现网 `/v1/catalog/modules` 与 `/v1/billing/pricing?view=current`：8 模块 / 197 接口）。
 /// 免 Key 体验仅包含免费版 `basic`（基础行情 27 接口）；其余 7 大模块需填入有效 SparkData API Key 并开通对应权限后方可启用采集。
 pub fn sparkdata_module_catalog(
     authenticated: bool,
@@ -1124,7 +1124,7 @@ pub fn sparkdata_module_catalog(
             name: "财务与基本面",
             default_ops: 41,
             free_included: false,
-            tier_label: "进阶模块",
+            tier_label: "标准模块",
             price_hint: "按需订阅解锁（实时资费以官网为准）",
             desc: "资产负债/利润/现金流三表与公告披露日 PIT 无前视对齐",
         },
@@ -1134,7 +1134,7 @@ pub fn sparkdata_module_catalog(
             name: "指数与板块",
             default_ops: 35,
             free_included: false,
-            tier_label: "进阶模块",
+            tier_label: "标准模块",
             price_hint: "按需订阅解锁（实时资费以官网为准）",
             desc: "宽基指数历史成分权重、申万 SW2021 行业与概念板块",
         },
@@ -1144,7 +1144,7 @@ pub fn sparkdata_module_catalog(
             name: "资金与交易",
             default_ops: 14,
             free_included: false,
-            tier_label: "进阶模块",
+            tier_label: "标准模块",
             price_hint: "按需订阅解锁（实时资费以官网为准）",
             desc: "个股/行业/概念资金流向、融资融券、龙虎榜与股东筹码",
         },
@@ -1154,7 +1154,7 @@ pub fn sparkdata_module_catalog(
             name: "估值与因子",
             default_ops: 12,
             free_included: false,
-            tier_label: "进阶模块",
+            tier_label: "标准模块",
             price_hint: "按需订阅解锁（实时资费以官网为准）",
             desc: "PE-TTM / PB / PS / 股息率历史分位与波动率风格因子",
         },
@@ -1164,7 +1164,7 @@ pub fn sparkdata_module_catalog(
             name: "基金与 ETF",
             default_ops: 50,
             free_included: false,
-            tier_label: "进阶模块",
+            tier_label: "标准模块",
             price_hint: "按需订阅解锁（实时资费以官网为准）",
             desc: "公募基金与场内 ETF 净值、份额、折溢价及重仓明细",
         },

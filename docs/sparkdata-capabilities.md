@@ -1,16 +1,16 @@
 # SparkData 数据能力、市场规则与 BYOD 数据口径规范
 
-SparkData Studio 与 [SparkData 开放平台](https://spark-data.cn) 协同工作，模块目录在运行时同步自 `https://spark-data.cn/v1/catalog/modules`，同时原生支持挂载用户本机离线 `CSV / Parquet` 行情文件（BYOD）。
+SparkData Studio 与 [SparkData 开放平台](https://spark-data.cn) 协同工作，模块目录在运行时同步自 `https://spark-data.cn/v1/catalog/modules` 与 `https://spark-data.cn/v1/billing/pricing?view=current`，同源官方零依赖 Python SDK 为 [`sparkdata` (`0.3.0`)](https://pypi.org/project/sparkdata/)（`pip install sparkdata>=0.3.0`），同时原生支持挂载用户本机离线 `CSV / Parquet` 行情文件（BYOD）。
 
 ## 1. 数据接入三层梯度（诚实权益说明）
 
 1. **免 Key 公开预览（零注册即用）**：
    - 自动访问 `GET /v1/public/instruments` 与 `GET /v1/public/klines/daily`，开放 **11 只 A 股白名单标的近期约 60 根交易日 K 线**及全站 **8 大模块 / 197 个在售结构化接口**目录浏览；
    - 因 60 根日线样本外窗口较短，免 Key 回测最高授予 `B` 级入门体验卡，明确提示统计显著性边界。
-2. **免费注册 API Key（¥0 · 解锁 `basic` 基础行情）**：
-   - 注册领取免费 `SPARKDATA_API_KEY` 填入设置页后，解锁 **`basic` 基础行情模块**（全市场 A 股与指数显式复权长周期历史日线、证券基础信息、停复牌与交易日历，账号级 `20 req/min`、单批 `20` 标的），满足 `≥ 180` 根日线的三段冻结盲测门槛。
-3. **按需订阅进阶模块与本地 BYOD 互补**：
-   - 进阶模块（`financial`、`valuation`、`index_sector`、`capital`、`fund`、`research`、`intraday`）按账号实际订阅权益开放调用（实时套餐与自选资费以官网 `https://spark-data.cn` 为准）；
+2. **免费版 API Key（¥0 · 解锁 `basic` 基础行情）**：
+   - 前往 [https://spark-data.cn/auth?mode=signup](https://spark-data.cn/auth?mode=signup) 免费注册领取 `SPARKDATA_API_KEY` 填入设置页后，解锁 **`basic` 基础行情模块**（全市场 A 股与指数显式复权长周期历史日线、证券基础信息、停复牌与交易日历，账号级 `20 req/min`、单批 `20` 标的），满足 `≥ 180` 根日线的三段冻结盲测门槛。
+3. **其余 7 大模块按需订阅与本地 BYOD 互补**：
+   - 5 个标准模块（`financial`、`index_sector`、`capital`、`valuation`、`fund`）与 2 个进阶模块（`research`、`intraday`）均可在 [https://spark-data.cn/plans](https://spark-data.cn/plans) 按需订阅并按账号实际权限开放调用（实时套餐与自选资费以官网 `GET /v1/billing/pricing?view=current` 为准）；
    - 用户亦可在「数据枢纽 → 本地自有行情挂载（BYOD）」直接导入或挂载本机离线 `CSV / Parquet` 日线文件（标准字段：`date, open, high, low, close, volume[, amount, suspended]`），零云端依赖跑通完整策略沙箱与交易宪法闭环。
 
 | 模块 ID | 模块名称 | 在售接口数 | 核心量化与投研用途 |

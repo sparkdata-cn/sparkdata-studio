@@ -22,7 +22,7 @@ SparkData Studio combines a **single-binary Rust local engine** (`sparkdata-stud
 - **Personal Trading Constitution (First-Class Guardrail)**: Define your reference capital, maximum account drawdown redline, single-position cap, ST / BSE / recent-IPO exclusions, custom stock blacklist, and personal battle-tested trading lessons once — automatically compiled into every AI strategy prompt (`{{交易宪法}}` / `{{风控红线}}` / `{{市场规则}}`), enforced during backtesting, and compiled into exported terminal risk guards.
 - **Honest 3-Tier Data Ladder + Local BYOD (`CSV / Parquet`)**:
   - **Zero-Key Public Preview**: Try immediately with 11 public whitelist A-share symbols (~60 recent daily bars each, capped at `B` experience tier due to short sample length) and browse the live **8-module / 197-operation** catalog;
-  - **Free Registered Key (`¥0`) & On-Demand Pro Modules**: Register a free `SPARKDATA_API_KEY` to unlock the **`basic`** module (full-market explicit-adjustment historical daily bars, `20 req/min`, up to `20` symbols/batch for `≥ 180`-bar holdout verification); subscribe on-demand to `financial`, `valuation`, `index_sector`, `capital`, `fund`, `research`, or `intraday` modules for strict disclosure-date (`< bar.date`) PIT factor injection;
+  - **Free Registered Key (`¥0`) & On-Demand Data Modules**: Register a free `SPARKDATA_API_KEY` at [spark-data.cn/auth?mode=signup](https://spark-data.cn/auth?mode=signup) to unlock the **`basic`** module (full-market explicit-adjustment historical daily bars, `20 req/min`, up to `20` symbols/batch for `≥ 180`-bar holdout verification); subscribe on-demand at [spark-data.cn/plans](https://spark-data.cn/plans) to any of the other 7 modules (`financial`, `index_sector`, `capital`, `valuation`, `fund`, `research`, `intraday`) for strict disclosure-date (`< bar.date`) PIT factor injection (live pricing via `GET /v1/billing/pricing?view=current`);
   - **Open Local BYOD**: Mount or import your own offline `CSV / Parquet` daily bar files directly in Data Hub with zero cloud account lock-in.
 - **Evidence-Based 6-Tier Verification & Zero Silent Fallback**:
   - **Deterministic A-Share Matching (`ashare_rules` + `rust_decimal`)**: `Bar i-1` close signal -> `Bar i` open fill, T+1 settlement, 100-share board lots, full price-limit tiers (Main Board `10%`, ST/*ST `5%`, ChiNext `300/301` & STAR `688/689` `20%`, BSE `30%`), full ETF (`51/56/58/15/16`) stamp-duty exemption, and unified `244`-day annualization;
@@ -85,7 +85,7 @@ bash scripts/package-single-binary.sh
 - [Model Presets, Environment Variables & Credential Protection](docs/settings.md)
 - [QMT / miniQMT & Ptrade Local Integration Checklist](docs/qmt-ptrade-checklist.md)
 - [Community Recipes Contribution Guide](docs/COMMUNITY_CARDS.md)
-- [Contributing Guide](CONTRIBUTING.md) · [Security Policy](SECURITY.md)
+- [Python SDK (`sparkdata 0.3.0`) & Examples](https://github.com/sparkdata-cn/sparkdata-examples) · [Contributing Guide](CONTRIBUTING.md) · [Security Policy](SECURITY.md)
 
 ## Disclaimer
 

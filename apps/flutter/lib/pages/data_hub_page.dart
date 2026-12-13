@@ -862,15 +862,18 @@ bars = client.bars("XSHG:510300", start="2023-01-01", adjustment="forward")''';
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: [
-                              Flexible(
-                                child: Text('同源标准 Python SDK（带走不锁死）', overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 13.6, fontWeight: FontWeight.w700, color: p.textPrimary)),
-                              ),
-                              const SizedBox(width: 6),
-                              MiniTag.tone(p, 'pip install sparkdata', 'green'),
-                            ],
+                          SizedBox(
+                            width: double.infinity,
+                            child: Wrap(
+                              spacing: 6,
+                              runSpacing: 6,
+                              alignment: WrapAlignment.spaceBetween,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                Text('同源标准 Python SDK（带走不锁死）', style: TextStyle(fontSize: 13.6, fontWeight: FontWeight.w700, color: p.textPrimary)),
+                                MiniTag.tone(p, 'pip install sparkdata>=0.3.0', 'green'),
+                              ],
+                            ),
                           ),
                           const SizedBox(height: 11),
                           Container(
@@ -889,7 +892,15 @@ bars = client.bars("XSHG:510300", start="2023-01-01", adjustment="forward")''';
                                   child: Row(
                                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                                     children: [
-                                      const Text('fetch_bars.py', style: TextStyle(fontSize: 11, color: Color(0xFF94A3B8))),
+                                      const Expanded(
+                                        child: Text(
+                                          'fetch_bars.py · sparkdata 0.3.0',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(fontSize: 11, color: Color(0xFF94A3B8)),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
                                       InkWell(
                                         onTap: () {
                                           Clipboard.setData(const ClipboardData(text: _sdkSnippet));
@@ -1026,7 +1037,7 @@ bars = client.bars("XSHG:510300", start="2023-01-01", adjustment="forward")''';
                   children: [
                     Text('开通步骤：', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.textPrimary)),
                     const SizedBox(height: 4),
-                    Text('1. 前往 https://spark-data.cn/plans 获取账号 API Key 并按需开通模块；', style: TextStyle(fontSize: 11.6, color: p.textSecondary, height: 1.45)),
+                    Text('1. 免费注册领 Key 前往 https://spark-data.cn/auth?mode=signup ，按需开通模块前往 https://spark-data.cn/plans ；', style: TextStyle(fontSize: 11.6, color: p.textSecondary, height: 1.45)),
                     Text('2. 在「⚙ 模型与数据源设置」中填入并保存 SPARKDATA_API_KEY（${store.secretStorageLabel}）；', style: TextStyle(fontSize: 11.6, color: p.textSecondary, height: 1.45)),
                     Text('3. 返回「SparkData 数据原料卡」点击「＋ 点亮并加入采集」，上方对应光缆即刻接通。', style: TextStyle(fontSize: 11.6, color: p.textSecondary, height: 1.45)),
                   ],
