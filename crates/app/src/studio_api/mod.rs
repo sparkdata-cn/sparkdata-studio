@@ -791,9 +791,9 @@ fn compute_datasource_health(
         (
             "red",
             0usize,
-            "API Key 无效或无权限 (0/8)".to_owned(),
+            "授权无效或无权限 (0/8)".to_owned(),
             if err_msg.is_empty() {
-                "SparkData API Key 鉴权失败或当前无可用模块权限，请前往设置页核对密钥".to_owned()
+                "SparkData 账号授权或 API Key 鉴权失败，请前往顶栏或设置页重新登录核对".to_owned()
             } else {
                 err_msg.to_owned()
             },
@@ -814,15 +814,15 @@ fn compute_datasource_health(
             "yellow",
             1usize,
             "权限局部开通 · 公开预览 1/8".to_owned(),
-            "当前为免 Key 公开预览模式（仅开放基础行情），填入 SparkData API Key 可解锁付费模块"
+            "当前为免登公开预览模式（仅开放 11 只基础示例标的），一键登录 SparkData 账号即可解锁全市场日线与已订阅模块"
                 .to_owned(),
         )
     } else if unlocked_codes.is_none() || !tested {
         (
             "yellow",
             raw_unlocked_cnt.max(1),
-            "已配 API Key · 待连通测试".to_owned(),
-            "已保存 SparkData API Key，请点击「一键测试全部连接」或「同步数据枢纽」核验 8 大模块订阅权限"
+            "已授权 · 待连通测试".to_owned(),
+            "已配置 SparkData 账号授权，请点击「一键测试模型与数据源」或「立即同步」核验 8 大模块订阅权限"
                 .to_owned(),
         )
     } else if raw_unlocked_cnt >= total_modules {
@@ -830,7 +830,7 @@ fn compute_datasource_health(
             "green",
             total_modules,
             "全部权限已开通 (8/8)".to_owned(),
-            "SparkData API Key 实测有效，8 大数据模块已全部解锁就绪".to_owned(),
+            "SparkData 账号授权实测有效，8 大数据模块已全部解锁就绪".to_owned(),
         )
     } else {
         (
@@ -838,7 +838,7 @@ fn compute_datasource_health(
             raw_unlocked_cnt,
             format!("权限局部开通 ({raw_unlocked_cnt}/{total_modules})"),
             format!(
-                "SparkData API Key 实测有效，当前账号已开通 {raw_unlocked_cnt}/{total_modules} 个数据模块"
+                "SparkData 账号授权实测有效，当前账号已开通 {raw_unlocked_cnt}/{total_modules} 个数据模块"
             ),
         )
     };
@@ -1434,6 +1434,22 @@ fn build_bootstrap_snapshot(
             "secret_storage_label": crate::secret_vault::storage_label_zh(),
             "webhook_hint": format!("已接入{}，支持飞书 / 钉钉 / 企业微信", crate::secret_vault::storage_label_zh())
         },
+        "auth": config
+            .map(|c| c.market_auth.public_summary())
+            .unwrap_or_else(|| json!({
+                "mode": if market_configured { "api_key" } else { "public_preview" },
+                "authenticated": market_configured,
+                "key_source": if market_configured { "saved_key" } else { "none" },
+                "oauth_connected": false,
+                "oauth_client_id": crate::market_auth::STUDIO_OAUTH_CLIENT_ID,
+                "oauth_expires_at": "",
+                "tenant_id_short": "",
+                "has_manual_key": market_configured,
+                "has_env_key": false,
+                "pending_user_code": "",
+                "storage_mode": crate::secret_vault::storage_mode(),
+                "storage_label": crate::secret_vault::storage_label_zh(),
+            })),
         "community": build_community_snapshot(db, market_configured)?
     }))
 }
@@ -1447,7 +1463,7 @@ async fn get_bootstrap(State(state): State<AppState>) -> Result<Json<Value>, App
     if source == "fallback_public_summary" {
         let _ = crate::catalog_sync::refresh_live_modules_fast(&state).await;
     }
-    let market_cfg = state.config.market_key.is_some();
+    let market_cfg = state.config.has_market_auth();
     let dir_str = state.config.display_data_dir();
     let cfg = (*state.config).clone();
     let mut snap = store_of(&state)
@@ -1460,6 +1476,7 @@ async fn get_bootstrap(State(state): State<AppState>) -> Result<Json<Value>, App
     Ok(Json(snap))
 }
 
+mod auth;
 mod broker_reconcile;
 mod constitution;
 mod lab;
@@ -1469,6 +1486,7 @@ mod research_dept;
 mod shadow_ledger;
 mod symbols_data;
 
+use auth::*;
 use broker_reconcile::*;
 use constitution::*;
 use lab::*;
@@ -1840,6 +1858,19 @@ pub fn routes() -> Router<ServerState> {
         .route(
             "/api/v2/settings/webhook/test",
             post(crate::webhook::test_webhook),
+        )
+        .route("/api/v2/auth/status", get(get_auth_status))
+        .route("/api/v2/auth/oauth/start", post(post_oauth_start))
+        .route("/api/v2/auth/oauth/poll", get(get_oauth_poll))
+        .route("/api/v2/auth/oauth/cancel", post(post_oauth_cancel))
+        .route("/api/v2/auth/oauth/logout", post(post_oauth_logout))
+        .route(
+            "/api/v2/auth/refresh-entitlements",
+            post(post_refresh_entitlements),
+        )
+        .route(
+            "/api/v2/system/open-external-url",
+            post(post_open_external_url),
         )
         .route(
             "/api/v2/system/session-stream",
@@ -5050,6 +5081,120 @@ assert RiskGuard.clamp_weight(-13.0, 0.18, 0.25, '600036.SH') == 0.0\n",
             json!(["动量顺势突破", "财报 PIT 排雷"])
         );
         assert_eq!(res["style_tags"], json!(["动量顺势突破", "财报 PIT 排雷"]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn oauth_status_external_url_guard_and_locked_module_upgrade_prompts_work() {
+        let (dir, state) = make_test_state();
+
+        // 1) 未登录时 /api/v2/auth/status 返回脱敏摘要且不含任何令牌明文
+        let Json(st0) = auth::get_auth_status(State(state.clone())).await.unwrap();
+        assert_eq!(st0["mode"], "public_preview");
+        assert_eq!(st0["authenticated"], false);
+        assert!(st0.get("access_token").is_none());
+        assert!(st0.get("refresh_token").is_none());
+
+        // 2) 白名单外部链接放行当前官方基址的订阅深链、拦截钓鱼域名与非法路径
+        let base = state.config.market_base.trim_end_matches('/');
+        let expected_plans = format!("{base}/plans?product=module:financial");
+        let ok_url = auth::post_open_external_url(
+            State(state.clone()),
+            Json(
+                serde_json::from_value(json!({
+                    "url": expected_plans
+                }))
+                .unwrap(),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(ok_url.0["ok"], true);
+        assert_eq!(ok_url.0["opened_url"], expected_plans);
+
+        let evil_err = auth::post_open_external_url(
+            State(state.clone()),
+            Json(
+                serde_json::from_value(json!({
+                    "url": "https://evil.example/plans?product=module:financial"
+                }))
+                .unwrap(),
+            ),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(evil_err.code, "external_url_denied");
+
+        let bad_path_err = auth::post_open_external_url(
+            State(state.clone()),
+            Json(
+                serde_json::from_value(json!({
+                    "url": format!("{base}/admin/drop")
+                }))
+                .unwrap(),
+            ),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(bad_path_err.code, "external_url_denied");
+
+        // 3) 未登录点亮未开通模块：返回 login_required + 预选模块深链
+        let err_unauth = toggle_data_hub_module(
+            State(state.clone()),
+            Json(
+                serde_json::from_value(json!({
+                    "code": "financial",
+                    "enabled": true
+                }))
+                .unwrap(),
+            ),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err_unauth.code, "module_requires_key");
+        let up_unauth = err_unauth.upgrade_prompt.expect("应附带结构化登录引导载荷");
+        assert_eq!(up_unauth["kind"], "login_required");
+        assert_eq!(up_unauth["missing_module"], "financial");
+        assert_eq!(up_unauth["upgrade_url"], expected_plans);
+
+        // 4) 已 OAuth 登录但未订阅模块：返回 subscribe_module + 预选模块深链
+        state
+            .config
+            .market_auth
+            .store_oauth_for_test(crate::market_auth::OAuthCredentials {
+                access_token: "sd_test_access_tok".into(),
+                refresh_token: "sd_test_refresh_tok".into(),
+                expires_at: chrono::Utc::now() + chrono::Duration::minutes(15),
+                tenant_id: Some("tenant_demo_9988".into()),
+                account_user_id: Some("usr_demo".into()),
+                client_id: crate::market_auth::STUDIO_OAUTH_CLIENT_ID.into(),
+            })
+            .unwrap();
+        let Json(st1) = auth::get_auth_status(State(state.clone())).await.unwrap();
+        assert_eq!(st1["mode"], "oauth");
+        assert_eq!(st1["authenticated"], true);
+        assert_eq!(st1["tenant_id_short"], "tena…9988");
+
+        let err_authed = toggle_data_hub_module(
+            State(state.clone()),
+            Json(
+                serde_json::from_value(json!({
+                    "code": "financial",
+                    "enabled": true
+                }))
+                .unwrap(),
+            ),
+        )
+        .await
+        .unwrap_err();
+        let up_authed = err_authed.upgrade_prompt.expect("应附带结构化订阅引导载荷");
+        assert_eq!(up_authed["kind"], "subscribe_module");
+        assert_eq!(up_authed["missing_module"], "financial");
+        assert_eq!(up_authed["upgrade_url"], expected_plans);
+
+        // 5) 取消授权端点幂等安全
+        let Json(cancelled) = auth::post_oauth_cancel(State(state)).await.unwrap();
+        assert_eq!(cancelled["ok"], true);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

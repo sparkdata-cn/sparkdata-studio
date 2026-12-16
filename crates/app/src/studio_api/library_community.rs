@@ -1249,7 +1249,7 @@ pub(super) async fn post_import_strategy_card(
         universe_symbols: Vec::new(),
     };
 
-    let market_cfg = state.config.market_key.is_some();
+    let market_cfg = state.config.has_market_auth();
     let req_mods_for_db = req_mods.clone();
     let (cards, missing_modules) = store_of(&state)
         .run(move |db| {
@@ -1761,7 +1761,7 @@ pub(super) fn build_community_snapshot(
 pub(super) async fn get_community_cards(
     State(state): State<AppState>,
 ) -> Result<Json<Value>, AppError> {
-    let market_cfg = state.config.market_key.is_some();
+    let market_cfg = state.config.has_market_auth();
     let snap = store_of(&state)
         .run(move |db| {
             ensure_seeded(db)?;
@@ -1776,7 +1776,7 @@ pub(super) async fn post_import_community_card(
     Path(community_id): Path<String>,
 ) -> Result<Json<Value>, AppError> {
     let cid_target = community_id.trim().to_owned();
-    let market_cfg = state.config.market_key.is_some();
+    let market_cfg = state.config.has_market_auth();
     let res = store_of(&state)
         .run(move |db| {
             ensure_seeded(db)?;
@@ -1913,7 +1913,7 @@ pub(super) async fn post_import_community_card(
 pub(super) async fn post_sync_community_cards(
     State(state): State<AppState>,
 ) -> Result<Json<Value>, AppError> {
-    let market_cfg = state.config.market_key.is_some();
+    let market_cfg = state.config.has_market_auth();
     match studio_community::fetch_remote_community_index(&state.config.model_client).await {
         Ok(remote_items) => {
             let count = remote_items.len();

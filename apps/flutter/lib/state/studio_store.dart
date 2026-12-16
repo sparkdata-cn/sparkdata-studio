@@ -112,6 +112,44 @@ class StudioStore extends ChangeNotifier {
   bool systemShuttingDown = false;
   bool systemShutdownCompleted = false;
 
+  /// SparkData 账号 OAuth / API Key 统一脱敏认证状态与设备授权弹窗状态。
+  JsonMap authInfo = <String, dynamic>{
+    'mode': 'public_preview',
+    'authenticated': false,
+    'key_source': 'none',
+    'oauth_connected': false,
+    'tenant_id_short': '',
+    'has_manual_key': false,
+    'has_env_key': false,
+  };
+  bool oauthDialogOpen = false;
+  bool oauthStarting = false;
+  String oauthStatus = 'idle'; // idle | pending | approved | denied | expired | error
+  String oauthMessage = '';
+  String oauthSessionId = '';
+  String oauthUserCode = '';
+  String oauthVerifyUrl = '';
+  int oauthExpiresIn = 600;
+  int _oauthIntervalSecs = 5;
+  Timer? _oauthPollTimer;
+  bool _oauthPollInFlight = false;
+
+  /// 全局「登录 / 开通模块 / 升级配额 → 买完原地续跑」弹窗状态。
+  JsonMap? activeUpgradePrompt;
+  Future<void> Function()? _pendingResumeAction;
+  bool waitingForSubscription = false;
+  bool refreshingEntitlements = false;
+  String upgradeStatusHint = '';
+  DateTime? _lastEntitlementFocusCheck;
+
+  String get authMode => '${authInfo['mode'] ?? (marketConfigured ? 'api_key' : 'public_preview')}';
+  bool get isOAuthAuthenticated => authMode == 'oauth';
+  bool get isMarketAuthenticated => authInfo['authenticated'] == true || marketConfigured;
+  String get authTenantShort => '${authInfo['tenant_id_short'] ?? ''}';
+  bool get hasEnvMarketKey => authInfo['has_env_key'] == true;
+  bool get hasManualMarketKey => authInfo['has_manual_key'] == true;
+  bool get hasPendingUpgradeResume => _pendingResumeAction != null;
+
   /// 连通性实时并发体检与配置变更修订号（用于「逐卡实时翻灯」与「今日全绿免打扰」安全边界）。
   final Set<String> pingingProviderIds = {};
   bool testingAllConnectivity = false;
@@ -927,7 +965,7 @@ class StudioStore extends ChangeNotifier {
   Future<void> loadBootstrap() async {
     loading = true;
     notifyListeners();
-    _sessionLease.start(api.base, clientId);
+    _sessionLease.start(api.base, clientId, onWindowFocus: onAppWindowFocused);
     try {
       final data = await api.request('/api/v2/bootstrap');
       _applyBootstrap(data, preserveUiPrefs: false, preserveActiveReport: false);
@@ -968,7 +1006,10 @@ class StudioStore extends ChangeNotifier {
     final savedReport = Map<String, dynamic>.from(currentReport);
     final savedSyncedAt = researchSyncedAt;
 
-    marketConfigured = data['market_configured'] == true;
+    if (data['auth'] is JsonMap) {
+      authInfo = Map<String, dynamic>.from(data['auth'] as JsonMap);
+    }
+    marketConfigured = data['market_configured'] == true || authInfo['authenticated'] == true;
     dataDir = '${data['data_dir'] ?? './studio_data'}';
     final prefs = data['preferences'] is JsonMap ? data['preferences'] as JsonMap : <String, dynamic>{};
     if (!preserveUiPrefs) {
@@ -1454,7 +1495,9 @@ class StudioStore extends ChangeNotifier {
       }
     } catch (e) {
       if (!silent) {
-        showToast('刷新全池行情失败：$e');
+        if (!tryInterceptUpgradeError(e, onResume: () => refreshSymbolPoolQuotes(silent: silent))) {
+          showToast('刷新全池行情失败：$e');
+        }
       }
     } finally {
       refreshingQuotes = false;
@@ -1513,8 +1556,9 @@ class StudioStore extends ChangeNotifier {
     }
   }
 
-  /// 底部 SparkData 全维能力矩阵专属控制动作：增删左侧已采集模块，点亮后触发真实同步。
-  Future<void> toggleDataHubModule(String code, bool enable) async {
+  /// 底部 SparkData 全维能力矩阵专属控制动作：增删左侧已采集模块，点亮后触发真实同步；
+  /// 未开通模块会触发结构化订阅引导弹窗，买完切回自动点亮并继续同步。
+  Future<void> toggleDataHubModule(String code, bool enable, {String? moduleNameFallback}) async {
     try {
       final res = await api.request('/api/v2/data-hub/modules/toggle', method: 'POST', body: {
         'code': code,
@@ -1529,6 +1573,29 @@ class StudioStore extends ChangeNotifier {
         showToast('已从左侧采集光缆停用该模块（投研部专家唤醒状态已同步）');
       }
     } catch (e) {
+      Future<void> resumeFn() async {
+        final alreadyEnabled = objects(dataHub['modules'])
+            .any((m) => '${m['code']}' == code && m['unlocked'] == true && m['enabled'] == true);
+        if (enable && alreadyEnabled) {
+          await syncDataHub();
+        } else {
+          await toggleDataHubModule(code, enable, moduleNameFallback: moduleNameFallback);
+        }
+      }
+
+      if (tryInterceptUpgradeError(e, onResume: resumeFn)) {
+        return;
+      }
+      // 离线/单测兜底：若目标模块在前端已知未解锁，仍弹出统一登录/订阅弹窗
+      final targetMod = objects(dataHub['modules']).where((m) => '${m['code']}' == code).firstOrNull;
+      if (enable && targetMod != null && targetMod['unlocked'] != true) {
+        openModuleUpgradePrompt(
+          code,
+          moduleNameFallback ?? '${targetMod['name'] ?? code}',
+          onResume: resumeFn,
+        );
+        return;
+      }
       showToast('$e');
     }
   }
@@ -1566,7 +1633,9 @@ class StudioStore extends ChangeNotifier {
       });
       return res;
     } catch (e) {
-      showToast('研发步进失败：$e');
+      if (!tryInterceptUpgradeError(e)) {
+        showToast('研发步进失败：$e');
+      }
       return null;
     }
   }
@@ -1613,7 +1682,28 @@ class StudioStore extends ChangeNotifier {
       }
       return res;
     } catch (e) {
-      showToast('$e');
+      if (!tryInterceptUpgradeError(
+        e,
+        onResume: () async {
+          await runBacktest(
+            symbol: symbol,
+            strategyKind: strategyKind,
+            code: code,
+            lookback: lookback,
+            stopLoss: stopLoss,
+            slippageBps: slippageBps,
+            trialCount: trialCount,
+            dataModules: dataModules,
+            timeframe: timeframe,
+            stressPreset: stressPreset,
+            startDate: startDate,
+            endDate: endDate,
+            silentToast: silentToast,
+          );
+        },
+      )) {
+        showToast('$e');
+      }
       return null;
     } finally {
       busy = false;
@@ -1761,7 +1851,9 @@ class StudioStore extends ChangeNotifier {
       });
       return res;
     } catch (e) {
-      showToast('原料消融对比失败：$e');
+      if (!tryInterceptUpgradeError(e)) {
+        showToast('原料消融对比失败：$e');
+      }
       return null;
     }
   }
@@ -2649,13 +2741,27 @@ class StudioStore extends ChangeNotifier {
       dataHubError = '';
       unawaited(loadResearchHistory(symbol, silent: true));
       unawaited(syncAllStatePreservingUi(preserveActiveReport: true));
-      showToast(res['debate_mode'] == 'live_llm'
-          ? '✦ 已通过数据枢纽精准采数并完成 6 章节深度投研与多空辩论（${res['latency_ms']}ms）'
-          : '✓ 已通过数据枢纽精准采数并生成 6 章节结构化量化研报（${res['latency_ms']}ms）');
+      if (res['upgrade_prompt'] is JsonMap) {
+        dataHubState = 'idle';
+        dataHubError = '';
+        presentUpgradePrompt(
+          Map<String, dynamic>.from(res['upgrade_prompt'] as JsonMap),
+          onResume: () => syncAndRunResearch(symbol),
+        );
+      } else {
+        showToast(res['debate_mode'] == 'live_llm'
+            ? '✦ 已通过数据枢纽精准采数并完成 6 章节深度投研与多空辩论（${res['latency_ms']}ms）'
+            : '✓ 已通过数据枢纽精准采数并生成 6 章节结构化量化研报（${res['latency_ms']}ms）');
+      }
     } catch (e) {
-      dataHubState = 'fault';
-      dataHubError = '投研前置采数异常：$e';
-      showToast('$e');
+      if (tryInterceptUpgradeError(e, onResume: () => syncAndRunResearch(symbol))) {
+        dataHubState = 'idle';
+        dataHubError = '';
+      } else {
+        dataHubState = 'fault';
+        dataHubError = '投研前置采数异常：$e';
+        showToast('$e');
+      }
     } finally {
       _stopResearchPoller();
       busy = false;
@@ -3247,12 +3353,370 @@ class StudioStore extends ChangeNotifier {
 
   Future<void> _refreshBootstrapSoft() => syncAllStatePreservingUi(preserveActiveReport: true);
 
+  // ==================== SparkData 官网 OAuth 一键登录与订阅续跑闭环 ====================
+
+  /// 打开全局「登录 / 开通模块 / 升级配额」统一弹窗，并登记原地续跑闭包。
+  void presentUpgradePrompt(
+    JsonMap prompt, {
+    Future<void> Function()? onResume,
+  }) {
+    activeUpgradePrompt = Map<String, dynamic>.from(prompt);
+    if (onResume != null) {
+      _pendingResumeAction = onResume;
+    }
+    waitingForSubscription = false;
+    upgradeStatusHint = '';
+    notifyListeners();
+  }
+
+  /// 为指定未解锁数据模块弹出标准订阅/登录弹窗（供数据枢纽及离线回退调用）。
+  void openModuleUpgradePrompt(
+    String code,
+    String moduleName, {
+    Future<void> Function()? onResume,
+  }) {
+    final authed = isMarketAuthenticated;
+    presentUpgradePrompt(
+      <String, dynamic>{
+        'kind': authed ? 'subscribe_module' : 'login_required',
+        'reason': authed ? 'module_not_subscribed' : 'not_in_free_pool',
+        'title': authed ? '开通「$moduleName」模块后即可继续' : '登录 SparkData 账号以解锁「$moduleName」',
+        'detail': authed
+            ? '当前账号尚未开通「$moduleName」模块。点击下方按钮将在系统浏览器直达已预选该模块的订阅页，买完切回本窗口即可自动点亮并继续。'
+            : '当前处于免登公开预览模式，付费数据模块需先用 SparkData 账号一键登录（已订阅模块会自动点亮；未订阅可直接前往官网按需开通）。',
+        'primary_action': authed ? 'open_plans' : 'oauth_login',
+        'primary_label': authed ? '前往官网开通「$moduleName」→' : '⚡ 用 SparkData 账号一键登录',
+        'upgrade_url': 'https://spark-data.cn/plans?product=module:$code',
+        'missing_module': code,
+        'missing_module_name': moduleName,
+        'retry_after_secs': null,
+      },
+      onResume: onResume,
+    );
+  }
+
+  /// 关闭升级/登录弹窗。
+  void dismissUpgradePrompt({bool clearResume = true}) {
+    activeUpgradePrompt = null;
+    waitingForSubscription = false;
+    upgradeStatusHint = '';
+    if (clearResume) {
+      _pendingResumeAction = null;
+    }
+    notifyListeners();
+  }
+
+  /// 拦截携带结构化 `upgrade_prompt` 的 `ApiFailure`：命中则返回 `true` 并展示统一弹窗。
+  bool tryInterceptUpgradeError(
+    Object err, {
+    Future<void> Function()? onResume,
+  }) {
+    if (err is ApiFailure && err.upgradePrompt != null) {
+      presentUpgradePrompt(err.upgradePrompt!, onResume: onResume);
+      return true;
+    }
+    return false;
+  }
+
+  /// 频控倒计时结束后由用户点击直接原地重试被拦截的原操作。
+  void resumePendingUpgradeActionDirectly() {
+    final resume = _pendingResumeAction;
+    activeUpgradePrompt = null;
+    waitingForSubscription = false;
+    upgradeStatusHint = '';
+    _pendingResumeAction = null;
+    notifyListeners();
+    if (resume != null) {
+      unawaited(resume());
+    }
+  }
+
+  /// 通过后端白名单安全拉起系统默认浏览器访问官网授权/订阅页（绝不在 WebView 内嵌登录或支付）。
+  Future<void> openExternalOfficialUrl(
+    String url, {
+    bool markWaitingSubscription = false,
+  }) async {
+    try {
+      await api.request(
+        '/api/v2/system/open-external-url',
+        method: 'POST',
+        body: {'url': url},
+      );
+      if (markWaitingSubscription) {
+        waitingForSubscription = true;
+        upgradeStatusHint = '已在系统浏览器打开官网订阅页；完成支付后切回本窗口将自动刷新，或直接点击下方「✓ 我已买完，刷新并继续」。';
+        notifyListeners();
+      }
+    } catch (e) {
+      if (markWaitingSubscription) {
+        waitingForSubscription = true;
+        upgradeStatusHint = '未能自动拉起系统浏览器（$e），请点击「📋 复制链接」后在浏览器打开并完成开通。';
+        notifyListeners();
+      } else {
+        showToast('拉起系统浏览器失败，可复制链接后手动打开：$e');
+      }
+    }
+  }
+
+  /// 启动 SparkData 官网 OAuth 设备授权流程并开启后台轮询。
+  Future<void> startOAuthLogin({
+    bool openBrowser = true,
+    bool preservePendingResume = true,
+  }) async {
+    if (!preservePendingResume) {
+      _pendingResumeAction = null;
+    }
+    activeUpgradePrompt = null;
+    waitingForSubscription = false;
+    upgradeStatusHint = '';
+    _stopOAuthPoller();
+    oauthDialogOpen = true;
+    oauthStarting = true;
+    oauthStatus = 'pending';
+    oauthSessionId = '';
+    oauthUserCode = '';
+    oauthVerifyUrl = '';
+    oauthMessage = '正在向 SparkData 官网申请设备授权码…';
+    notifyListeners();
+
+    try {
+      final res = await api.request(
+        '/api/v2/auth/oauth/start',
+        method: 'POST',
+        body: {'open_browser': openBrowser},
+      );
+      oauthSessionId = '${res['session_id'] ?? ''}';
+      oauthUserCode = '${res['user_code'] ?? ''}';
+      oauthVerifyUrl = '${res['verification_uri_complete'] ?? ''}';
+      oauthExpiresIn = (res['expires_in'] as num?)?.toInt() ?? 600;
+      _oauthIntervalSecs = ((res['interval'] as num?)?.toInt() ?? 5).clamp(2, 30);
+      oauthStarting = false;
+      oauthStatus = 'pending';
+      oauthMessage = res['browser_opened'] == true
+          ? '已在系统默认浏览器打开 SparkData 官网授权页，请核对上方确认码并点击「确认授权」…'
+          : '请点击下方按钮或复制链接在浏览器打开官网授权页，核对确认码并点击「确认授权」…';
+      notifyListeners();
+      _scheduleOAuthPoll();
+    } catch (e) {
+      oauthStarting = false;
+      oauthStatus = 'error';
+      oauthMessage = '申请官网授权码失败：$e';
+      notifyListeners();
+    }
+  }
+
+  void _scheduleOAuthPoll() {
+    _stopOAuthPoller();
+    if (!oauthDialogOpen || oauthStatus != 'pending' || oauthSessionId.isEmpty) return;
+    _oauthPollTimer = Timer(Duration(seconds: _oauthIntervalSecs.clamp(2, 30)), () {
+      unawaited(pollOAuthLoginOnce());
+    });
+  }
+
+  void _stopOAuthPoller() {
+    _oauthPollTimer?.cancel();
+    _oauthPollTimer = null;
+    _oauthPollInFlight = false;
+  }
+
+  /// 执行一次 OAuth 设备授权状态轮询（供定时器、窗口聚焦回切与单元测试调用）。
+  Future<String> pollOAuthLoginOnce() async {
+    if (_oauthPollInFlight || !oauthDialogOpen || oauthStatus != 'pending') {
+      return oauthStatus;
+    }
+    _oauthPollInFlight = true;
+    try {
+      final res = await api.request(
+        '/api/v2/auth/oauth/poll?session_id=${Uri.encodeQueryComponent(oauthSessionId)}',
+      );
+      final st = '${res['status'] ?? 'pending'}';
+      if (st == 'approved') {
+        _stopOAuthPoller();
+        if (res['auth'] is JsonMap) {
+          authInfo = Map<String, dynamic>.from(res['auth'] as JsonMap);
+        }
+        if (res['data_hub'] is JsonMap) {
+          dataHub = Map<String, dynamic>.from(res['data_hub'] as JsonMap);
+        }
+        marketConfigured = true;
+        _bumpConfigRevision();
+        oauthDialogOpen = false;
+        oauthStatus = 'approved';
+        oauthMessage = '${res['message'] ?? 'SparkData 账号授权成功'}';
+        notifyListeners();
+        await syncAllStatePreservingUi();
+        showToast('✓ ${res['message'] ?? 'SparkData 账号授权成功，已自动同步已开通模块权限'}');
+        final resume = _pendingResumeAction;
+        _pendingResumeAction = null;
+        if (resume != null) {
+          unawaited(resume());
+        }
+        return 'approved';
+      }
+      if (st == 'denied' || st == 'expired') {
+        _stopOAuthPoller();
+        oauthStatus = st;
+        oauthMessage = '${res['message'] ?? (st == 'denied' ? '已取消授权' : '授权码已过期，请重新获取')}';
+        notifyListeners();
+        return st;
+      }
+      if (st == 'idle') {
+        _stopOAuthPoller();
+        oauthStatus = 'idle';
+        notifyListeners();
+        return 'idle';
+      }
+      // pending
+      oauthExpiresIn = (res['expires_in'] as num?)?.toInt() ?? oauthExpiresIn;
+      final nextInt = (res['interval'] as num?)?.toInt();
+      if (nextInt != null && nextInt >= 2) {
+        _oauthIntervalSecs = nextInt.clamp(2, 30);
+      }
+      _oauthPollInFlight = false;
+      _scheduleOAuthPoll();
+      return 'pending';
+    } catch (e) {
+      // 网络瞬断时退避继续轮询，不中断用户授权体验
+      _oauthPollInFlight = false;
+      if (oauthDialogOpen && oauthStatus == 'pending') {
+        _oauthIntervalSecs = (_oauthIntervalSecs + 2).clamp(3, 15);
+        _scheduleOAuthPoll();
+      }
+      return 'pending';
+    } finally {
+      _oauthPollInFlight = false;
+    }
+  }
+
+  /// 取消当前进行中的 OAuth 设备授权流程。
+  Future<void> cancelOAuthLogin() async {
+    _stopOAuthPoller();
+    oauthDialogOpen = false;
+    oauthStarting = false;
+    oauthStatus = 'idle';
+    oauthSessionId = '';
+    oauthUserCode = '';
+    oauthVerifyUrl = '';
+    oauthMessage = '';
+    notifyListeners();
+    try {
+      await api.request('/api/v2/auth/oauth/cancel', method: 'POST');
+    } catch (_) {}
+  }
+
+  /// 退出 SparkData OAuth 账号登录并立即同步刷新模块权限。
+  Future<void> logoutOAuth() async {
+    _stopOAuthPoller();
+    _bumpConfigRevision();
+    try {
+      final res = await api.request('/api/v2/auth/oauth/logout', method: 'POST');
+      if (res['auth'] is JsonMap) {
+        authInfo = Map<String, dynamic>.from(res['auth'] as JsonMap);
+      }
+      if (res['data_hub'] is JsonMap) {
+        dataHub = Map<String, dynamic>.from(res['data_hub'] as JsonMap);
+      }
+      marketConfigured = authInfo['authenticated'] == true;
+      await syncAllStatePreservingUi();
+      showToast('${res['message'] ?? '已退出 SparkData 账号授权'}');
+    } catch (e) {
+      showToast('退出 SparkData 账号失败：$e');
+    }
+  }
+
+  /// 买完订阅或升级档位后一键刷新权限：目标模块已解锁时自动点亮、关闭弹窗并原地续跑原操作。
+  Future<bool> refreshEntitlementsAndResume({
+    bool silentIfNotReady = false,
+    String? targetModuleOverride,
+  }) async {
+    if (refreshingEntitlements) return false;
+    refreshingEntitlements = true;
+    notifyListeners();
+    final targetModule = (targetModuleOverride ?? '${activeUpgradePrompt?['missing_module'] ?? ''}').trim();
+    try {
+      final res = await api.request(
+        '/api/v2/auth/refresh-entitlements',
+        method: 'POST',
+        body: {
+          if (targetModule.isNotEmpty) 'target_module': targetModule,
+        },
+      );
+      if (res['auth'] is JsonMap) {
+        authInfo = Map<String, dynamic>.from(res['auth'] as JsonMap);
+      }
+      if (res['data_hub'] is JsonMap) {
+        dataHub = Map<String, dynamic>.from(res['data_hub'] as JsonMap);
+      }
+      marketConfigured = res['authenticated'] == true || authInfo['authenticated'] == true;
+      await syncAllStatePreservingUi();
+
+      final ready = res['ready_to_resume'] == true;
+      if (ready) {
+        final hadDialog = activeUpgradePrompt != null;
+        final resume = _pendingResumeAction;
+        activeUpgradePrompt = null;
+        waitingForSubscription = false;
+        upgradeStatusHint = '';
+        _pendingResumeAction = null;
+        notifyListeners();
+        showToast('${res['message'] ?? '✓ 账号订阅权限已刷新生效'}');
+        if (hadDialog && resume != null) {
+          unawaited(resume());
+        }
+        return true;
+      }
+
+      final hint = '${res['message'] ?? '暂未检测到该模块开通生效；如刚完成支付，请稍等 3~5 秒后再次点击刷新'}';
+      if (!silentIfNotReady) {
+        if (activeUpgradePrompt != null) {
+          upgradeStatusHint = hint;
+          notifyListeners();
+        } else {
+          showToast(hint);
+        }
+      }
+      return false;
+    } catch (e) {
+      if (!silentIfNotReady) {
+        if (activeUpgradePrompt != null) {
+          upgradeStatusHint = '刷新权限时遇到网络波动：$e，请稍后再试。';
+          notifyListeners();
+        } else {
+          showToast('刷新权限失败：$e');
+        }
+      }
+      return false;
+    } finally {
+      refreshingEntitlements = false;
+      notifyListeners();
+    }
+  }
+
+  /// 窗口重新获焦时触发一次轻量复检（仅在等待登录或等待买完订阅时生效，并做 3 秒节流防刷屏）。
+  void onAppWindowFocused() {
+    if (oauthDialogOpen && oauthStatus == 'pending' && !_oauthPollInFlight) {
+      unawaited(pollOAuthLoginOnce());
+      return;
+    }
+    if (activeUpgradePrompt != null && waitingForSubscription && !refreshingEntitlements) {
+      final now = DateTime.now();
+      if (_lastEntitlementFocusCheck != null &&
+          now.difference(_lastEntitlementFocusCheck!) < const Duration(seconds: 3)) {
+        return;
+      }
+      _lastEntitlementFocusCheck = now;
+      waitingForSubscription = false;
+      unawaited(refreshEntitlementsAndResume(silentIfNotReady: true));
+    }
+  }
+
   /// 主动完全关闭系统：先断开 SSE 会话租约与轮询器，再调用 `POST /api/v2/system/shutdown` 安全落盘并彻底退出进程释放 8787 端口。
   Future<bool> shutdownSystem() async {
     if (systemShuttingDown || systemShutdownCompleted) return true;
     systemShuttingDown = true;
     notifyListeners();
     _sessionLease.stop();
+    _stopOAuthPoller();
     _stopBoundedPoller();
     _stopResearchPoller();
     try {
@@ -3274,6 +3738,7 @@ class StudioStore extends ChangeNotifier {
   void dispose() {
     _hashRouter.stopListening();
     _sessionLease.stop();
+    _stopOAuthPoller();
     _stopBoundedPoller();
     _stopResearchPoller();
     api.close();

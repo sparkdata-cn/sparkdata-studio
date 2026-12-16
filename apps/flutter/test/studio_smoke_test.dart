@@ -1134,6 +1134,298 @@ void main() {
     expect(store.toast, isNot(contains('✓ 已更新')));
     expect(store.toast, contains('保存个人交易宪法失败'));
   });
+
+  testWidgets('OAuth device login modal displays user code, polls approval, and auto-resumes intercepted research', (tester) async {
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final mockApi = _MockOAuthUpgradeApi();
+    final store = StudioStore(api: mockApi);
+    store.loading = false;
+    store.selectNav(6);
+
+    await tester.pumpWidget(SparkDataStudioApp(store: store));
+    await tester.pump();
+
+    // 未登录态顶栏展示「登录 SparkData」胶囊（RichText 渲染）
+    expect(find.textContaining('登录 SparkData', findRichText: true), findsOneWidget);
+
+    // 1) 发起非白名单标的投研，服务端返回结构化 login_required upgrade_prompt
+    await store.syncAndRunResearch('XSHG:600900');
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('免费登录 SparkData 账号，解锁全市场 A 股与 ETF'), findsOneWidget);
+    expect(find.text('✓ 完成后自动原地续跑'), findsOneWidget);
+
+    // 2) 点击「⚡ 用 SparkData 账号一键登录」，切入 OAuth 设备授权确认浮层并展示 8 位确认码
+    await tester.tap(find.text('⚡ 用 SparkData 账号一键登录'));
+    await tester.pump(const Duration(milliseconds: 150));
+    expect(mockApi.oauthStartCount, 1);
+    expect(find.text('使用 SparkData 账号一键登录'), findsOneWidget);
+    expect(find.text('ABCD-EFGH'), findsOneWidget);
+    expect(find.text('https://spark-data.cn/oauth/studio?user_code=ABCD-EFGH'), findsOneWidget);
+
+    // 3) 模拟官网用户点「确认授权」，单次轮询通过后关闭弹窗、更新顶栏并自动原地续跑投研
+    mockApi.oauthApproved = true;
+    final pollSt = await store.pollOAuthLoginOnce();
+    expect(pollSt, 'approved');
+    await tester.pump(const Duration(milliseconds: 250));
+
+    expect(store.oauthDialogOpen, isFalse);
+    expect(store.isOAuthAuthenticated, isTrue);
+    expect(mockApi.researchCalls, 2); // 首次被拦截 + 登录后自动续跑 1 次
+    expect(find.textContaining('SparkData · 1/2', findRichText: true), findsOneWidget);
+  });
+
+  testWidgets('Locked module subscribe loop opens /plans deep link, refreshes entitlements, auto-resumes, and handles 429 countdown', (tester) async {
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final mockApi = _MockOAuthUpgradeApi()..oauthApproved = true;
+    final store = StudioStore(api: mockApi);
+    store.loading = false;
+    store.authInfo = {
+      'mode': 'oauth',
+      'authenticated': true,
+      'key_source': 'oauth',
+      'oauth_connected': true,
+      'tenant_id_short': 'tena…8888',
+    };
+    store.marketConfigured = true;
+    store.selectNav(1);
+
+    await tester.pumpWidget(SparkDataStudioApp(store: store));
+    await tester.pump();
+
+    // 1) 已登录点击未开通模块 financial -> 弹出结构化订阅弹窗（含预选深链）
+    await store.toggleDataHubModule('financial', true, moduleNameFallback: '财务与基本面');
+    await tester.pump(const Duration(milliseconds: 150));
+    expect(find.text('开通「财务与基本面」模块后即可继续'), findsOneWidget);
+    expect(find.text('🔒 需开通：财务与基本面'), findsOneWidget);
+    expect(find.text('前往官网开通「财务与基本面」→'), findsOneWidget);
+
+    // 2) 点击前往官网开通 -> 调用后端安全拉起系统浏览器并进入等待订阅态
+    await tester.tap(find.text('前往官网开通「财务与基本面」→'));
+    await tester.pump(const Duration(milliseconds: 150));
+    expect(mockApi.lastOpenedExternalUrl, 'https://spark-data.cn/plans?product=module:financial');
+    expect(store.waitingForSubscription, isTrue);
+
+    // 3) 支付尚未生效时点击刷新 -> 弹窗不关闭，友好展示稍候提示
+    await tester.tap(find.text('✓ 我已买完，刷新并继续'));
+    await tester.pump(const Duration(milliseconds: 150));
+    expect(store.activeUpgradePrompt, isNotNull);
+    expect(find.textContaining('暂未检测到该模块开通生效'), findsOneWidget);
+
+    // 4) 支付生效后再次点击刷新 -> 后端自动点亮 financial、关闭弹窗并触发原地数据同步续跑
+    mockApi.financialSubscribed = true;
+    await tester.tap(find.text('✓ 我已买完，刷新并继续'));
+    await tester.pump(const Duration(milliseconds: 1200));
+    expect(store.activeUpgradePrompt, isNull);
+    expect(mockApi.refreshEntitlementsTargets.last, 'financial');
+    expect(mockApi.dataHubSyncCalls, greaterThanOrEqualTo(1));
+
+    // 5) 429 频控弹窗展示真实倒计时，归零后可点击「▶ 立即重试原操作」
+    int retried = 0;
+    store.presentUpgradePrompt(
+      const {
+        'kind': 'upgrade_quota',
+        'reason': 'rate_limited',
+        'title': '当前档位请求速率已达上限',
+        'detail': '触发频控保护，等待倒计时后重试或升级配额档。',
+        'primary_action': 'open_plans',
+        'primary_label': '前往官网升级配额档 →',
+        'upgrade_url': 'https://spark-data.cn/plans',
+        'retry_after_secs': 2,
+      },
+      onResume: () async {
+        retried += 1;
+      },
+    );
+    await tester.pump();
+    expect(find.text('⏱ 2s 后重试'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 2));
+    expect(find.text('▶ 立即重试原操作'), findsOneWidget);
+    await tester.tap(find.text('▶ 立即重试原操作'));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(retried, 1);
+    expect(store.activeUpgradePrompt, isNull);
+  });
+}
+
+class _MockOAuthUpgradeApi extends Api {
+  bool oauthApproved = false;
+  bool financialSubscribed = false;
+  int oauthStartCount = 0;
+  int researchCalls = 0;
+  int dataHubSyncCalls = 0;
+  String? lastOpenedExternalUrl;
+  final List<String> refreshEntitlementsTargets = [];
+
+  JsonMap _hubSnapshot() => {
+        'catalog_source': 'live_catalog',
+        'total_ops': 197,
+        'enabled_modules': financialSubscribed ? ['basic', 'financial'] : ['basic'],
+        'datasource_health': {
+          'status': 'yellow',
+          'tested': true,
+          'mode': oauthApproved ? 'authenticated' : 'public_preview',
+          'unlocked_count': financialSubscribed ? 2 : 1,
+          'total_modules': 2,
+          'label': financialSubscribed ? '权限局部开通 2/8' : '权限局部开通 1/8',
+          'detail': '测试数据枢纽快照',
+        },
+        'modules': [
+          {'code': 'basic', 'name': '基础行情', 'ops': 27, 'free_included': true, 'unlocked': true, 'enabled': true},
+          {
+            'code': 'financial',
+            'name': '财务与基本面',
+            'ops': 41,
+            'free_included': false,
+            'unlocked': financialSubscribed,
+            'enabled': financialSubscribed,
+          },
+        ],
+        'sync': {
+          'state': 'idle',
+          'status': 'idle',
+          'latency_ms': 18,
+          'live_online': true,
+          'live_rows': 120,
+          'rows_cached': 120,
+          'last_sync': '2026-12-16 15:30:00',
+        },
+      };
+
+  @override
+  Future<JsonMap> request(String path, {String method = 'GET', Object? body}) async {
+    if (path == '/api/v2/bootstrap') {
+      return {
+        'market_configured': oauthApproved,
+        'auth': {
+          'mode': oauthApproved ? 'oauth' : 'public_preview',
+          'authenticated': oauthApproved,
+          'key_source': oauthApproved ? 'oauth' : 'none',
+          'oauth_connected': oauthApproved,
+          'tenant_id_short': oauthApproved ? 'tena…8888' : '',
+        },
+        'data_hub': _hubSnapshot(),
+        'symbol_pool': const [],
+        'strategies': const [],
+        'risk': const {},
+        'execution': const {},
+        'research': const {'experts': [], 'default_report': {}},
+        'settings': const {'providers': [], 'role_routes': {}, 'market_profiles': []},
+      };
+    }
+    if (path == '/api/v2/auth/oauth/start' && method == 'POST') {
+      oauthStartCount += 1;
+      return {
+        'session_id': 'sess_demo_1',
+        'user_code': 'ABCD-EFGH',
+        'verification_uri_complete': 'https://spark-data.cn/oauth/studio?user_code=ABCD-EFGH',
+        'expires_in': 600,
+        'interval': 5,
+        'browser_opened': true,
+      };
+    }
+    if (path.startsWith('/api/v2/auth/oauth/poll')) {
+      if (!oauthApproved) {
+        return {'status': 'pending', 'expires_in': 590, 'interval': 5};
+      }
+      return {
+        'status': 'approved',
+        'auth': {
+          'mode': 'oauth',
+          'authenticated': true,
+          'key_source': 'oauth',
+          'oauth_connected': true,
+          'tenant_id_short': 'tena…8888',
+        },
+        'data_hub': _hubSnapshot(),
+        'message': 'SparkData 账号授权成功，已自动同步已开通模块权限',
+      };
+    }
+    if (path == '/api/v2/system/open-external-url' && method == 'POST') {
+      lastOpenedExternalUrl = '${(body as JsonMap?)?['url'] ?? ''}';
+      return {'ok': true, 'opened_url': lastOpenedExternalUrl};
+    }
+    if (path == '/api/v2/data-hub/modules/toggle' && method == 'POST') {
+      final code = '${(body as JsonMap?)?['code'] ?? ''}';
+      if (code == 'financial' && !financialSubscribed) {
+        throw ApiFailure(
+          '当前账号尚未开通「财务与基本面」模块',
+          code: 'module_not_unlocked',
+          upgradePrompt: const {
+            'kind': 'subscribe_module',
+            'reason': 'module_not_subscribed',
+            'title': '开通「财务与基本面」模块后即可继续',
+            'detail': '当前账号尚未开通「财务与基本面」模块，前往官网订阅后回来刷新即可继续。',
+            'primary_action': 'open_plans',
+            'primary_label': '前往官网开通「财务与基本面」→',
+            'upgrade_url': 'https://spark-data.cn/plans?product=module:financial',
+            'missing_module': 'financial',
+            'missing_module_name': '财务与基本面',
+          },
+        );
+      }
+      return _hubSnapshot();
+    }
+    if (path == '/api/v2/auth/refresh-entitlements' && method == 'POST') {
+      final target = '${(body as JsonMap?)?['target_module'] ?? ''}';
+      refreshEntitlementsTargets.add(target);
+      return {
+        'ok': true,
+        'authenticated': oauthApproved,
+        'target_module': target,
+        'target_unlocked': financialSubscribed,
+        'auto_enabled': financialSubscribed,
+        'ready_to_resume': financialSubscribed,
+        'auth': {
+          'mode': 'oauth',
+          'authenticated': true,
+          'key_source': 'oauth',
+          'oauth_connected': true,
+          'tenant_id_short': 'tena…8888',
+        },
+        'data_hub': _hubSnapshot(),
+        'message': financialSubscribed
+            ? '✓ 已检测到「财务与基本面」模块开通并自动点亮，正在继续原操作'
+            : '暂未检测到该模块开通生效；如刚完成支付，请稍等 3~5 秒后再次点击刷新',
+      };
+    }
+    if (path == '/api/v2/data-hub/sync' && method == 'POST') {
+      dataHubSyncCalls += 1;
+      return _hubSnapshot();
+    }
+    if (path.contains('/sync-and-run') && method == 'POST') {
+      researchCalls += 1;
+      if (!oauthApproved) {
+        throw ApiFailure(
+          '免登公开预览仅支持白名单标的',
+          code: 'not_in_free_pool',
+          upgradePrompt: const {
+            'kind': 'login_required',
+            'reason': 'not_in_free_pool',
+            'title': '免费登录 SparkData 账号，解锁全市场 A 股与 ETF',
+            'detail': '当前为免登公开预览模式，一键登录免费账号即刻直查全市场。',
+            'primary_action': 'oauth_login',
+            'primary_label': '⚡ 用 SparkData 账号一键登录',
+            'upgrade_url': 'https://spark-data.cn/auth?mode=signup',
+          },
+        );
+      }
+      return {
+        'report': {'symbol': 'XSHG:600900', 'name': '长江电力'},
+        'synced_at': '刚刚',
+        'in_pool': false,
+        'experts': const [],
+        'latency_ms': 42,
+        'debate_mode': 'structured_quant',
+      };
+    }
+    return {'ok': true};
+  }
 }
 
 class _MockConstitutionApi extends Api {

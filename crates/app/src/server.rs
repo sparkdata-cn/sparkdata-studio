@@ -252,6 +252,7 @@ impl AppState {
         let cfg = Config {
             refresh_after: 300,
             data_runtime,
+            market_auth: crate::market_auth::MarketAuthRuntime::open(&config_dir, None, None),
             market_base: "http://127.0.0.1:1".into(),
             market_key: None,
             market_client: client.clone(),
@@ -387,8 +388,9 @@ async fn status(State(state): State<AppState>) -> Json<Value> {
         "secret_storage_mode": crate::secret_vault::storage_mode(),
         "secret_storage_label": crate::secret_vault::storage_label_zh(),
         "market": {
-            "configured": state.config.market_key.is_some(),
-            "mode": if state.config.market_key.is_some() { "authenticated" } else { "public_preview" },
+            "configured": state.config.has_market_auth(),
+            "mode": if state.config.has_market_auth() { "authenticated" } else { "public_preview" },
+            "auth_mode": state.config.market_auth.active_mode(),
             "source": "online_sparkdata",
             "scope": "market_data_only"
         },
@@ -421,25 +423,35 @@ pub(crate) fn validate_safe_external_http_url(url: &str) -> Option<String> {
     Some(parsed.to_string())
 }
 
-pub(crate) fn open_system_browser_now(url: &str) {
+pub(crate) fn open_system_browser_now(url: &str) -> bool {
     let Some(safe_url) = validate_safe_external_http_url(url) else {
-        return;
+        return false;
     };
+    if cfg!(test)
+        || std::env::var("SPARKDATA_SUPPRESS_EXTERNAL_BROWSER")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false)
+    {
+        return false;
+    }
     #[cfg(target_os = "windows")]
     {
         let _ = std::process::Command::new("rundll32.exe")
             .args(["url.dll,FileProtocolHandler", &safe_url])
             .spawn();
+        true
     }
     #[cfg(target_os = "macos")]
     {
         let _ = std::process::Command::new("open").arg(&safe_url).spawn();
+        true
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         let _ = std::process::Command::new("xdg-open")
             .arg(&safe_url)
             .spawn();
+        true
     }
 }
 

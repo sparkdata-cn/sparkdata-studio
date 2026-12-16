@@ -165,8 +165,9 @@ pub fn public(config: &Config) -> Value {
         "model_name": config.model_name,
         "model_key_configured": config.model_key.is_some(),
         "model_key_optional": config.is_local_model_base(),
-        "market_key_configured": config.market_key.is_some(),
-        "market_mode": if config.market_key.is_some() { "authenticated" } else { "public_preview" },
+        "market_key_configured": config.has_market_auth(),
+        "market_mode": if config.has_market_auth() { "authenticated" } else { "public_preview" },
+        "auth": config.market_auth.public_summary(),
         "codex_model": config.codex_model,
         "workbuddy_model": config.workbuddy_model,
         "theme": config.theme,
@@ -272,7 +273,6 @@ async fn save(
             ));
         }
         let market_changed = saved.market_key != prev_market_key;
-        let has_market = saved.market_key.is_some();
         let mut disk_saved = saved.clone();
         disk_saved.market_key =
             crate::secret_vault::seal_opt_secret(&saved.market_key).map_err(|_| invalid())?;
@@ -283,7 +283,11 @@ async fn save(
             &config.config_dir.join("settings.json"),
             &serde_json::to_value(&disk_saved).map_err(|_| invalid())?,
         )?;
+        config
+            .market_auth
+            .set_manual_api_key(saved.market_key.clone());
         config.apply(saved);
+        let has_market = config.has_market_auth();
         let response = public(&config);
         let store = config.data_runtime.store.clone();
         runtime.config = Arc::new(config);
@@ -348,10 +352,10 @@ async fn test(
             ))
         }
         "market" => {
-            if state.config.market_key.is_some() {
+            if state.config.has_market_auth() {
                 crate::market::fetch(&state.config, "/v1/instruments/XSHG:600519", &[]).await?;
                 Ok(Json(
-                    json!({"ok": true, "target": body.target, "mode": "authenticated", "message": "SparkData API Key 鉴权连通正常"}),
+                    json!({"ok": true, "target": body.target, "mode": "authenticated", "auth_mode": state.config.market_auth.active_mode(), "message": "SparkData 鉴权连通正常"}),
                 ))
             } else {
                 crate::market::fetch(&state.config, "/v1/public/instruments", &[]).await?;

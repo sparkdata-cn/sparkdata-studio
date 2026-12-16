@@ -53,14 +53,28 @@ impl Runtime {
     }
 }
 pub fn scope(config: &Config) -> String {
-    data_store::hash(
-        format!(
-            "{}:{}",
-            config.market_base,
-            config.market_key.as_deref().unwrap_or("")
-        )
-        .as_bytes(),
-    )
+    let auth_scope = if config.market_auth.has_auth() {
+        config.market_auth.cache_scope_token()
+    } else {
+        config.market_key.clone().unwrap_or_default()
+    };
+    data_store::hash(format!("{}:{}", config.market_base, auth_scope).as_bytes())
+}
+
+/// 清理当前认证作用域下的全部本地市场缓存（用于订阅生效、OAuth 登录或退出后立即刷新权限视图）。
+pub async fn clear_scope_cache(config: &Config) {
+    let sc = scope(config);
+    if let Ok(mut guard) = config.data_runtime.etags.lock() {
+        guard.clear();
+    }
+    let _ = config
+        .data_runtime
+        .store
+        .run(move |db| {
+            let _ = db.execute("DELETE FROM cache WHERE scope=?1", [sc]);
+            Ok(())
+        })
+        .await;
 }
 pub fn contracts() -> Vec<Value> {
     serde_json::from_str(include_str!("../../../resources/data-contracts.json"))
@@ -408,15 +422,24 @@ async fn request_inner(
     body: Option<Value>,
 ) -> Result<Value, AppError> {
     let public_route = is_public_path(path);
-    let key = if public_route {
+    let resolved_auth = if public_route {
         None
     } else {
-        Some(config.market_key.as_ref().ok_or_else(|| {
-            AppError::unavailable(
+        let Some(auth) = config.resolve_market_bearer().await? else {
+            return Err(AppError::new(
+                StatusCode::UNAUTHORIZED,
                 "market_key_missing",
-                "未配置 SparkData API Key（当前仅可使用免 Key 公开预览；注册免费版 Key 可解锁全市场直查）",
+                "当前为免登公开预览模式；请一键登录 SparkData 免费账号（¥0）解锁全市场直查",
             )
-        })?)
+            .with_upgrade_prompt(crate::market_auth::build_upgrade_prompt(
+                "market_key_missing",
+                &config.market_base,
+                None,
+                None,
+                None,
+            )));
+        };
+        Some(auth)
     };
     if !(public_route
         || path.starts_with("/v1/instruments")
@@ -450,20 +473,6 @@ async fn request_inner(
     .to_string();
     let etag_key = key_id.clone();
     load(config, dataset, &key_id, ttl, || async {
-        let mut req = if let Some(body) = &body {
-            config
-                .market_client
-                .post(format!("{}{path}", config.market_base))
-                .json(body)
-        } else {
-            config
-                .market_client
-                .get(format!("{}{path}", config.market_base))
-                .query(query)
-        };
-        if let Some(key) = key {
-            req = req.bearer_auth(key);
-        }
         let cached_etag = if public_route && body.is_none() {
             config
                 .data_runtime
@@ -475,15 +484,59 @@ async fn request_inner(
         } else {
             None
         };
-        if let Some((ref tag, _)) = cached_etag {
-            req = req.header("if-none-match", tag);
+        let build_req = |bearer: Option<&str>| {
+            let mut req = if let Some(body) = &body {
+                config
+                    .market_client
+                    .post(format!("{}{path}", config.market_base))
+                    .json(body)
+            } else {
+                config
+                    .market_client
+                    .get(format!("{}{path}", config.market_base))
+                    .query(query)
+            };
+            if let Some(tok) = bearer {
+                req = req.bearer_auth(tok);
+            }
+            if let Some((ref tag, _)) = cached_etag {
+                req = req.header("if-none-match", tag);
+            }
+            req
+        };
+        let (mut active_token, is_oauth) = match &resolved_auth {
+            Some((tok, oauth)) => (Some(tok.clone()), *oauth),
+            None => (None, false),
+        };
+        let mut response = build_req(active_token.as_deref())
+            .send()
+            .await
+            .map_err(|_| {
+                FetchFailure::from(AppError::unavailable(
+                    "market_connection_failed",
+                    "线上取数未确认完成；没有自动重试，请稍后核对",
+                ))
+            })?;
+        if response.status() == StatusCode::UNAUTHORIZED
+            && is_oauth
+            && let Some(old_tok) = active_token.clone()
+        {
+            let fresh = config
+                .market_auth
+                .force_refresh_after_401(&config.market_client, &config.market_base, &old_tok)
+                .await
+                .map_err(FetchFailure::from)?;
+            active_token = Some(fresh);
+            response = build_req(active_token.as_deref())
+                .send()
+                .await
+                .map_err(|_| {
+                    FetchFailure::from(AppError::unavailable(
+                        "market_connection_failed",
+                        "刷新官网授权后重试取数失败，请稍后核对",
+                    ))
+                })?;
         }
-        let response = req.send().await.map_err(|_| {
-            FetchFailure::from(AppError::unavailable(
-                "market_connection_failed",
-                "线上取数未确认完成；没有自动重试，请稍后核对",
-            ))
-        })?;
         let status = response.status();
         if status == StatusCode::NOT_MODIFIED
             && let Some((_, mut cached)) = cached_etag
@@ -514,7 +567,13 @@ async fn request_inner(
             Err(_) => Value::Null,
         };
         if !status.is_success() {
-            let err = classify_market_http_error(status, &raw, retry_after);
+            let err = classify_market_http_error(
+                status,
+                &raw,
+                retry_after,
+                &config.market_base,
+                is_oauth,
+            );
             return Err(FetchFailure {
                 error: err,
                 retry_after,
@@ -657,54 +716,114 @@ async fn backup(State(state): State<AppState>) -> Result<Json<Value>, AppError> 
     state.config.data_runtime.store.run(move|db|{db.execute("VACUUM INTO ?1",[path.to_string_lossy().into_owned()]).map_err(|_|data_store::failure())?;Ok(Json(json!({"path":format!("runtime-backups/{file_name}"),"scope":"cache_jobs_watch_and_agent","notice":"已备份本机缓存、研究任务、盯盘记录、助手对话和本机记忆。API 密钥与 Webhook 凭据不在此备份中；报告、资料凭证和私人账本需另行备份。"})))}).await
 }
 
-fn classify_market_http_error(status: StatusCode, raw: &Value, retry_after: i64) -> AppError {
+fn classify_market_http_error(
+    status: StatusCode,
+    raw: &Value,
+    retry_after: i64,
+    market_base: &str,
+    is_oauth: bool,
+) -> AppError {
     let problem_code = raw["code"].as_str().unwrap_or("");
+    let raw_mod = raw["module"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     if problem_code == "feature_not_purchased" || problem_code == "module_not_subscribed" {
-        let mod_label = raw["module"]
-            .as_str()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .and_then(crate::catalog_sync::module_name_zh);
+        let mod_label = raw_mod.and_then(crate::catalog_sync::module_name_zh);
+        let plans_url = crate::market_auth::build_plans_url_for_module(market_base, raw_mod);
         let msg = match mod_label {
-            Some(name) => format!(
-                "当前 API Key 未开通「{name}」数据模块，请在 https://spark-data.cn/plans 查看对应模块权限"
-            ),
-            None => {
-                "当前 API Key 未开通该数据模块，请在 https://spark-data.cn/plans 查看对应模块权限"
-                    .to_owned()
+            Some(name) => {
+                format!("当前账号未开通「{name}」数据模块，请在 {plans_url} 查看对应模块权限")
             }
+            None => format!("当前账号未开通该数据模块，请在 {plans_url} 查看对应模块权限"),
         };
         AppError::new(StatusCode::FORBIDDEN, "market_feature_not_purchased", &msg)
+            .with_upgrade_prompt(crate::market_auth::build_upgrade_prompt(
+                "module_not_subscribed",
+                market_base,
+                raw_mod,
+                None,
+                None,
+            ))
     } else if problem_code == "not_in_free_pool" {
-        AppError::new(
-            StatusCode::FORBIDDEN,
-            "not_in_free_pool",
-            "该标的不在免 Key 公开预览白名单内；请前往 https://spark-data.cn/auth?mode=signup 免费领取 API Key 解锁全市场直查",
+        let msg = "该标的不在免 Key 公开预览白名单内；请前往 https://spark-data.cn/auth?mode=signup 或一键登录免费账号解锁全市场直查";
+        AppError::new(StatusCode::FORBIDDEN, "not_in_free_pool", msg).with_upgrade_prompt(
+            crate::market_auth::build_upgrade_prompt(
+                "not_in_free_pool",
+                market_base,
+                None,
+                None,
+                None,
+            ),
         )
-    } else if problem_code == "free_quota_exceeded" || status == StatusCode::TOO_MANY_REQUESTS {
-        AppError::new(
-            StatusCode::TOO_MANY_REQUESTS,
-            if problem_code == "free_quota_exceeded" {
-                "free_quota_exceeded"
-            } else {
-                "market_http_429"
-            },
-            &format!(
-                "当前触发频率或匿名预览额度限制，请至少等待 {retry_after} 秒后再试；注册免费 API Key 可切换为账号维度配额"
+    } else if problem_code == "free_quota_exceeded" || problem_code == "free_pool_suspended" {
+        let msg = format!(
+            "当前匿名公开预览额度已达上限，请等待 {retry_after} 秒后再试，或免费登录 SparkData 账号切换为账号级配额"
+        );
+        AppError::new(StatusCode::TOO_MANY_REQUESTS, "free_quota_exceeded", &msg)
+            .with_upgrade_prompt(crate::market_auth::build_upgrade_prompt(
+                "free_quota_exceeded",
+                market_base,
+                None,
+                Some(retry_after),
+                None,
+            ))
+    } else if problem_code == "rate_limited" || status == StatusCode::TOO_MANY_REQUESTS {
+        let msg = format!(
+            "当前触发请求频率上限，请至少等待 {retry_after} 秒后再试，或前往官网升级更高频率档位"
+        );
+        AppError::new(StatusCode::TOO_MANY_REQUESTS, "market_http_429", &msg).with_upgrade_prompt(
+            crate::market_auth::build_upgrade_prompt(
+                "rate_limited",
+                market_base,
+                None,
+                Some(retry_after),
+                None,
+            ),
+        )
+    } else if problem_code == "batch_too_large" {
+        let msg = raw["detail"]
+            .as_str()
+            .unwrap_or("单批请求的标的数超出当前账号档位上限，请缩减标的数或升级配额档位");
+        AppError::new(StatusCode::BAD_REQUEST, "batch_too_large", msg).with_upgrade_prompt(
+            crate::market_auth::build_upgrade_prompt(
+                "batch_too_large",
+                market_base,
+                None,
+                None,
+                None,
             ),
         )
     } else if status == StatusCode::UNAUTHORIZED {
-        AppError::new(
-            StatusCode::UNAUTHORIZED,
-            "market_http_401",
-            "API Key 无效、已过期或已吊销，请在设置页更新密钥",
-        )
+        if is_oauth {
+            crate::market_auth::oauth_reauth_error(market_base, None)
+        } else {
+            AppError::new(
+                StatusCode::UNAUTHORIZED,
+                "market_http_401",
+                "API Key 无效、已过期或已吊销，请在设置页更新密钥或改用官网一键登录",
+            )
+            .with_upgrade_prompt(crate::market_auth::build_upgrade_prompt(
+                "oauth_reauth_required",
+                market_base,
+                None,
+                None,
+                Some("当前 API Key 无效、已过期或已吊销，可点击下方按钮改用官网 OAuth 一键登录，或在设置页更新密钥。"),
+            ))
+        }
     } else if status == StatusCode::FORBIDDEN {
         AppError::new(
             StatusCode::FORBIDDEN,
             "market_http_403",
             "当前账号暂无该接口访问权限，请检查模块订阅状态",
         )
+        .with_upgrade_prompt(crate::market_auth::build_upgrade_prompt(
+            "module_not_subscribed",
+            market_base,
+            raw_mod,
+            None,
+            None,
+        ))
     } else if status == StatusCode::BAD_REQUEST {
         AppError::new(
             StatusCode::BAD_REQUEST,
@@ -737,19 +856,35 @@ mod tests {
 
     #[test]
     fn error_mapper_guides_module_not_subscribed_and_signup_urls() {
+        let base = "https://spark-data.cn";
         let mod_err = classify_market_http_error(
             StatusCode::FORBIDDEN,
             &json!({"code": "module_not_subscribed", "module": "financial"}),
             30,
+            base,
+            true,
         );
         assert_eq!(mod_err.code, "market_feature_not_purchased");
         assert!(mod_err.message.contains("财务与基本面"));
-        assert!(mod_err.message.contains("https://spark-data.cn/plans"));
+        assert!(
+            mod_err
+                .message
+                .contains("https://spark-data.cn/plans?product=module:financial")
+        );
+        let prompt = mod_err.upgrade_prompt.expect("module upgrade prompt");
+        assert_eq!(prompt["kind"], "subscribe_module");
+        assert_eq!(prompt["missing_module"], "financial");
+        assert_eq!(
+            prompt["upgrade_url"],
+            "https://spark-data.cn/plans?product=module:financial"
+        );
 
         let free_err = classify_market_http_error(
             StatusCode::FORBIDDEN,
             &json!({"code": "not_in_free_pool"}),
             30,
+            base,
+            false,
         );
         assert_eq!(free_err.code, "not_in_free_pool");
         assert!(
@@ -757,5 +892,20 @@ mod tests {
                 .message
                 .contains("https://spark-data.cn/auth?mode=signup")
         );
+        let free_prompt = free_err.upgrade_prompt.expect("login upgrade prompt");
+        assert_eq!(free_prompt["kind"], "login_required");
+        assert_eq!(free_prompt["primary_action"], "oauth_login");
+
+        let rate_err = classify_market_http_error(
+            StatusCode::TOO_MANY_REQUESTS,
+            &json!({"code": "rate_limited"}),
+            25,
+            base,
+            true,
+        );
+        assert_eq!(rate_err.code, "market_http_429");
+        let rate_prompt = rate_err.upgrade_prompt.expect("rate upgrade prompt");
+        assert_eq!(rate_prompt["kind"], "upgrade_quota");
+        assert_eq!(rate_prompt["retry_after_secs"], 25);
     }
 }

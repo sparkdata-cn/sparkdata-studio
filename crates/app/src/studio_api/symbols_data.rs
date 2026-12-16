@@ -164,7 +164,7 @@ pub(super) async fn search_symbol_pool(
         .collect();
 
     // 若已配置 SparkData API Key 且输入了查询词，实时联查 CompanyBasicInfo 覆盖全市场 5000+ 只 A 股
-    if !q.is_empty() && q.chars().count() <= 30 && state.config.market_key.is_some() {
+    if !q.is_empty() && q.chars().count() <= 30 && state.config.has_market_auth() {
         let body = crate::sparkdata_v1_wire::equity_operation_body(
             std::slice::from_ref(&q),
             &[("pageNo", json!(1)), ("pageSize", json!(8))],
@@ -333,7 +333,8 @@ pub(super) async fn toggle_data_hub_module(
             "未知的 SparkData 数据模块编码",
         ));
     }
-    let market_cfg = state.config.market_key.is_some();
+    let market_cfg = state.config.has_market_auth();
+    let market_base = state.config.market_base.clone();
     let enable = req.enabled;
     let payload = store_of(&state)
         .run(move |db| {
@@ -346,14 +347,41 @@ pub(super) async fn toggle_data_hub_module(
                         .map(|list| list.iter().any(|u| u == &code))
                         .unwrap_or(code == "basic"));
             if enable && !unlocked {
+                let plans_url =
+                    crate::market_auth::build_plans_url_for_module(&market_base, Some(&code));
+                let prompt = if market_cfg {
+                    crate::market_auth::build_upgrade_prompt(
+                        "module_not_subscribed",
+                        &market_base,
+                        Some(&code),
+                        None,
+                        None,
+                    )
+                } else {
+                    let mod_name = crate::catalog_sync::module_name_zh(&code).unwrap_or(&code);
+                    let mut p = crate::market_auth::build_upgrade_prompt(
+                        "not_in_free_pool",
+                        &market_base,
+                        Some(&code),
+                        None,
+                        Some(&format!(
+                            "当前为免登公开预览模式；请先用 SparkData 账号一键登录以同步已购权益，或前往官网订阅「{mod_name}」模块。"
+                        )),
+                    );
+                    p["missing_module"] = json!(code);
+                    p["missing_module_name"] = json!(mod_name);
+                    p["upgrade_url"] = json!(plans_url);
+                    p
+                };
                 return Err(AppError::bad(
                     "module_requires_key",
                     if market_cfg {
-                        "当前 SparkData 账号尚未开通该数据模块权限，请前往 https://spark-data.cn/plans 开通对应模块后再点亮"
+                        "当前 SparkData 账号尚未开通该数据模块权限，请前往官网订阅后回来继续"
                     } else {
-                        "该模块属于付费数据模块，请先前往「⚙ 模型与数据源设置」填入已开通对应权限的 SparkData API Key 后再点亮加入采集"
+                        "当前为免登预览模式，请先用 SparkData 账号一键登录或配置 API Key"
                     },
-                ));
+                )
+                .with_upgrade_prompt(prompt));
             }
             let mut list = load_enabled_hub_modules(db, market_cfg)?;
             if enable {
@@ -428,7 +456,7 @@ pub(super) fn format_pool_chg(chg_pct: f64) -> (String, bool) {
 
 /// 按当前北京时间时段批量刷新 `symbol_pool` 全部标的的最新价格、涨跌幅与时段口径并落盘 SQLite。
 pub(super) async fn refresh_symbol_pool_quotes_core(state: &AppState) -> Result<Value, AppError> {
-    let market_cfg = state.config.market_key.is_some();
+    let market_cfg = state.config.has_market_auth();
     let (existing_pool, unlocked_opt) = store_of(state)
         .run(move |db| {
             ensure_seeded(db)?;
@@ -557,7 +585,7 @@ pub(super) async fn run_data_hub_sync_core(
     max_total_secs: u64,
 ) -> Result<Value, AppError> {
     let started = Instant::now();
-    let market_cfg = state.config.market_key.is_some();
+    let market_cfg = state.config.has_market_auth();
     let enabled_codes = store_of(state)
         .run(move |db| {
             ensure_seeded(db)?;
@@ -669,7 +697,7 @@ pub(super) async fn run_data_hub_sync_core(
         }
     }
 
-    // 若已配置 SparkData API Key，使用官方合法路由 `/v1/data-readiness` 验活密钥，并并发按模块真实探测订阅权限
+    // 若已登录 SparkData 账号（OAuth）或已配置 API Key，使用官方合法路由 `/v1/data-readiness` 验活，并并发按模块真实探测订阅权限
     // 铁律：HTTP 401/403 鉴权失败时严禁再塞 `basic` 冒充 1/8，必须置 `probed_unlocked = Some(vec![])`（0/8 红灯）！
     let mut probed_unlocked: Option<Vec<String>> = if market_cfg {
         None
@@ -681,112 +709,170 @@ pub(super) async fn run_data_hub_sync_core(
         .filter(|c| c.as_str() != "basic")
         .cloned()
         .collect();
-    if live_ok && let Some(ref key) = state.config.market_key {
-        let auth_url = format!("{}/v1/data-readiness", state.config.market_base);
-        match tokio::time::timeout(
-            step_timeout,
-            state
-                .config
-                .market_client
-                .get(&auth_url)
-                .bearer_auth(key)
-                .send(),
-        )
-        .await
-        {
-            Ok(Ok(resp)) if resp.status().is_success() => {
-                // 密钥有效：并发对 7 大付费模块发起零回源开销的契约鉴权探测（400/2xx=已开通，403=未开通）
-                let probe_futs = PAID_MODULE_PROBE_OPS.iter().map(|&(mod_code, op_name)| {
-                    let client = state.config.market_client.clone();
-                    let op_url = format!(
-                        "{}/v1/data/operations/{op_name}",
-                        state.config.market_base
-                    );
-                    let bearer = key.clone();
-                    async move {
-                        let res = tokio::time::timeout(
-                            step_timeout,
-                            client
-                                .post(&op_url)
-                                .bearer_auth(&bearer)
-                                .json(&json!({ "parameters": { "__studio_entitlement_probe": true } }))
-                                .send(),
+    if live_ok && market_cfg {
+        match state.config.resolve_market_bearer().await {
+            Err(auth_err) => {
+                error_code = auth_err.code;
+                error_message = auth_err.message;
+                probed_unlocked = Some(Vec::new());
+                if paid_enabled.is_empty() {
+                    failed_modules.push("basic".into());
+                } else {
+                    failed_modules.extend(paid_enabled.clone());
+                }
+            }
+            Ok(Some((mut key, is_oauth))) => {
+                let auth_url = format!("{}/v1/data-readiness", state.config.market_base);
+                let mut auth_resp = tokio::time::timeout(
+                    step_timeout,
+                    state
+                        .config
+                        .market_client
+                        .get(&auth_url)
+                        .bearer_auth(&key)
+                        .send(),
+                )
+                .await;
+                let mut auth_reauth_failed = false;
+                if let Ok(Ok(ref r)) = auth_resp
+                    && r.status().as_u16() == 401
+                    && is_oauth
+                {
+                    match state
+                        .config
+                        .market_auth
+                        .force_refresh_after_401(
+                            &state.config.market_client,
+                            &state.config.market_base,
+                            &key,
                         )
-                        .await;
-                        (mod_code, res)
-                    }
-                });
-                let results = futures_util::future::join_all(probe_futs).await;
-                let mut unlocked_now = vec!["basic".to_owned()];
-                let mut any_auth_401 = false;
-                let mut all_modules_resolved = true;
-                for (mod_code, res) in results {
-                    match res {
-                        Ok(Ok(r)) => {
-                            let st = r.status().as_u16();
-                            if (200..300).contains(&st) || st == 400 {
-                                unlocked_now.push(mod_code.to_owned());
-                            } else if st == 403 {
-                                // 该模块当前账号未订阅，诚实归类为未开通（局部权限黄灯）
-                            } else if st == 401 {
-                                any_auth_401 = true;
-                                failed_modules.push(mod_code.to_owned());
+                        .await
+                    {
+                        Ok(fresh) => {
+                            key = fresh;
+                            auth_resp = tokio::time::timeout(
+                                step_timeout,
+                                state
+                                    .config
+                                    .market_client
+                                    .get(&auth_url)
+                                    .bearer_auth(&key)
+                                    .send(),
+                            )
+                            .await;
+                        }
+                        Err(reauth_err) => {
+                            auth_reauth_failed = true;
+                            error_code = reauth_err.code;
+                            error_message = reauth_err.message;
+                            probed_unlocked = Some(Vec::new());
+                            if paid_enabled.is_empty() {
+                                failed_modules.push("basic".into());
                             } else {
-                                all_modules_resolved = false;
-                                if paid_enabled.iter().any(|c| c == mod_code) {
-                                    let (ec, em) = classify_http_fault(st);
-                                    error_code = ec.into();
-                                    error_message = em;
-                                    failed_modules.push(mod_code.to_owned());
+                                failed_modules.extend(paid_enabled.clone());
+                            }
+                        }
+                    }
+                }
+                if !auth_reauth_failed {
+                    match auth_resp {
+                        Ok(Ok(resp)) if resp.status().is_success() => {
+                            // 凭据有效：并发对 7 大付费模块发起零回源开销的契约鉴权探测（400/2xx=已开通，403=未开通）
+                            let probe_futs = PAID_MODULE_PROBE_OPS.iter().map(|&(mod_code, op_name)| {
+                                let client = state.config.market_client.clone();
+                                let op_url = format!(
+                                    "{}/v1/data/operations/{op_name}",
+                                    state.config.market_base
+                                );
+                                let bearer = key.clone();
+                                async move {
+                                    let res = tokio::time::timeout(
+                                        step_timeout,
+                                        client
+                                            .post(&op_url)
+                                            .bearer_auth(&bearer)
+                                            .json(&json!({ "parameters": { "__studio_entitlement_probe": true } }))
+                                            .send(),
+                                    )
+                                    .await;
+                                    (mod_code, res)
                                 }
+                            });
+                            let results = futures_util::future::join_all(probe_futs).await;
+                            let mut unlocked_now = vec!["basic".to_owned()];
+                            let mut any_auth_401 = false;
+                            let mut all_modules_resolved = true;
+                            for (mod_code, res) in results {
+                                match res {
+                                    Ok(Ok(r)) => {
+                                        let st = r.status().as_u16();
+                                        if (200..300).contains(&st) || st == 400 {
+                                            unlocked_now.push(mod_code.to_owned());
+                                        } else if st == 403 {
+                                            // 该模块当前账号未订阅，诚实归类为未开通（局部权限黄灯）
+                                        } else if st == 401 {
+                                            any_auth_401 = true;
+                                            failed_modules.push(mod_code.to_owned());
+                                        } else {
+                                            all_modules_resolved = false;
+                                            if paid_enabled.iter().any(|c| c == mod_code) {
+                                                let (ec, em) = classify_http_fault(st);
+                                                error_code = ec.into();
+                                                error_message = em;
+                                                failed_modules.push(mod_code.to_owned());
+                                            }
+                                        }
+                                    }
+                                    _ => {
+                                        all_modules_resolved = false;
+                                        if paid_enabled.iter().any(|c| c == mod_code) {
+                                            error_code = "auth_probe_failed".into();
+                                            error_message =
+                                                "鉴权数据通道连接中断，请检查网络或 SparkData 服务状态".into();
+                                            failed_modules.push(mod_code.to_owned());
+                                        }
+                                    }
+                                }
+                            }
+                            if any_auth_401 {
+                                let (ec, em) = classify_http_fault(401);
+                                error_code = ec.into();
+                                error_message = em;
+                                if failed_modules.is_empty() {
+                                    failed_modules.push("basic".into());
+                                }
+                                probed_unlocked = Some(Vec::new());
+                            } else if all_modules_resolved {
+                                probed_unlocked = Some(unlocked_now);
+                            }
+                        }
+                        Ok(Ok(resp)) => {
+                            let st = resp.status().as_u16();
+                            let (ec, em) = classify_http_fault(st);
+                            error_code = ec.into();
+                            error_message = em;
+                            if st == 401 || st == 403 {
+                                probed_unlocked = Some(Vec::new());
+                            }
+                            if paid_enabled.is_empty() {
+                                failed_modules.push("basic".into());
+                            } else {
+                                failed_modules.extend(paid_enabled.clone());
                             }
                         }
                         _ => {
-                            all_modules_resolved = false;
-                            if paid_enabled.iter().any(|c| c == mod_code) {
-                                error_code = "auth_probe_failed".into();
-                                error_message =
-                                    "鉴权数据通道连接中断，请检查网络或 SparkData 服务状态".into();
-                                failed_modules.push(mod_code.to_owned());
+                            error_code = "auth_probe_failed".into();
+                            error_message = "鉴权数据通道连接中断，请检查网络或登录授权状态".into();
+                            if paid_enabled.is_empty() {
+                                failed_modules.push("basic".into());
+                            } else {
+                                failed_modules.extend(paid_enabled.clone());
                             }
                         }
                     }
                 }
-                if any_auth_401 {
-                    let (ec, em) = classify_http_fault(401);
-                    error_code = ec.into();
-                    error_message = em;
-                    if failed_modules.is_empty() {
-                        failed_modules.push("basic".into());
-                    }
-                    probed_unlocked = Some(Vec::new());
-                } else if all_modules_resolved {
-                    probed_unlocked = Some(unlocked_now);
-                }
             }
-            Ok(Ok(resp)) => {
-                let st = resp.status().as_u16();
-                let (ec, em) = classify_http_fault(st);
-                error_code = ec.into();
-                error_message = em;
-                if st == 401 || st == 403 {
-                    probed_unlocked = Some(Vec::new());
-                }
-                if paid_enabled.is_empty() {
-                    failed_modules.push("basic".into());
-                } else {
-                    failed_modules.extend(paid_enabled.clone());
-                }
-            }
-            _ => {
-                error_code = "auth_probe_failed".into();
-                error_message = "鉴权数据通道连接中断，请检查网络或 API Key 配置".into();
-                if paid_enabled.is_empty() {
-                    failed_modules.push("basic".into());
-                } else {
-                    failed_modules.extend(paid_enabled.clone());
-                }
-            }
+            Ok(None) => {}
         }
     }
 
@@ -918,8 +1004,8 @@ pub(super) async fn fetch_symbol_daily_bars(
         return (Some(bars), "local_byod");
     }
 
-    // 1. 若已配置 SPARKDATA_API_KEY，优先经 data_gateway 拉取鉴权历史日线（自动命中 SQLite 缓存）
-    if state.config.market_key.is_some() {
+    // 1. 若已登录 SparkData 账号或已配置 API Key，优先经 data_gateway 拉取鉴权历史日线（自动命中 SQLite 缓存）
+    if state.config.has_market_auth() {
         let adj = if is_etf_or_idx { "raw" } else { "forward" };
         if let Ok(input) = crate::market::input_window(&state.config, sym, adj, days).await {
             let parsed: Vec<DailyBar> = input
@@ -1320,7 +1406,7 @@ pub(super) async fn enrich_bars_with_live_pit_factors(
     bars: &mut [DailyBar],
     modules: &[String],
 ) -> (usize, usize) {
-    if state.config.market_key.is_none() || bars.is_empty() {
+    if !state.config.has_market_auth() || bars.is_empty() {
         return (0, 0);
     }
     let sec_rule = crate::ashare_rules::classify_ashare_security(sym, "");

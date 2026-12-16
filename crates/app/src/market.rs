@@ -442,7 +442,7 @@ pub async fn fetch_intraday_latest_tick(
     symbol: &str,
     bj_date: &str,
 ) -> Result<Option<IntradayTickPoint>, AppError> {
-    if config.market_key.is_none() {
+    if !config.has_market_auth() {
         return Ok(None);
     }
     let asset = public_instrument_asset_class(symbol);
@@ -754,8 +754,15 @@ async fn input_public_preview(
             AppError::new(
                 axum::http::StatusCode::FORBIDDEN,
                 "not_in_free_pool",
-                "该标的不在免 Key 公开预览白名单内；请前往 https://spark-data.cn/auth?mode=signup 免费领取 API Key 解锁全市场直查",
+                "该标的不在免 Key 公开预览白名单内；请免费一键登录 SparkData 账号解锁全市场直查",
             )
+            .with_upgrade_prompt(crate::market_auth::build_upgrade_prompt(
+                "not_in_free_pool",
+                &config.market_base,
+                None,
+                None,
+                None,
+            ))
         })?;
     let bars_raw = public_daily_bars(config, symbol).await?;
     let mut bars = extract_public_bars(&bars_raw, symbol);
@@ -841,7 +848,7 @@ pub async fn input_window_with_options(
     intraday_allowed: bool,
     force_refresh: bool,
 ) -> Result<AnalysisInput, AppError> {
-    if config.market_key.is_none() {
+    if !config.has_market_auth() {
         return input_public_preview(config, symbol, adjustment).await;
     }
     let session_info = classify_cn_market_session(now);
@@ -972,7 +979,7 @@ pub async fn fetch_quotes_via_session_bars(
     }
 
     // 1. 免 Key 公开预览模式
-    if config.market_key.is_none() {
+    if !config.has_market_auth() {
         let mut pub_cfg = config.clone();
         if force_refresh {
             pub_cfg.refresh_after = pub_cfg

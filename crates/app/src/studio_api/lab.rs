@@ -1575,7 +1575,7 @@ pub(super) async fn post_lab_ablation(
             "仅支持对比财务与基本面、估值与因子、资金与交易或指数与板块模块",
         ));
     }
-    let market_cfg = state.config.market_key.is_some();
+    let market_cfg = state.config.has_market_auth();
     let (profile, unlocked_list, library_curves) = store_of(&state)
         .run(move |db| {
             ensure_seeded(db)?;
@@ -1856,7 +1856,7 @@ pub(super) async fn post_handcraft_evaluate(
     let lookback = req.lookback.clamp(5, 120);
     let stop_loss = req.stop_loss.clamp(0.02, 0.30);
     let slippage = req.slippage_bps.clamp(0.0, 50.0);
-    let market_cfg = state.config.market_key.is_some();
+    let market_cfg = state.config.has_market_auth();
     let scope_key = build_trial_scope_key(std::slice::from_ref(&sym), "daily");
 
     let (profile, constitution, sym_name, server_trial_count, enabled_hub_mods, library_curves) =
@@ -2249,7 +2249,7 @@ pub(super) async fn post_portfolio_backtest(
         .any(|(_, _, _, src)| *src != "synthetic_demo");
     let any_byod = fetched.iter().any(|(_, _, _, src)| *src == "local_byod");
     let data_source = if all_live {
-        if state.config.market_key.is_some() {
+        if state.config.has_market_auth() {
             "sparkdata_authenticated"
         } else if any_byod {
             "local_byod"

@@ -16,6 +16,7 @@ mod desktop_window;
 mod embedded_web;
 mod error;
 mod market;
+mod market_auth;
 mod model_gateway;
 mod secret_vault;
 mod server;

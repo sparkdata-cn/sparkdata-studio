@@ -175,7 +175,7 @@ pub(super) async fn post_provider(
         last_tested_at: String::new(),
         last_test_message: String::new(),
     };
-    let market_cfg = state.config.market_key.is_some();
+    let market_cfg = state.config.has_market_auth();
     let cfg = (*state.config).clone();
     let (list, experts) = store_of(&state)
         .run(move |db| {
@@ -224,7 +224,7 @@ pub(super) async fn delete_provider(
     Path(id): Path<String>,
 ) -> Result<Json<Value>, AppError> {
     let id_for_db = id.clone();
-    let market_cfg = state.config.market_key.is_some();
+    let market_cfg = state.config.has_market_auth();
     let cfg = (*state.config).clone();
     let _ = studio_llm::save_provider_key(&state.config.config_dir, &id, None);
     let (list, routes, deleted_name, experts) = store_of(&state)
@@ -251,7 +251,7 @@ pub(super) async fn delete_provider(
 pub(super) async fn reset_providers(
     State(state): State<AppState>,
 ) -> Result<Json<Value>, AppError> {
-    let market_cfg = state.config.market_key.is_some();
+    let market_cfg = state.config.has_market_auth();
     let cfg = (*state.config).clone();
     let (list, routes, experts) = store_of(&state)
         .run(move |db| {
@@ -338,7 +338,7 @@ pub(super) async fn put_provider_credentials(
     studio_llm::hydrate_providers(&state.config, &mut single);
     let updated_prov = single.remove(0);
 
-    let market_cfg = state.config.market_key.is_some();
+    let market_cfg = state.config.has_market_auth();
     let cfg = (*state.config).clone();
     let (list, experts) = store_of(&state)
         .run(move |db| {
@@ -412,7 +412,7 @@ pub(super) async fn ping_provider(
     prov.last_test_message = short_msg;
 
     let saved_prov = prov.clone();
-    let market_cfg = state.config.market_key.is_some();
+    let market_cfg = state.config.has_market_auth();
     let cfg = (*state.config).clone();
     let (all_providers, annotated_experts) = store_of(&state)
         .run(move |db| {
@@ -510,7 +510,7 @@ pub(super) async fn post_connectivity_test_all(
         let _ = refresh_symbol_pool_quotes_core(&state).await;
     }
 
-    let market_cfg = state.config.market_key.is_some();
+    let market_cfg = state.config.has_market_auth();
     let cfg = (*state.config).clone();
     let (all_providers, data_hub, annotated_experts, symbol_pool) = store_of(&state)
         .run(move |db| {

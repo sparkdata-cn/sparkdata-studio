@@ -10,7 +10,9 @@ typedef JsonMap = Map<String, dynamic>;
 
 class ApiFailure implements Exception {
   final String message;
-  ApiFailure(this.message);
+  final String code;
+  final JsonMap? upgradePrompt;
+  ApiFailure(this.message, {this.code = '', this.upgradePrompt});
   @override
   String toString() => message;
 }
@@ -69,7 +71,13 @@ class Api {
       final value = jsonDecode(response.body);
       if (value is! JsonMap) throw ApiFailure('服务响应不是有效的数据对象');
       if (response.statusCode >= 400) {
-        throw ApiFailure('${value['error']?['message'] ?? '暂时没有完成，请稍后重试'}');
+        final errObj = value['error'] is JsonMap ? value['error'] as JsonMap : null;
+        final rawPrompt = errObj?['upgrade_prompt'];
+        throw ApiFailure(
+          '${errObj?['message'] ?? '暂时没有完成，请稍后重试'}',
+          code: '${errObj?['code'] ?? ''}',
+          upgradePrompt: rawPrompt is JsonMap ? Map<String, dynamic>.from(rawPrompt) : null,
+        );
       }
       return value;
     } on ApiFailure {

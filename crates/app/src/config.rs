@@ -12,6 +12,7 @@ pub const DEFAULT_MODEL_NAME: &str = "deepseek-chat";
 pub struct Config {
     pub refresh_after: i64,
     pub data_runtime: std::sync::Arc<crate::data_gateway::Runtime>,
+    pub market_auth: std::sync::Arc<crate::market_auth::MarketAuthRuntime>,
     pub market_base: String,
     pub market_key: Option<String>,
     pub market_client: reqwest::Client,
@@ -181,15 +182,22 @@ impl Config {
             s.market_key = crate::secret_vault::open_opt_secret(s.market_key.take());
             s.model_key = crate::secret_vault::open_opt_secret(s.model_key.take());
         }
+        let env_market_key = load_credential(
+            "SPARKDATA_API_KEY",
+            "SPARKDATA_API_KEY_FILE",
+            &config_dir.join("secrets/sparkdata-api-key"),
+        )?;
+        let saved_manual_key = saved.as_ref().and_then(|value| value.market_key.clone());
         // 页面已保存配置优先；未保存时依次读取标准环境变量与受保护密钥文件。
         let market_key = match &saved {
             Some(value) => value.market_key.clone(),
-            None => load_credential(
-                "SPARKDATA_API_KEY",
-                "SPARKDATA_API_KEY_FILE",
-                &config_dir.join("secrets/sparkdata-api-key"),
-            )?,
+            None => env_market_key.clone(),
         };
+        let market_auth = crate::market_auth::MarketAuthRuntime::open(
+            &config_dir,
+            saved_manual_key,
+            env_market_key,
+        );
         let model_key = match &saved {
             Some(value) => value.model_key.clone(),
             None => load_credential(
@@ -202,6 +210,7 @@ impl Config {
         let mut config = Self {
             refresh_after: 0,
             data_runtime,
+            market_auth,
             market_base,
             model_base,
             market_key,
@@ -248,6 +257,24 @@ impl Config {
         self.workbuddy_model = value.workbuddy_model;
         self.theme = value.theme;
         self.refresh_seconds = value.refresh_seconds;
+    }
+
+    /// 当前是否已具备任一有效市场数据鉴权凭据（官网 OAuth 授权 或 手动/环境变量 API Key）。
+    pub fn has_market_auth(&self) -> bool {
+        self.market_auth.has_auth() || self.market_key.is_some()
+    }
+
+    /// 统一异步解析当前请求应携带的 Bearer Token 与是否为 OAuth 令牌。
+    pub async fn resolve_market_bearer(
+        &self,
+    ) -> Result<Option<(String, bool)>, crate::error::AppError> {
+        if self.market_auth.has_auth() {
+            return self
+                .market_auth
+                .resolve_bearer(&self.market_client, &self.market_base)
+                .await;
+        }
+        Ok(self.market_key.clone().map(|k| (k, false)))
     }
 
     pub fn is_local_model_base(&self) -> bool {

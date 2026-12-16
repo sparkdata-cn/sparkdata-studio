@@ -11,19 +11,44 @@ import '../pages/settings_page.dart';
 import '../pages/strategy_library_page.dart';
 import '../state/studio_store.dart';
 import '../theme/studio_theme.dart';
+import 'oauth_upgrade_dialogs.dart';
 import 'studio_fx.dart';
 
-/// SparkData Studio 统一壳层（9 页侧栏导航 + 顶栏全局控制 + 双主题规范）：
+/// SparkData Studio 统一壳层（9 页侧栏导航 + 顶栏全局控制 + 账号 OAuth 胶囊 + 双主题规范）：
 /// - 左侧 228px「6+1 导航 + 底部设置」（层级清爽、现代无衬线徽标、当前区克制高亮 + 左侧 3px 蓝条）
-/// - 顶部 52px 全局控制栏：按当前功能区呈现专属左侧状态胶囊 + 右侧「深空蓝/暖纸浅」「红涨绿跌/绿涨红跌」与页面主动作按钮
-class StudioShell extends StatelessWidget {
+/// - 顶部 52px 全局控制栏：按当前功能区呈现专属左侧状态胶囊 + 右侧账号胶囊、「深空蓝/暖纸浅」「红涨绿跌/绿涨红跌」与页面主动作按钮
+class StudioShell extends StatefulWidget {
   final StudioStore store;
 
   const StudioShell({super.key, required this.store});
 
   @override
+  State<StudioShell> createState() => _StudioShellState();
+}
+
+class _StudioShellState extends State<StudioShell> with WidgetsBindingObserver {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      widget.store.onAppWindowFocused();
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final s = store;
+    final s = widget.store;
     final p = StudioPalette.of(s.isDark);
 
     if (s.systemShutdownCompleted) {
@@ -233,7 +258,7 @@ class StudioShell extends StatelessWidget {
                       child: Row(
                         children: [
                           Expanded(
-                            flex: 56,
+                            flex: 48,
                             child: SingleChildScrollView(
                               scrollDirection: Axis.horizontal,
                               child: Row(children: _buildTopbarLeft(p, s, litCount, totalMod, unlockedMod, dsStatus, dsHealth)),
@@ -241,7 +266,7 @@ class StudioShell extends StatelessWidget {
                           ),
                           const SizedBox(width: 12),
                           Flexible(
-                            flex: 44,
+                            flex: 52,
                             child: Align(
                               alignment: Alignment.centerRight,
                               child: SingleChildScrollView(
@@ -249,6 +274,9 @@ class StudioShell extends StatelessWidget {
                                 child: Row(
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
+                                // SparkData 账号 OAuth / 权限状态胶囊
+                                _buildTopbarAccountPill(p, s, unlockedMod, totalMod),
+                                const SizedBox(width: 7),
                                 // 全局深/浅主题切换胶囊
                                 _segContainer(
                                   p,
@@ -353,6 +381,12 @@ class StudioShell extends StatelessWidget {
                 ),
               ),
             ),
+
+          // 全局「登录 / 开通模块 / 升级配额 → 买完原地续跑」统一弹窗与 OAuth 授权确认浮层
+          if (s.activeUpgradePrompt != null && !s.oauthDialogOpen)
+            UpgradeEntitlementModalOverlay(store: s, p: p),
+          if (s.oauthDialogOpen)
+            OAuthLoginModalOverlay(store: s, p: p),
         ],
       ),
     );
@@ -719,11 +753,8 @@ class StudioShell extends StatelessWidget {
           StudioBtn(p: p, label: '＋ 新建 AI 策略', variant: 'cta', onTap: () => s.selectNav(2)),
         ];
       case 1:
-        final allUnlocked = s.datasourceStatus == 'green';
         return [
           const SizedBox(width: 8),
-          StudioBtn(p: p, label: allUnlocked ? '⚙ 管理 API Key' : '🔑 填入 API Key', variant: 'emerald', onTap: () => s.selectNav(7)),
-          const SizedBox(width: 7),
           StudioBtn(p: p, label: s.busy ? '同步中...' : '⚡ 立即同步', variant: 'cta', onTap: s.busy ? null : () => s.syncDataHub()),
         ];
       case 2:
@@ -854,6 +885,111 @@ class StudioShell extends StatelessWidget {
           ),
         ];
     }
+  }
+
+  Widget _buildTopbarAccountPill(
+    StudioPalette p,
+    StudioStore s,
+    int unlockedMod,
+    int totalMod,
+  ) {
+    if (!s.isMarketAuthenticated) {
+      return Tooltip(
+        message: '使用 SparkData 官网账号一键 OAuth 登录（免手动复制 API Key）',
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            onTap: () => s.startOAuthLogin(openBrowser: true, preservePendingResume: false),
+            borderRadius: BorderRadius.circular(99),
+            child: _topPill(
+              p,
+              prefix: '🔑 ',
+              strong: '登录 SparkData',
+              tone: 'cyan',
+              dotColor: p.brandAccent,
+            ),
+          ),
+        ),
+      );
+    }
+
+    final isOAuth = s.isOAuthAuthenticated;
+    final label = isOAuth ? 'SparkData · $unlockedMod/$totalMod ▾' : 'API Key · $unlockedMod/$totalMod ▾';
+    return PopupMenuButton<String>(
+      tooltip: isOAuth ? 'SparkData OAuth 账号与权限菜单' : 'API Key 权限与账号菜单',
+      color: p.surface,
+      onSelected: (val) {
+        switch (val) {
+          case 'oauth_login':
+            s.startOAuthLogin(openBrowser: true, preservePendingResume: false);
+            break;
+          case 'refresh':
+            s.refreshEntitlementsAndResume();
+            break;
+          case 'plans':
+            s.openExternalOfficialUrl('https://spark-data.cn/plans');
+            break;
+          case 'settings':
+            s.selectNav(7);
+            break;
+          case 'logout':
+            s.logoutOAuth();
+            break;
+        }
+      },
+      itemBuilder: (_) => [
+        PopupMenuItem<String>(
+          enabled: false,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                isOAuth
+                    ? '✓ 已授权 SparkData 账号${s.authTenantShort.isNotEmpty ? ' (${s.authTenantShort})' : ''}'
+                    : '✓ 当前生效：${s.hasManualMarketKey ? '手动 API Key' : '环境变量 API Key'}',
+                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.textPrimary),
+              ),
+              Text(
+                '已开通 $unlockedMod/$totalMod 个数据模块 · ${s.secretStorageLabel}',
+                style: TextStyle(fontSize: 10.6, color: p.textMuted),
+              ),
+            ],
+          ),
+        ),
+        const PopupMenuDivider(),
+        if (!isOAuth)
+          PopupMenuItem<String>(
+            value: 'oauth_login',
+            child: Text('⚡ 切换为官网账号一键登录', style: TextStyle(fontSize: 12, color: p.brandAccent, fontWeight: FontWeight.w700)),
+          ),
+        PopupMenuItem<String>(
+          value: 'refresh',
+          child: Text('🔄 刷新订阅与模块权限', style: TextStyle(fontSize: 12, color: p.textPrimary)),
+        ),
+        PopupMenuItem<String>(
+          value: 'plans',
+          child: Text('🚀 前往官网订阅 / 升级模块 ↗', style: TextStyle(fontSize: 12, color: p.brandAccent, fontWeight: FontWeight.w600)),
+        ),
+        PopupMenuItem<String>(
+          value: 'settings',
+          child: Text('⚙ 账号与数据源设置', style: TextStyle(fontSize: 12, color: p.textSecondary)),
+        ),
+        if (isOAuth) ...[
+          const PopupMenuDivider(),
+          PopupMenuItem<String>(
+            value: 'logout',
+            child: Text('退出 SparkData 账号', style: TextStyle(fontSize: 12, color: p.coral, fontWeight: FontWeight.w600)),
+          ),
+        ],
+      ],
+      child: _topPill(
+        p,
+        prefix: isOAuth ? '✓ ' : '🔑 ',
+        strong: label,
+        tone: isOAuth ? 'live' : 'cyan',
+        dotColor: isOAuth ? p.emerald : p.brandAccent,
+      ),
+    );
   }
 
   Widget _topPill(

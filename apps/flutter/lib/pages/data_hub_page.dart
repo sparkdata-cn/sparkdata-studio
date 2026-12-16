@@ -255,10 +255,12 @@ bars = client.bars("XSHG:510300", start="2023-01-01", adjustment="forward")''';
                           const SizedBox(width: 8),
                           StudioBtn(
                             p: p,
-                            label: '🔑 获取 / 配置 Key ↗',
+                            label: s.isMarketAuthenticated ? '⚙ 账号与订阅 ↗' : '⚡ 一键登录 SparkData',
                             variant: 'cta',
                             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                            onTap: () => s.selectNav(7),
+                            onTap: s.isMarketAuthenticated
+                                ? () => s.selectNav(7)
+                                : () => s.startOAuthLogin(openBrowser: true, preservePendingResume: false),
                           ),
                         ],
                       ),
@@ -465,7 +467,7 @@ bars = client.bars("XSHG:510300", start="2023-01-01", adjustment="forward")''';
                                                     : '休市待命 · $lastSyncShort')
                                                 : (chDisabled
                                                     ? '已开通 · 下方已停用采集'
-                                                    : '🔒 需配置 Key / 订阅开通'))));
+                                                    : '🔒 需登录 / 订阅开通'))));
 
                                 return Expanded(
                                   child: Padding(
@@ -699,7 +701,7 @@ bars = client.bars("XSHG:510300", start="2023-01-01", adjustment="forward")''';
                           ),
                           const SizedBox(height: 5),
                           Text(
-                            '与 SparkData 现网产品模块 1:1 实时同步；点击下方原料卡即可点亮或停用上方光缆（未开通付费模块需配置 API Key 解锁）。',
+                            '与 SparkData 现网产品模块 1:1 实时同步；点击下方原料卡即可点亮或停用上方光缆（未开通付费模块点击后可一键登录或直达官网按需订阅，买完切回自动点亮）。',
                             style: TextStyle(fontSize: 11.4, color: p.textSecondary),
                           ),
                           const SizedBox(height: 12),
@@ -725,12 +727,6 @@ bars = client.bars("XSHG:510300", start="2023-01-01", adjustment="forward")''';
                                   final unlocked = m['unlocked'] == true;
                                   final enabled = m['enabled'] == true;
                                   final desc = '${m['desc'] ?? ''}';
-                                  final rawHint = '${m['price_hint'] ?? ''}';
-                                  final priceHint = (m['free_included'] == true)
-                                      ? '免费版含 · 公开白名单免 Key'
-                                      : ((rawHint.isEmpty || rawHint.contains('¥'))
-                                          ? '按需订阅解锁（实时资费见官网）'
-                                          : rawHint);
 
                                   return Container(
                                     padding: const EdgeInsets.fromLTRB(11, 10, 11, 9),
@@ -807,7 +803,7 @@ bars = client.bars("XSHG:510300", start="2023-01-01", adjustment="forward")''';
                                               if (unlocked) {
                                                 s.toggleDataHubModule(code, !enabled);
                                               } else {
-                                                _showUnlockModuleDialog(context, name, ops, tier, priceHint);
+                                                s.toggleDataHubModule(code, true, moduleNameFallback: name);
                                               }
                                             },
                                       borderRadius: BorderRadius.circular(7),
@@ -829,7 +825,9 @@ bars = client.bars("XSHG:510300", start="2023-01-01", adjustment="forward")''';
                                         child: Text(
                                           enabled
                                               ? '停用左侧采集'
-                                              : (unlocked ? '＋ 点亮并加入采集' : '🔑 填 Key 解锁'),
+                                              : (unlocked
+                                                  ? '＋ 点亮并加入采集'
+                                                  : (s.isMarketAuthenticated ? '🔒 去订阅解锁' : '🔑 登录 / 解锁')),
                                           style: TextStyle(
                                             fontSize: 10.8,
                                             fontWeight: FontWeight.w700,
@@ -973,97 +971,6 @@ bars = client.bars("XSHG:510300", start="2023-01-01", adjustment="forward")''';
             ],
           ),
         ),
-      ),
-    );
-  }
-
-  void _showUnlockModuleDialog(
-    BuildContext context,
-    String name,
-    String ops,
-    String tier,
-    String priceHint,
-  ) {
-    final p = widget.p;
-    final store = widget.store;
-    showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: p.surface,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(14),
-          side: BorderSide(color: p.borderStrong),
-        ),
-        title: Row(
-          children: [
-            const Text('🔑 ', style: TextStyle(fontSize: 16)),
-            Expanded(
-              child: Text(
-                '解锁「$name」数据原料卡',
-                style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w800, color: p.textPrimary),
-              ),
-            ),
-          ],
-        ),
-        content: SizedBox(
-          width: 440,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Wrap(
-                spacing: 6,
-                runSpacing: 6,
-                children: [
-                  MiniTag.tone(p, '$tier · $ops 个在售接口', 'cyan'),
-                  MiniTag.tone(p, priceHint, 'amber'),
-                ],
-              ),
-              const SizedBox(height: 12),
-              Text(
-                '免费版默认仅包含「基础行情（27 接口）」。为保证上方光缆展示的是真实运行采集状态，系统不支持在无 Key 状态下伪造点亮付费模块。',
-                style: TextStyle(fontSize: 12.6, color: p.textSecondary, height: 1.55),
-              ),
-              const SizedBox(height: 10),
-              Container(
-                padding: const EdgeInsets.all(11),
-                decoration: BoxDecoration(
-                  color: p.elevated,
-                  borderRadius: BorderRadius.circular(9),
-                  border: Border.all(color: p.borderSubtle),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('开通步骤：', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.textPrimary)),
-                    const SizedBox(height: 4),
-                    Text('1. 免费注册领 Key 前往 https://spark-data.cn/auth?mode=signup ，按需开通模块前往 https://spark-data.cn/plans ；', style: TextStyle(fontSize: 11.6, color: p.textSecondary, height: 1.45)),
-                    Text('2. 在「⚙ 模型与数据源设置」中填入并保存 SPARKDATA_API_KEY（${store.secretStorageLabel}）；', style: TextStyle(fontSize: 11.6, color: p.textSecondary, height: 1.45)),
-                    Text('3. 返回「SparkData 数据原料卡」点击「＋ 点亮并加入采集」，上方对应光缆即刻接通。', style: TextStyle(fontSize: 11.6, color: p.textSecondary, height: 1.45)),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () {
-              Clipboard.setData(const ClipboardData(text: 'https://spark-data.cn/plans'));
-              Navigator.pop(ctx);
-              store.showToast('✓ 已复制官网开通地址：https://spark-data.cn/plans');
-            },
-            child: const Text('复制开通网址'),
-          ),
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('暂不配置')),
-          FilledButton(
-            onPressed: () {
-              Navigator.pop(ctx);
-              store.selectNav(7);
-            },
-            child: const Text('前往配置 API Key'),
-          ),
-        ],
       ),
     );
   }

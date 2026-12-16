@@ -3,7 +3,7 @@
 String readStudioSessionToken() => '';
 
 class StudioSessionLease {
-  void start(String baseUrl, String clientId) {}
+  void start(String baseUrl, String clientId, {void Function()? onWindowFocus}) {}
 
   void stop() {}
 

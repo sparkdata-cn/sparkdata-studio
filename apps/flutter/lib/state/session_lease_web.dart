@@ -19,19 +19,26 @@ String readStudioSessionToken() {
 class StudioSessionLease {
   JSObject? _eventSource;
   JSFunction? _pageHideHandler;
+  JSFunction? _focusHandler;
+  JSFunction? _visibilityHandler;
+  void Function()? _onWindowFocus;
   Timer? _reconnectTimer;
   String _baseUrl = '';
   String _clientId = '';
   bool _started = false;
   bool _stopped = false;
 
-  void start(String baseUrl, String clientId) {
+  void start(String baseUrl, String clientId, {void Function()? onWindowFocus}) {
     if (_stopped) return;
     _baseUrl = baseUrl;
     _clientId = clientId;
+    if (onWindowFocus != null) {
+      _onWindowFocus = onWindowFocus;
+    }
     if (!_started) {
       _started = true;
       _registerPageHideBeacon();
+      _registerWindowFocusListeners();
     }
     _connectEventSource();
   }
@@ -90,6 +97,33 @@ class StudioSessionLease {
     } catch (_) {}
   }
 
+  void _registerWindowFocusListeners() {
+    try {
+      final focusFn = ((JSAny? _) {
+        if (!_stopped) {
+          _onWindowFocus?.call();
+        }
+      }).toJS;
+      _focusHandler = focusFn;
+      globalContext.callMethod<JSAny?>('addEventListener'.toJS, 'focus'.toJS, focusFn);
+
+      final doc = globalContext.getProperty<JSObject?>('document'.toJS);
+      if (doc != null) {
+        final visFn = ((JSAny? _) {
+          if (_stopped) return;
+          try {
+            final state = doc.getProperty<JSString?>('visibilityState'.toJS)?.toDart;
+            if (state == 'visible') {
+              _onWindowFocus?.call();
+            }
+          } catch (_) {}
+        }).toJS;
+        _visibilityHandler = visFn;
+        doc.callMethod<JSAny?>('addEventListener'.toJS, 'visibilitychange'.toJS, visFn);
+      }
+    } catch (_) {}
+  }
+
   void _closeCurrentEventSource() {
     final es = _eventSource;
     _eventSource = null;
@@ -110,6 +144,21 @@ class StudioSessionLease {
     if (handler != null) {
       try {
         globalContext.callMethod<JSAny?>('removeEventListener'.toJS, 'pagehide'.toJS, handler);
+      } catch (_) {}
+    }
+    final focusFn = _focusHandler;
+    _focusHandler = null;
+    if (focusFn != null) {
+      try {
+        globalContext.callMethod<JSAny?>('removeEventListener'.toJS, 'focus'.toJS, focusFn);
+      } catch (_) {}
+    }
+    final visFn = _visibilityHandler;
+    _visibilityHandler = null;
+    if (visFn != null) {
+      try {
+        final doc = globalContext.getProperty<JSObject?>('document'.toJS);
+        doc?.callMethod<JSAny?>('removeEventListener'.toJS, 'visibilitychange'.toJS, visFn);
       } catch (_) {}
     }
   }

@@ -307,7 +307,7 @@ pub(super) async fn get_research_report(
     Path(symbol): Path<String>,
 ) -> Result<Json<Value>, AppError> {
     let sym = normalize_symbol(&symbol);
-    let market_cfg = state.config.market_key.is_some();
+    let market_cfg = state.config.has_market_auth();
     let cfg = (*state.config).clone();
     let out = store_of(&state)
         .run(move |db| {
@@ -1293,7 +1293,7 @@ pub(super) async fn post_research_sync(
 ) -> Result<Json<Value>, AppError> {
     let sym = normalize_symbol(&symbol);
     let started = Instant::now();
-    let market_cfg = state.config.market_key.is_some();
+    let market_cfg = state.config.has_market_auth();
 
     let mut progress_guard = ResearchProgressGuard {
         state: state.clone(),
@@ -2452,6 +2452,20 @@ pub(super) async fn post_research_sync(
     );
     progress_guard.completed = true;
 
+    let upgrade_prompt = if !market_cfg && bars_opt.is_none() {
+        Some(crate::market_auth::build_upgrade_prompt(
+            "not_in_free_pool",
+            &state.config.market_base,
+            None,
+            None,
+            Some(&format!(
+                "标的 {name}（{sym}）不在免登公开预览白名单内。免费一键登录 SparkData 账号（¥0）即可立即拉取全市场历史日线并生成完整深度投研报告。"
+            )),
+        ))
+    } else {
+        None
+    };
+
     Ok(Json(json!({
         "report": report,
         "history": history,
@@ -2461,7 +2475,8 @@ pub(super) async fn post_research_sync(
         "experts": annotated_experts,
         "symbol_pool": updated_pool,
         "debate_mode": debate_mode,
-        "data_source": effective_ds
+        "data_source": effective_ds,
+        "upgrade_prompt": upgrade_prompt
     })))
 }
 
@@ -2505,7 +2520,7 @@ pub(super) async fn post_research_expert(
         sort_order: 50,
         required_module: req_mod,
     };
-    let market_cfg = state.config.market_key.is_some();
+    let market_cfg = state.config.has_market_auth();
     let cfg = (*state.config).clone();
     let list = store_of(&state)
         .run(move |db| {
@@ -2544,7 +2559,7 @@ pub(super) async fn patch_research_expert(
     Path(id): Path<String>,
     Json(req): Json<PatchExpertReq>,
 ) -> Result<Json<Value>, AppError> {
-    let market_cfg = state.config.market_key.is_some();
+    let market_cfg = state.config.has_market_auth();
     let cfg = (*state.config).clone();
     let list = store_of(&state)
         .run(move |db| {
@@ -2596,7 +2611,7 @@ pub(super) async fn delete_research_expert(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, AppError> {
-    let market_cfg = state.config.market_key.is_some();
+    let market_cfg = state.config.has_market_auth();
     let cfg = (*state.config).clone();
     let list = store_of(&state)
         .run(move |db| {

@@ -3,13 +3,14 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use serde_json::json;
+use serde_json::{Value, json};
 
 #[derive(Debug)]
 pub struct AppError {
     pub status: StatusCode,
     pub code: String,
     pub message: String,
+    pub upgrade_prompt: Option<Value>,
 }
 
 impl AppError {
@@ -18,7 +19,12 @@ impl AppError {
             status,
             code: code.into(),
             message: message.into(),
+            upgrade_prompt: None,
         }
+    }
+    pub fn with_upgrade_prompt(mut self, prompt: Value) -> Self {
+        self.upgrade_prompt = Some(prompt);
+        self
     }
     pub fn bad(code: &str, message: &str) -> Self {
         Self::new(StatusCode::BAD_REQUEST, code, message)
@@ -31,13 +37,17 @@ impl AppError {
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
         let request_id = uuid::Uuid::new_v4().to_string();
-        (
-            self.status,
-            Json(
-                json!({"error":{"code":self.code,"message":self.message,"request_id":request_id}}),
-            ),
-        )
-            .into_response()
+        let mut err_obj = json!({
+            "code": self.code,
+            "message": self.message,
+            "request_id": request_id,
+        });
+        if let Some(prompt) = self.upgrade_prompt
+            && let Some(map) = err_obj.as_object_mut()
+        {
+            map.insert("upgrade_prompt".into(), prompt);
+        }
+        (self.status, Json(json!({ "error": err_obj }))).into_response()
     }
 }
 

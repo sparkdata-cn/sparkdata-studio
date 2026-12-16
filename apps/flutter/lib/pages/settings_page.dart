@@ -763,17 +763,114 @@ class _SettingsPageState extends State<SettingsPage> {
                               ),
                               const SizedBox(height: 5),
                               Text(
-                                '${ds['detail']} · 免费版 API Key（https://spark-data.cn/auth?mode=signup）解锁基础行情全市场历史日线，其余 7 大模块按需订阅（https://spark-data.cn/plans） · 凭据存于${s.secretStorageLabel}',
+                                '${ds['detail']} · 推荐直接用 SparkData 官网账号一键登录（免复制 API Key，买完订阅实时生效）；也支持下方手动填入 SPARKDATA_API_KEY · 凭据存于${s.secretStorageLabel}',
                                 style: TextStyle(fontSize: 11.4, color: dsTone == 'red' ? p.coral : p.textMuted),
                               ),
                               const SizedBox(height: 10),
+                              // 推荐方式：SparkData 官网 OAuth 一键登录区
+                              Container(
+                                padding: const EdgeInsets.all(11),
+                                decoration: BoxDecoration(
+                                  color: s.isOAuthAuthenticated
+                                      ? p.emeraldSoft.withValues(alpha: p.isDark ? 0.35 : 0.65)
+                                      : p.cyanSoft.withValues(alpha: p.isDark ? 0.35 : 0.60),
+                                  borderRadius: BorderRadius.circular(10),
+                                  border: Border.all(
+                                    color: s.isOAuthAuthenticated ? p.emeraldLine : p.cyanLine,
+                                  ),
+                                ),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Wrap(
+                                      spacing: 8,
+                                      runSpacing: 5,
+                                      alignment: WrapAlignment.spaceBetween,
+                                      crossAxisAlignment: WrapCrossAlignment.center,
+                                      children: [
+                                        Text(
+                                          s.isOAuthAuthenticated
+                                              ? '✓ 已通过 SparkData 官网账号授权登录${s.authTenantShort.isNotEmpty ? '（${s.authTenantShort}）' : ''}'
+                                              : '⚡ SparkData 官网账号一键登录（推荐 · 免复制 Key）',
+                                          style: TextStyle(
+                                            fontSize: 12.4,
+                                            fontWeight: FontWeight.w800,
+                                            color: p.textPrimary,
+                                          ),
+                                        ),
+                                        MiniTag.tone(
+                                          p,
+                                          s.isOAuthAuthenticated
+                                              ? 'OAuth 只读授权'
+                                              : (s.isMarketAuthenticated
+                                                  ? (s.hasManualMarketKey ? '当前：手动 API Key' : '当前：环境变量 Key')
+                                                  : '免登公开预览'),
+                                          s.isOAuthAuthenticated ? 'green' : (s.isMarketAuthenticated ? 'cyan' : 'amber'),
+                                        ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 5),
+                                    Text(
+                                      s.isOAuthAuthenticated
+                                          ? '在系统浏览器新购或升级模块后，点击「刷新订阅权限」即可即刻点亮并续跑，无需重新登录。'
+                                          : '点击下方按钮在系统浏览器完成授权（免费账号即解锁全市场日线），付费模块按需订阅后即刻自动同步。',
+                                      style: TextStyle(fontSize: 11.2, color: p.textSecondary, height: 1.45),
+                                    ),
+                                    const SizedBox(height: 9),
+                                    Wrap(
+                                      spacing: 8,
+                                      runSpacing: 6,
+                                      children: [
+                                        if (!s.isOAuthAuthenticated) ...[
+                                          StudioBtn(
+                                            p: p,
+                                            label: '⚡ 用 SparkData 账号一键登录',
+                                            variant: 'cta',
+                                            onTap: () => s.startOAuthLogin(openBrowser: true, preservePendingResume: false),
+                                          ),
+                                          StudioBtn(
+                                            p: p,
+                                            label: '🌐 官网免费注册 ↗',
+                                            onTap: () => s.openExternalOfficialUrl('https://spark-data.cn/auth?mode=signup'),
+                                          ),
+                                        ] else ...[
+                                          StudioBtn(
+                                            p: p,
+                                            label: s.refreshingEntitlements ? '刷新中…' : '🔄 刷新订阅权限',
+                                            variant: 'emerald',
+                                            onTap: s.refreshingEntitlements ? null : () => s.refreshEntitlementsAndResume(),
+                                          ),
+                                          StudioBtn(
+                                            p: p,
+                                            label: '🚀 前往官网订阅 ↗',
+                                            variant: 'cta',
+                                            onTap: () => s.openExternalOfficialUrl('https://spark-data.cn/plans'),
+                                          ),
+                                          StudioBtn(
+                                            p: p,
+                                            label: '退出登录',
+                                            variant: 'coral',
+                                            onTap: () => s.logoutOAuth(),
+                                          ),
+                                        ],
+                                      ],
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(height: 11),
+                              Text(
+                                '高级方式：手动填写 SPARKDATA_API_KEY（保存后将切换为手动 Key 模式）',
+                                style: TextStyle(fontSize: 11.2, fontWeight: FontWeight.w600, color: p.textSecondary),
+                              ),
+                              const SizedBox(height: 6),
                               TextField(
                                 controller: _sdKeyCtrl,
                                 obscureText: !_showKey,
                                 style: TextStyle(fontSize: 12.4, color: p.textPrimary),
                                 decoration: InputDecoration(
-                                  hintText: s.marketConfigured
-                                      ? '已配置（凭据存于${s.secretStorageLabel}，输入新 Key 可覆盖更新）'
+                                  hintText: s.hasManualMarketKey
+                                      ? '已保存手动 Key（凭据存于${s.secretStorageLabel}，输入新 Key 可覆盖更新）'
                                       : '输入 SPARKDATA_API_KEY（全宽可编辑）…',
                                   hintStyle: TextStyle(fontSize: 11.4, color: p.textMuted),
                                   filled: true,
@@ -796,7 +893,7 @@ class _SettingsPageState extends State<SettingsPage> {
                                   StudioBtn(
                                     p: p,
                                     label: '⚡ 验证并保存 Key',
-                                    variant: 'cta',
+                                    variant: 'default',
                                     onTap: () async {
                                       final input = _sdKeyCtrl.text.trim();
                                       if (input.isEmpty) {
@@ -807,10 +904,10 @@ class _SettingsPageState extends State<SettingsPage> {
                                       if (mounted) _sdKeyCtrl.clear();
                                     },
                                   ),
-                                  if (s.marketConfigured)
+                                  if (s.hasManualMarketKey || (!s.isOAuthAuthenticated && s.marketConfigured))
                                     StudioBtn(
                                       p: p,
-                                      label: '清除 Key（切回免 Key 模式）',
+                                      label: '清除手动 Key',
                                       variant: 'coral',
                                       onTap: () async {
                                         await s.saveSparkDataKey('', clearKey: true);
