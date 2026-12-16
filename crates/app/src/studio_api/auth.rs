@@ -83,6 +83,7 @@ pub(super) async fn get_oauth_poll(
             verification_uri_complete,
             expires_in,
             interval_secs,
+            next_poll_ms,
             message,
         } => Ok(Json(json!({
             "status": "pending",
@@ -91,16 +92,18 @@ pub(super) async fn get_oauth_poll(
             "verification_uri_complete": verification_uri_complete,
             "expires_in": expires_in,
             "interval": interval_secs,
+            "next_poll_ms": next_poll_ms,
             "message": message,
         }))),
         DevicePollResult::Approved { auth } => {
-            // 清理旧作用域缓存并同步探测 8 大模块真实开通权限
+            // 清理旧作用域缓存、同步探测 8 大模块真实开通权限，并自动把原生桌面窗体置顶回焦点
             crate::data_gateway::clear_scope_cache(&state.config).await;
             state.invalidate_shared_caches();
             let store = store_of(&state);
             let _ = reset_datasource_health_in_store(&store, true).await;
             let data_hub = run_data_hub_sync_core(&state, 8).await.ok();
             let _ = refresh_symbol_pool_quotes_core(&state).await;
+            let _ = state.lifecycle.trigger_window_focus();
             Ok(Json(json!({
                 "status": "approved",
                 "auth": auth,
@@ -244,6 +247,9 @@ pub(super) async fn post_refresh_entitlements(
         Some(_) => target_unlocked,
         None => authenticated && ds_status != "red",
     };
+    if ready_to_resume {
+        let _ = state.lifecycle.trigger_window_focus();
+    }
 
     Ok(Json(json!({
         "ok": true,

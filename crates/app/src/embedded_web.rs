@@ -49,9 +49,12 @@ pub fn raw_bytes(raw_path: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// 将启动随机生成的会话令牌注入 `index.html`（不落盘、仅当前进程有效）。
-pub fn inject_session_token_into_html(html: &str, token: &str) -> String {
-    let snippet = format!("<script>window.__STUDIO_SESSION_TOKEN__=\"{token}\";</script>");
+/// 将启动随机生成的会话令牌与宿主窗体形态注入 `index.html`（不落盘、仅当前进程有效）。
+pub fn inject_runtime_bootstrap_into_html(html: &str, token: &str, native_window: bool) -> String {
+    let native_js = if native_window { "true" } else { "false" };
+    let snippet = format!(
+        "<script>window.__STUDIO_SESSION_TOKEN__=\"{token}\";window.__STUDIO_NATIVE_WINDOW__={native_js};</script>"
+    );
     if let Some(pos) = html.find("</head>") {
         let mut out = String::with_capacity(html.len() + snippet.len());
         out.push_str(&html[..pos]);
@@ -63,8 +66,19 @@ pub fn inject_session_token_into_html(html: &str, token: &str) -> String {
     }
 }
 
+/// 兼容单参数调用签名（默认为浏览器模式 `native_window = false`）。
+#[allow(dead_code)]
+pub fn inject_session_token_into_html(html: &str, token: &str) -> String {
+    inject_runtime_bootstrap_into_html(html, token, false)
+}
+
 /// Axum fallback 处理器：优先匹配精确静态文件，为 `index.html` 注入进程会话令牌，浏览器支持 gzip 时对其他静态资源零开销直出。
-pub async fn serve_embedded_with_token(headers: HeaderMap, uri: Uri, token: &str) -> Response {
+pub async fn serve_embedded_with_token(
+    headers: HeaderMap,
+    uri: Uri,
+    token: &str,
+    native_window: bool,
+) -> Response {
     let accepts_gzip = headers
         .get(header::ACCEPT_ENCODING)
         .and_then(|v| v.to_str().ok())
@@ -98,7 +112,7 @@ pub async fn serve_embedded_with_token(headers: HeaderMap, uri: Uri, token: &str
     }
     if let Some(plain) = raw_bytes("index.html") {
         let html = String::from_utf8_lossy(&plain);
-        let injected = inject_session_token_into_html(&html, token);
+        let injected = inject_runtime_bootstrap_into_html(&html, token, native_window);
         let mut resp = (StatusCode::OK, injected).into_response();
         resp.headers_mut().insert(
             header::CONTENT_TYPE,
@@ -153,6 +167,19 @@ mod tests {
         assert!(lookup("/../../etc/passwd").is_none());
         assert!(lookup(r"..\Cargo.toml").is_none());
         assert!(lookup(r"assets\..\secret").is_none());
+    }
+
+    #[test]
+    fn inject_runtime_bootstrap_injects_session_token_and_native_window_flag() {
+        let html = "<!doctype html><html><head><title>Studio</title></head><body></body></html>";
+        let web_injected = inject_runtime_bootstrap_into_html(html, "tok_abc", false);
+        assert!(web_injected.contains(r#"window.__STUDIO_SESSION_TOKEN__="tok_abc";"#));
+        assert!(web_injected.contains("window.__STUDIO_NATIVE_WINDOW__=false;"));
+        assert!(web_injected.contains("</script></head>"));
+
+        let native_injected = inject_runtime_bootstrap_into_html(html, "tok_xyz", true);
+        assert!(native_injected.contains(r#"window.__STUDIO_SESSION_TOKEN__="tok_xyz";"#));
+        assert!(native_injected.contains("window.__STUDIO_NATIVE_WINDOW__=true;"));
     }
 
     #[test]

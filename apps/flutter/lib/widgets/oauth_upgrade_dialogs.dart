@@ -95,15 +95,15 @@ class _OAuthLoginModalOverlayState extends State<OAuthLoginModalOverlay> {
     final isError = store.oauthStatus == 'error' ||
         store.oauthStatus == 'denied' ||
         store.oauthStatus == 'expired';
-    final codeText = store.oauthUserCode.isNotEmpty ? store.oauthUserCode : '正在申请…';
+    final codeText = store.oauthUserCode.trim();
     final verifyUrl = store.oauthVerifyUrl;
 
     return Positioned.fill(
       child: Material(
-        color: Colors.black.withValues(alpha: p.isDark ? 0.62 : 0.44),
+        color: Colors.black.withValues(alpha: p.isDark ? 0.56 : 0.36),
         child: Center(
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 480),
+            constraints: const BoxConstraints(maxWidth: 430),
             child: Container(
               margin: const EdgeInsets.all(20),
               padding: const EdgeInsets.fromLTRB(22, 20, 22, 18),
@@ -116,7 +116,7 @@ class _OAuthLoginModalOverlayState extends State<OAuthLoginModalOverlay> {
                 ),
                 boxShadow: [
                   BoxShadow(
-                    color: Colors.black.withValues(alpha: p.isDark ? 0.55 : 0.20),
+                    color: Colors.black.withValues(alpha: p.isDark ? 0.55 : 0.18),
                     blurRadius: 28,
                     offset: const Offset(0, 12),
                   ),
@@ -156,7 +156,7 @@ class _OAuthLoginModalOverlayState extends State<OAuthLoginModalOverlay> {
                                 Text(
                                   '使用 SparkData 账号一键登录',
                                   style: TextStyle(
-                                    fontSize: 15.5,
+                                    fontSize: 15.2,
                                     fontWeight: FontWeight.w800,
                                     color: p.textPrimary,
                                   ),
@@ -170,8 +170,8 @@ class _OAuthLoginModalOverlayState extends State<OAuthLoginModalOverlay> {
                               ],
                             ),
                             Text(
-                              '系统浏览器安全授权 · 自动同步全部已开通模块权限',
-                              style: TextStyle(fontSize: 11.4, color: p.textMuted),
+                              '官方安全授权 · 确认后小窗自动关闭并同步模块权限',
+                              style: TextStyle(fontSize: 11.3, color: p.textMuted),
                             ),
                           ],
                         ),
@@ -183,100 +183,89 @@ class _OAuthLoginModalOverlayState extends State<OAuthLoginModalOverlay> {
                       ),
                     ],
                   ),
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 15),
 
-                  // 确认码高亮框
+                  // 极简授权状态卡片（告别 CLI 巨型码墙与冗长 URL）
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
                     decoration: BoxDecoration(
-                      color: p.elevated,
+                      color: isError ? p.coralSoft : p.elevated,
                       borderRadius: BorderRadius.circular(12),
                       border: Border.all(color: isError ? p.coralLine : p.borderStrong),
                     ),
                     child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(
-                          '请在浏览器授权页面核对以下确认码',
-                          style: TextStyle(fontSize: 11.6, color: p.textSecondary),
-                        ),
-                        const SizedBox(height: 8),
                         Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            if (store.oauthStarting) ...[
-                              SizedBox(
-                                width: 16,
-                                height: 16,
-                                child: CircularProgressIndicator(strokeWidth: 2, color: p.brandAccent),
+                            if (isPending) ...[
+                              Padding(
+                                padding: const EdgeInsets.only(top: 2),
+                                child: SizedBox(
+                                  width: 15,
+                                  height: 15,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: p.brandAccent,
+                                  ),
+                                ),
                               ),
                               const SizedBox(width: 10),
+                            ] else ...[
+                              Icon(
+                                Icons.warning_amber_rounded,
+                                size: 17,
+                                color: p.coral,
+                              ),
+                              const SizedBox(width: 9),
                             ],
-                            SelectableText(
-                              codeText,
-                              style: TextStyle(
-                                fontFamily: 'Consolas',
-                                fontSize: 26,
-                                fontWeight: FontWeight.w900,
-                                letterSpacing: 4.5,
-                                color: isError ? p.coral : p.brandAccent,
+                            Expanded(
+                              child: Text(
+                                store.oauthMessage.isNotEmpty
+                                    ? store.oauthMessage
+                                    : '已在弹出小窗打开 SparkData 官网授权页；点击允许后将自动关闭小窗并登录…',
+                                style: TextStyle(
+                                  fontSize: 12.4,
+                                  color: isError ? p.coral : p.textPrimary,
+                                  height: 1.5,
+                                ),
                               ),
                             ),
                           ],
                         ),
-                        if (verifyUrl.isNotEmpty) ...[
-                          const SizedBox(height: 8),
-                          SelectableText(
-                            verifyUrl,
-                            textAlign: TextAlign.center,
-                            style: TextStyle(
-                              fontSize: 11,
-                              color: p.textMuted,
-                              fontFamily: 'Consolas',
-                            ),
+                        if (codeText.isNotEmpty && !store.oauthStarting) ...[
+                          const SizedBox(height: 11),
+                          Row(
+                            children: [
+                              Text(
+                                '安全核对码',
+                                style: TextStyle(fontSize: 11.2, color: p.textMuted),
+                              ),
+                              const SizedBox(width: 8),
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+                                decoration: BoxDecoration(
+                                  color: p.surface,
+                                  borderRadius: BorderRadius.circular(7),
+                                  border: Border.all(
+                                    color: isError ? p.coralLine : p.cyanLine,
+                                  ),
+                                ),
+                                child: SelectableText(
+                                  codeText,
+                                  style: TextStyle(
+                                    fontFamily: 'Consolas',
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w800,
+                                    letterSpacing: 1.8,
+                                    color: isError ? p.coral : p.brandAccent,
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
                         ],
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-
-                  // 状态提示栏
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-                    decoration: BoxDecoration(
-                      color: isError ? p.coralSoft : p.cyanSoft.withValues(alpha: p.isDark ? 0.5 : 0.7),
-                      borderRadius: BorderRadius.circular(9),
-                      border: Border.all(color: isError ? p.coralLine : p.cyanLine),
-                    ),
-                    child: Row(
-                      children: [
-                        if (isPending && !store.oauthStarting) ...[
-                          SizedBox(
-                            width: 13,
-                            height: 13,
-                            child: CircularProgressIndicator(strokeWidth: 2, color: p.brandAccent),
-                          ),
-                          const SizedBox(width: 9),
-                        ] else ...[
-                          Icon(
-                            isError ? Icons.warning_amber_rounded : Icons.info_outline_rounded,
-                            size: 15,
-                            color: isError ? p.coral : p.brandAccent,
-                          ),
-                          const SizedBox(width: 8),
-                        ],
-                        Expanded(
-                          child: Text(
-                            store.oauthMessage.isNotEmpty
-                                ? store.oauthMessage
-                                : '等待你在系统浏览器点击「确认授权」…',
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: isError ? p.coral : p.textPrimary,
-                              height: 1.45,
-                            ),
-                          ),
-                        ),
                       ],
                     ),
                   ),
@@ -291,7 +280,7 @@ class _OAuthLoginModalOverlayState extends State<OAuthLoginModalOverlay> {
                       if (verifyUrl.isNotEmpty && isPending) ...[
                         StudioBtn(
                           p: p,
-                          label: '📋 复制授权链接',
+                          label: '📋 复制链接',
                           onTap: () {
                             Clipboard.setData(ClipboardData(text: verifyUrl));
                             store.showToast('✓ 已复制官网授权链接，可粘贴至浏览器打开');
@@ -299,9 +288,9 @@ class _OAuthLoginModalOverlayState extends State<OAuthLoginModalOverlay> {
                         ),
                         StudioBtn(
                           p: p,
-                          label: '🌐 重新打开浏览器',
+                          label: '🌐 重新弹出授权小窗',
                           variant: 'cta',
-                          onTap: () => store.openExternalOfficialUrl(verifyUrl),
+                          onTap: () => store.reopenOAuthPopup(),
                         ),
                       ],
                       if (isError) ...[
@@ -315,7 +304,7 @@ class _OAuthLoginModalOverlayState extends State<OAuthLoginModalOverlay> {
                         ),
                         StudioBtn(
                           p: p,
-                          label: '🔄 重新获取授权码',
+                          label: '🔄 重新发起登录',
                           variant: 'cta',
                           onTap: () => store.startOAuthLogin(openBrowser: true, preservePendingResume: true),
                         ),
@@ -330,7 +319,7 @@ class _OAuthLoginModalOverlayState extends State<OAuthLoginModalOverlay> {
                   const SizedBox(height: 12),
                   Text(
                     '🔒 仅申请只读行情权限（market-data:read）；凭据经${store.secretStorageLabel}保护，绝不托管密码或交易权限。',
-                    style: TextStyle(fontSize: 10.8, color: p.textMuted, height: 1.4),
+                    style: TextStyle(fontSize: 10.6, color: p.textMuted, height: 1.4),
                   ),
                 ],
               ),
@@ -709,7 +698,7 @@ class _UpgradeEntitlementModalOverlayState
                     children: [
                       Expanded(
                         child: Text(
-                          '登录与支付均在系统默认浏览器官网完成，实时生效，无需重启或重新登录。',
+                          '登录与支付均在官方浏览器窗口完成，实时生效，无需重启或重新登录。',
                           style: TextStyle(fontSize: 10.6, color: p.textMuted),
                         ),
                       ),

@@ -99,6 +99,7 @@ pub enum DevicePollResult {
         verification_uri_complete: String,
         expires_in: i64,
         interval_secs: u64,
+        next_poll_ms: u64,
         message: String,
     },
     Approved {
@@ -601,17 +602,21 @@ impl MarketAuthRuntime {
                 });
             }
             let remain_secs = (p.expires_at - now).num_seconds().max(0);
-            if let Some(last) = p.last_poll_at
-                && last.elapsed() < Duration::from_secs(p.interval_secs)
-            {
-                return Ok(DevicePollResult::Pending {
-                    session_id: p.session_id.clone(),
-                    user_code: p.user_code.clone(),
-                    verification_uri_complete: p.verification_uri_complete.clone(),
-                    expires_in: remain_secs,
-                    interval_secs: p.interval_secs,
-                    message: "等待你在系统浏览器中确认授权…".into(),
-                });
+            let min_wait = Duration::from_millis(p.interval_secs * 1000 + 150);
+            if let Some(last) = p.last_poll_at {
+                let elapsed = last.elapsed();
+                if elapsed < min_wait {
+                    let next_poll_ms = min_wait.saturating_sub(elapsed).as_millis().max(250) as u64;
+                    return Ok(DevicePollResult::Pending {
+                        session_id: p.session_id.clone(),
+                        user_code: p.user_code.clone(),
+                        verification_uri_complete: p.verification_uri_complete.clone(),
+                        expires_in: remain_secs,
+                        interval_secs: p.interval_secs,
+                        next_poll_ms,
+                        message: "正在等待官网授权确认，确认后将自动关闭小窗并登录…".into(),
+                    });
+                }
             }
             p.last_poll_at = Some(Instant::now());
             p.clone()
@@ -641,14 +646,25 @@ impl MarketAuthRuntime {
         if !status.is_success() {
             let err_code = body["error"].as_str().unwrap_or("");
             return match err_code {
-                "authorization_pending" => Ok(DevicePollResult::Pending {
-                    session_id: sess.session_id,
-                    user_code: sess.user_code,
-                    verification_uri_complete: sess.verification_uri_complete,
-                    expires_in: remain_secs,
-                    interval_secs: sess.interval_secs,
-                    message: "等待你在系统浏览器中点击「允许 SparkData Studio 访问」…".into(),
-                }),
+                "authorization_pending" => {
+                    {
+                        let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+                        if let Some(ref mut p) = guard.pending
+                            && p.session_id == sess.session_id
+                        {
+                            p.last_poll_at = Some(Instant::now());
+                        }
+                    }
+                    Ok(DevicePollResult::Pending {
+                        session_id: sess.session_id,
+                        user_code: sess.user_code,
+                        verification_uri_complete: sess.verification_uri_complete,
+                        expires_in: remain_secs,
+                        interval_secs: sess.interval_secs,
+                        next_poll_ms: sess.interval_secs * 1000 + 150,
+                        message: "在弹出的官网小窗中点击允许后，本窗口将自动完成登录…".into(),
+                    })
+                }
                 "slow_down" => {
                     let next_interval = (sess.interval_secs + 5).min(30);
                     {
@@ -657,6 +673,7 @@ impl MarketAuthRuntime {
                             && p.session_id == sess.session_id
                         {
                             p.interval_secs = next_interval;
+                            p.last_poll_at = Some(Instant::now());
                         }
                     }
                     Ok(DevicePollResult::Pending {
@@ -665,6 +682,7 @@ impl MarketAuthRuntime {
                         verification_uri_complete: sess.verification_uri_complete,
                         expires_in: remain_secs,
                         interval_secs: next_interval,
+                        next_poll_ms: next_interval * 1000 + 250,
                         message: "正在温和放缓轮询间隔，等待你在浏览器完成确认…".into(),
                     })
                 }
@@ -1395,6 +1413,90 @@ mod tests {
         auth.ensure_oauth_identity(&client, &base).await;
         assert_eq!(auth.cache_scope_token(), "oauth:tenant_backfilled_7788");
         assert_eq!(auth.public_summary()["tenant_id_short"], "tena…7788");
+
+        server_task.abort();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn poll_device_login_throttles_locally_with_precise_next_poll_ms_and_avoids_slow_down() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let token_hits = Arc::new(AtomicUsize::new(0));
+        let hits_clone = token_hits.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base = format!("http://{addr}");
+        let base_for_code = base.clone();
+        let app = Router::new()
+            .route(
+                "/v1/oauth/device/code",
+                post(move || {
+                    let b = base_for_code.clone();
+                    async move {
+                        axum::Json(json!({
+                            "device_code": "dev_throttle_1",
+                            "user_code": "THRT-1234",
+                            "verification_uri": format!("{b}/oauth/studio"),
+                            "verification_uri_complete": format!("{b}/oauth/studio?user_code=THRT-1234"),
+                            "expires_in": 600,
+                            "interval": 5
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/v1/oauth/token",
+                post(move || {
+                    let c = hits_clone.clone();
+                    async move {
+                        c.fetch_add(1, Ordering::SeqCst);
+                        (
+                            StatusCode::BAD_REQUEST,
+                            axum::Json(json!({"error": "authorization_pending"})),
+                        )
+                    }
+                }),
+            );
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let root = std::env::temp_dir().join(format!("sd-oauth-thrt-{}", uuid::Uuid::new_v4()));
+        let auth = MarketAuthRuntime::open(&root, None, None);
+        let client = reqwest::Client::new();
+
+        let started = auth.start_device_login(&client, &base).await.unwrap();
+        let sid = started["session_id"].as_str().unwrap().to_owned();
+
+        // 首次轮询直达服务端并获得 5150ms 的安全间隔建议
+        let r1 = auth.poll_device_login(&client, &base, &sid).await.unwrap();
+        match r1 {
+            DevicePollResult::Pending {
+                interval_secs,
+                next_poll_ms,
+                ..
+            } => {
+                assert_eq!(interval_secs, 5);
+                assert_eq!(next_poll_ms, 5150);
+            }
+            other => panic!("expected pending, got {other:?}"),
+        }
+        assert_eq!(token_hits.load(Ordering::SeqCst), 1);
+
+        // 紧接着窗口聚焦二次轮询 -> 本地直接返回剩余精确毫秒数，绝不重复撞击服务端触发 slow_down
+        let r2 = auth.poll_device_login(&client, &base, &sid).await.unwrap();
+        match r2 {
+            DevicePollResult::Pending {
+                interval_secs,
+                next_poll_ms,
+                ..
+            } => {
+                assert_eq!(interval_secs, 5);
+                assert!((250..=5150).contains(&next_poll_ms));
+            }
+            other => panic!("expected throttled pending, got {other:?}"),
+        }
+        assert_eq!(token_hits.load(Ordering::SeqCst), 1);
 
         server_task.abort();
         let _ = fs::remove_dir_all(&root);

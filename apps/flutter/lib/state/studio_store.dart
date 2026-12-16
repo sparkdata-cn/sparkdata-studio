@@ -124,6 +124,7 @@ class StudioStore extends ChangeNotifier {
   };
   bool oauthDialogOpen = false;
   bool oauthStarting = false;
+  bool oauthPopupOpened = false;
   String oauthStatus = 'idle'; // idle | pending | approved | denied | expired | error
   String oauthMessage = '';
   String oauthSessionId = '';
@@ -131,6 +132,8 @@ class StudioStore extends ChangeNotifier {
   String oauthVerifyUrl = '';
   int oauthExpiresIn = 600;
   int _oauthIntervalSecs = 5;
+  int _oauthNextPollMs = 3500;
+  int _oauthFlowSeq = 0;
   Timer? _oauthPollTimer;
   bool _oauthPollInFlight = false;
 
@@ -141,6 +144,7 @@ class StudioStore extends ChangeNotifier {
   bool refreshingEntitlements = false;
   String upgradeStatusHint = '';
   DateTime? _lastEntitlementFocusCheck;
+  DateTime? _lastPlansCloseRefresh;
 
   String get authMode => '${authInfo['mode'] ?? (marketConfigured ? 'api_key' : 'public_preview')}';
   bool get isOAuthAuthenticated => authMode == 'oauth';
@@ -3457,6 +3461,7 @@ class StudioStore extends ChangeNotifier {
     activeUpgradePrompt = null;
     waitingForSubscription = false;
     upgradeStatusHint = '';
+    _sessionLease.closePlansPopup(focusSelf: false);
     if (clearResume) {
       _pendingResumeAction = null;
     }
@@ -3488,11 +3493,28 @@ class StudioStore extends ChangeNotifier {
     }
   }
 
-  /// 通过后端白名单安全拉起系统默认浏览器访问官网授权/订阅页（绝不在 WebView 内嵌登录或支付）。
+  /// 打开官方授权/订阅页：
+  /// - 浏览器模式下同步居中弹出独立窗口（规避弹窗拦截且兼容无桌面环境的 WSL/远程浏览器）；
+  /// - 原生桌面 WebView 或弹窗受限时，经后端白名单安全拉起系统默认浏览器（绝不在 WebView 内嵌登录或支付）。
   Future<void> openExternalOfficialUrl(
     String url, {
     bool markWaitingSubscription = false,
   }) async {
+    if (!isNativeDesktopWindow()) {
+      final openedInBrowser = _sessionLease.openPlansPopup(
+        url,
+        onPopupClosed: _onPlansPopupClosed,
+      );
+      if (openedInBrowser) {
+        if (markWaitingSubscription) {
+          waitingForSubscription = true;
+          _lastEntitlementFocusCheck = DateTime.now();
+          upgradeStatusHint = '已在弹出窗口打开 SparkData 官网订阅页；完成支付后关闭该窗口或切回本页即可自动刷新续跑。';
+          notifyListeners();
+        }
+        return;
+      }
+    }
     try {
       await api.request(
         '/api/v2/system/open-external-url',
@@ -3501,25 +3523,46 @@ class StudioStore extends ChangeNotifier {
       );
       if (markWaitingSubscription) {
         waitingForSubscription = true;
+        _lastEntitlementFocusCheck = DateTime.now();
         upgradeStatusHint = '已在系统浏览器打开官网订阅页；完成支付后切回本窗口将自动刷新，或直接点击下方「✓ 我已买完，刷新并继续」。';
         notifyListeners();
       }
     } catch (e) {
       if (markWaitingSubscription) {
         waitingForSubscription = true;
-        upgradeStatusHint = '未能自动拉起系统浏览器（$e），请点击「📋 复制链接」后在浏览器打开并完成开通。';
+        upgradeStatusHint = '未能自动拉起浏览器（$e），请点击「📋 复制链接」后在浏览器打开并完成开通。';
         notifyListeners();
       } else {
-        showToast('拉起系统浏览器失败，可复制链接后手动打开：$e');
+        showToast('未能自动打开浏览器，可点击「复制链接」手动打开：$e');
       }
     }
   }
 
-  /// 启动 SparkData 官网 OAuth 设备授权流程并开启后台轮询。
+  /// 在等待授权阶段由用户手动重新弹出或聚焦官网授权窗口（浏览器模式同步直弹，桌面模式拉起系统浏览器）。
+  Future<void> reopenOAuthPopup() async {
+    if (oauthVerifyUrl.isEmpty) return;
+    if (!isNativeDesktopWindow()) {
+      final opened = _sessionLease.openAuthPopupUrl(
+        oauthVerifyUrl,
+        onPopupClosed: onAppWindowFocused,
+      );
+      if (opened) {
+        oauthPopupOpened = true;
+        oauthMessage = '已弹出 SparkData 官网授权小窗；点击「核对授权请求 → 允许访问」后将自动关闭并登录…';
+        notifyListeners();
+        return;
+      }
+    }
+    await openExternalOfficialUrl(oauthVerifyUrl);
+  }
+
+  /// 启动 SparkData 官网 OAuth 设备授权流程并开启后台轮询：
+  /// 浏览器模式下先在用户点击手势内同步预开居中授权小窗，避免异步 await 后触发浏览器弹窗拦截。
   Future<void> startOAuthLogin({
     bool openBrowser = true,
     bool preservePendingResume = true,
   }) async {
+    final seq = ++_oauthFlowSeq;
     if (!preservePendingResume) {
       _pendingResumeAction = null;
     }
@@ -3527,37 +3570,69 @@ class StudioStore extends ChangeNotifier {
     waitingForSubscription = false;
     upgradeStatusHint = '';
     _stopOAuthPoller();
+
+    final useBrowserPopup = openBrowser && !isNativeDesktopWindow();
+    final popupPrepared = useBrowserPopup
+        ? _sessionLease.prepareAuthPopup(onPopupClosed: onAppWindowFocused)
+        : false;
+
+    oauthPopupOpened = popupPrepared;
     oauthDialogOpen = true;
     oauthStarting = true;
     oauthStatus = 'pending';
     oauthSessionId = '';
     oauthUserCode = '';
     oauthVerifyUrl = '';
-    oauthMessage = '正在向 SparkData 官网申请设备授权码…';
+    oauthMessage = popupPrepared
+        ? '正在弹出窗口加载 SparkData 官网授权页…'
+        : '正在向 SparkData 官网申请授权…';
     notifyListeners();
 
     try {
       final res = await api.request(
         '/api/v2/auth/oauth/start',
         method: 'POST',
-        body: {'open_browser': openBrowser},
+        body: {'open_browser': openBrowser && !popupPrepared},
       );
+      if (seq != _oauthFlowSeq || !oauthDialogOpen) {
+        _sessionLease.closeAuthPopup(focusSelf: false);
+        unawaited(
+          api
+              .request('/api/v2/auth/oauth/cancel', method: 'POST')
+              .catchError((_) => <String, dynamic>{}),
+        );
+        return;
+      }
       oauthSessionId = '${res['session_id'] ?? ''}';
       oauthUserCode = '${res['user_code'] ?? ''}';
       oauthVerifyUrl = '${res['verification_uri_complete'] ?? ''}';
       oauthExpiresIn = (res['expires_in'] as num?)?.toInt() ?? 600;
       _oauthIntervalSecs = ((res['interval'] as num?)?.toInt() ?? 5).clamp(2, 30);
+      // 首次轮询服务端尚未记录 last_poll_at，可温和提前至 3.5s 捕获快速点击而不触发 slow_down
+      _oauthNextPollMs = (_oauthIntervalSecs * 1000).clamp(2000, 3500);
       oauthStarting = false;
       oauthStatus = 'pending';
-      oauthMessage = res['browser_opened'] == true
-          ? '已在系统默认浏览器打开 SparkData 官网授权页，请核对上方确认码并点击「确认授权」…'
-          : '请点击下方按钮或复制链接在浏览器打开官网授权页，核对确认码并点击「确认授权」…';
+      if (popupPrepared) {
+        final navigated = _sessionLease.navigateAuthPopup(oauthVerifyUrl);
+        oauthPopupOpened = navigated;
+        oauthMessage = navigated
+            ? '已在弹出小窗打开 SparkData 官网授权页；点击「核对授权请求 → 允许访问」后，小窗将自动关闭并登录…'
+            : '授权小窗已关闭或受限，点击下方「🌐 重新弹出授权小窗」即可继续…';
+      } else {
+        oauthPopupOpened = res['browser_opened'] == true;
+        oauthMessage = oauthPopupOpened
+            ? '已在系统默认浏览器打开 SparkData 官网授权页；点击允许后将自动切回本窗口完成登录…'
+            : '请点击下方「🌐 重新弹出授权小窗」或复制链接在浏览器中完成授权…';
+      }
       notifyListeners();
       _scheduleOAuthPoll();
     } catch (e) {
+      if (seq != _oauthFlowSeq) return;
+      _sessionLease.closeAuthPopup(focusSelf: true);
+      oauthPopupOpened = false;
       oauthStarting = false;
       oauthStatus = 'error';
-      oauthMessage = '申请官网授权码失败：$e';
+      oauthMessage = '发起官网授权失败：$e';
       notifyListeners();
     }
   }
@@ -3565,7 +3640,7 @@ class StudioStore extends ChangeNotifier {
   void _scheduleOAuthPoll() {
     _stopOAuthPoller();
     if (!oauthDialogOpen || oauthStatus != 'pending' || oauthSessionId.isEmpty) return;
-    _oauthPollTimer = Timer(Duration(seconds: _oauthIntervalSecs.clamp(2, 30)), () {
+    _oauthPollTimer = Timer(Duration(milliseconds: _oauthNextPollMs.clamp(250, 31000)), () {
       unawaited(pollOAuthLoginOnce());
     });
   }
@@ -3576,19 +3651,25 @@ class StudioStore extends ChangeNotifier {
     _oauthPollInFlight = false;
   }
 
-  /// 执行一次 OAuth 设备授权状态轮询（供定时器、窗口聚焦回切与单元测试调用）。
+  /// 执行一次 OAuth 设备授权状态轮询（供定时器、弹窗关闭、窗口聚焦回切与单元测试调用）。
   Future<String> pollOAuthLoginOnce() async {
     if (_oauthPollInFlight || !oauthDialogOpen || oauthStatus != 'pending') {
       return oauthStatus;
     }
+    final seq = _oauthFlowSeq;
     _oauthPollInFlight = true;
     try {
       final res = await api.request(
         '/api/v2/auth/oauth/poll?session_id=${Uri.encodeQueryComponent(oauthSessionId)}',
       );
+      if (seq != _oauthFlowSeq || !oauthDialogOpen || oauthStatus != 'pending') {
+        return oauthStatus;
+      }
       final st = '${res['status'] ?? 'pending'}';
       if (st == 'approved') {
         _stopOAuthPoller();
+        _sessionLease.closeAuthPopup(focusSelf: true);
+        oauthPopupOpened = false;
         if (res['auth'] is JsonMap) {
           authInfo = Map<String, dynamic>.from(res['auth'] as JsonMap);
         }
@@ -3612,6 +3693,8 @@ class StudioStore extends ChangeNotifier {
       }
       if (st == 'denied' || st == 'expired') {
         _stopOAuthPoller();
+        _sessionLease.closeAuthPopup(focusSelf: true);
+        oauthPopupOpened = false;
         oauthStatus = st;
         oauthMessage = '${res['message'] ?? (st == 'denied' ? '已取消授权' : '授权码已过期，请重新获取')}';
         notifyListeners();
@@ -3619,24 +3702,29 @@ class StudioStore extends ChangeNotifier {
       }
       if (st == 'idle') {
         _stopOAuthPoller();
+        _sessionLease.closeAuthPopup(focusSelf: false);
+        oauthPopupOpened = false;
         oauthStatus = 'idle';
         notifyListeners();
         return 'idle';
       }
-      // pending
+      // pending：精准采纳后端返回的 next_poll_ms，零 slow_down 且零多余等待
       oauthExpiresIn = (res['expires_in'] as num?)?.toInt() ?? oauthExpiresIn;
       final nextInt = (res['interval'] as num?)?.toInt();
       if (nextInt != null && nextInt >= 2) {
         _oauthIntervalSecs = nextInt.clamp(2, 30);
       }
+      final nextMs = (res['next_poll_ms'] as num?)?.toInt();
+      _oauthNextPollMs = (nextMs ?? (_oauthIntervalSecs * 1000 + 150)).clamp(250, 31000);
       _oauthPollInFlight = false;
       _scheduleOAuthPoll();
       return 'pending';
     } catch (e) {
       // 网络瞬断时退避继续轮询，不中断用户授权体验
       _oauthPollInFlight = false;
-      if (oauthDialogOpen && oauthStatus == 'pending') {
+      if (seq == _oauthFlowSeq && oauthDialogOpen && oauthStatus == 'pending') {
         _oauthIntervalSecs = (_oauthIntervalSecs + 2).clamp(3, 15);
+        _oauthNextPollMs = _oauthIntervalSecs * 1000 + 150;
         _scheduleOAuthPoll();
       }
       return 'pending';
@@ -3645,9 +3733,12 @@ class StudioStore extends ChangeNotifier {
     }
   }
 
-  /// 取消当前进行中的 OAuth 设备授权流程，同时清理旧待续跑回调防止后续串扰。
+  /// 取消当前进行中的 OAuth 设备授权流程，同时关闭已开授权小窗并清理旧待续跑回调防止后续串扰。
   Future<void> cancelOAuthLogin() async {
+    _oauthFlowSeq += 1;
     _stopOAuthPoller();
+    _sessionLease.closeAuthPopup(focusSelf: false);
+    oauthPopupOpened = false;
     oauthDialogOpen = false;
     oauthStarting = false;
     oauthStatus = 'idle';
@@ -3664,7 +3755,11 @@ class StudioStore extends ChangeNotifier {
 
   /// 退出 SparkData OAuth 账号登录并立即同步刷新模块权限。
   Future<void> logoutOAuth() async {
+    _oauthFlowSeq += 1;
     _stopOAuthPoller();
+    _sessionLease.closeAuthPopup(focusSelf: false);
+    _sessionLease.closePlansPopup(focusSelf: false);
+    oauthPopupOpened = false;
     _bumpConfigRevision();
     try {
       final res = await api.request('/api/v2/auth/oauth/logout', method: 'POST');
@@ -3682,7 +3777,7 @@ class StudioStore extends ChangeNotifier {
     }
   }
 
-  /// 买完订阅或升级档位后一键刷新权限：目标模块已解锁时自动点亮、关闭弹窗并原地续跑原操作。
+  /// 买完订阅或升级档位后一键刷新权限：目标模块已解锁时自动关闭订阅小窗、点亮模块并原地续跑原操作。
   Future<bool> refreshEntitlementsAndResume({
     bool silentIfNotReady = false,
     String? targetModuleOverride,
@@ -3710,6 +3805,7 @@ class StudioStore extends ChangeNotifier {
 
       final ready = res['ready_to_resume'] == true;
       if (ready) {
+        _sessionLease.closePlansPopup(focusSelf: true);
         final hadDialog = activeUpgradePrompt != null;
         final resume = _pendingResumeAction;
         activeUpgradePrompt = null;
@@ -3750,7 +3846,23 @@ class StudioStore extends ChangeNotifier {
     }
   }
 
-  /// 窗口重新获焦时触发一次轻量复检（仅在等待登录或等待买完订阅时生效，并做 3 秒节流防刷屏）。
+  /// 订阅小窗关闭时立即触发一次轻量权限复检（1 秒防抖），实现关窗即自动续跑。
+  void _onPlansPopupClosed() {
+    if (activeUpgradePrompt != null && waitingForSubscription && !refreshingEntitlements) {
+      final now = DateTime.now();
+      if (_lastPlansCloseRefresh != null &&
+          now.difference(_lastPlansCloseRefresh!) < const Duration(seconds: 1)) {
+        return;
+      }
+      _lastPlansCloseRefresh = now;
+      _lastEntitlementFocusCheck = now;
+      unawaited(refreshEntitlementsAndResume(silentIfNotReady: true));
+    }
+  }
+
+  /// 窗口重新获焦或授权小窗关闭时触发轻量复检：
+  /// - 等待 OAuth 授权时立即触发一次轮询（后端精准节流，绝不撞击 slow_down）；
+  /// - 等待买完订阅时保持 `waitingForSubscription = true` 直至开通生效或关窗，按 3 秒节流自动刷新。
   void onAppWindowFocused() {
     if (oauthDialogOpen && oauthStatus == 'pending' && !_oauthPollInFlight) {
       unawaited(pollOAuthLoginOnce());
@@ -3763,7 +3875,6 @@ class StudioStore extends ChangeNotifier {
         return;
       }
       _lastEntitlementFocusCheck = now;
-      waitingForSubscription = false;
       unawaited(refreshEntitlementsAndResume(silentIfNotReady: true));
     }
   }

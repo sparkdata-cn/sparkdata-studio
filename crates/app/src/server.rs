@@ -536,11 +536,19 @@ async fn serve_dir_offline_font_fallback(dir: PathBuf, tail: String) -> Response
     }
 }
 
-async fn serve_dir_index_with_token(dir: PathBuf, token: Arc<String>) -> Response {
+async fn serve_dir_index_with_token(
+    dir: PathBuf,
+    token: Arc<String>,
+    native_window: bool,
+) -> Response {
     let index_path = dir.join("index.html");
     match tokio::fs::read_to_string(&index_path).await {
         Ok(html) => {
-            let injected = crate::embedded_web::inject_session_token_into_html(&html, &token);
+            let injected = crate::embedded_web::inject_runtime_bootstrap_into_html(
+                &html,
+                &token,
+                native_window,
+            );
             let mut resp = (StatusCode::OK, injected).into_response();
             resp.headers_mut().insert(
                 header::CONTENT_TYPE,
@@ -649,11 +657,23 @@ pub async fn serve_with_lifecycle(
                 base_router
                     .route(
                         "/",
-                        get(move || serve_dir_index_with_token(dir_root.clone(), tok_root.clone())),
+                        get(move || {
+                            serve_dir_index_with_token(
+                                dir_root.clone(),
+                                tok_root.clone(),
+                                has_custom_window,
+                            )
+                        }),
                     )
                     .route(
                         "/index.html",
-                        get(move || serve_dir_index_with_token(dir_idx.clone(), tok_idx.clone())),
+                        get(move || {
+                            serve_dir_index_with_token(
+                                dir_idx.clone(),
+                                tok_idx.clone(),
+                                has_custom_window,
+                            )
+                        }),
                     )
                     .route(
                         "/assets/fonts/offline-fallback/{*tail}",
@@ -677,7 +697,13 @@ pub async fn serve_with_lifecycle(
                 base_router.fallback(move |headers: HeaderMap, uri: Uri| {
                     let tok = tok_emb.clone();
                     async move {
-                        crate::embedded_web::serve_embedded_with_token(headers, uri, &tok).await
+                        crate::embedded_web::serve_embedded_with_token(
+                            headers,
+                            uri,
+                            &tok,
+                            has_custom_window,
+                        )
+                        .await
                     }
                 }),
                 label,
@@ -695,11 +721,23 @@ pub async fn serve_with_lifecycle(
                 base_router
                     .route(
                         "/",
-                        get(move || serve_dir_index_with_token(dir_root.clone(), tok_root.clone())),
+                        get(move || {
+                            serve_dir_index_with_token(
+                                dir_root.clone(),
+                                tok_root.clone(),
+                                has_custom_window,
+                            )
+                        }),
                     )
                     .route(
                         "/index.html",
-                        get(move || serve_dir_index_with_token(dir_idx.clone(), tok_idx.clone())),
+                        get(move || {
+                            serve_dir_index_with_token(
+                                dir_idx.clone(),
+                                tok_idx.clone(),
+                                has_custom_window,
+                            )
+                        }),
                     )
                     .route(
                         "/assets/fonts/offline-fallback/{*tail}",

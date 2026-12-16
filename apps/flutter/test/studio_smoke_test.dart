@@ -1157,14 +1157,22 @@ void main() {
     expect(find.text('免费登录 SparkData 账号，解锁全市场 A 股与 ETF'), findsOneWidget);
     expect(find.text('✓ 完成后自动原地续跑'), findsOneWidget);
 
-    // 2) 点击「⚡ 用 SparkData 账号一键登录」，切入 OAuth 设备授权确认浮层并展示 8 位确认码与倒计时
+    // 2) 点击「⚡ 用 SparkData 账号一键登录」，切入极简 OAuth 等待浮层并展示紧凑核对码、倒计时与重弹入口（无冗长 URL 墙）
     await tester.tap(find.text('⚡ 用 SparkData 账号一键登录'));
     await tester.pump(const Duration(milliseconds: 150));
     expect(mockApi.oauthStartCount, 1);
     expect(find.text('使用 SparkData 账号一键登录'), findsOneWidget);
+    expect(find.text('安全核对码'), findsOneWidget);
     expect(find.text('ABCD-EFGH'), findsOneWidget);
     expect(find.textContaining('⏱ 有效 10:00'), findsOneWidget);
-    expect(find.text('https://spark-data.cn/oauth/studio?user_code=ABCD-EFGH'), findsOneWidget);
+    expect(find.text('🌐 重新弹出授权小窗'), findsOneWidget);
+    expect(find.text('📋 复制链接'), findsOneWidget);
+    expect(find.text('https://spark-data.cn/oauth/studio?user_code=ABCD-EFGH'), findsNothing);
+
+    // 2.5) pending 响应带精确 next_poll_ms 时能安全继续等待
+    final pendingSt = await store.pollOAuthLoginOnce();
+    expect(pendingSt, 'pending');
+    await tester.pump(const Duration(milliseconds: 100));
 
     // 3) 模拟官网用户点「确认授权」，单次轮询通过后关闭弹窗、更新顶栏并自动原地续跑投研
     mockApi.oauthApproved = true;
@@ -1349,7 +1357,7 @@ class _MockOAuthUpgradeApi extends Api {
     }
     if (path.startsWith('/api/v2/auth/oauth/poll')) {
       if (!oauthApproved) {
-        return {'status': 'pending', 'expires_in': 590, 'interval': 5};
+        return {'status': 'pending', 'expires_in': 590, 'interval': 5, 'next_poll_ms': 2400};
       }
       return {
         'status': 'approved',
