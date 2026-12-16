@@ -63,7 +63,7 @@ class _CommunityCardsPageState extends State<CommunityCardsPage> {
     final importedCnt = all.where((c) => c['already_imported'] == true).length;
     final sourceLabel = s.communityMeta['source'] == 'github_synced'
         ? 'GitHub 开源索引同步'
-        : (all.isEmpty ? '开源社区配方索引（0 张）' : '内置 ${all.length} 张官方精选开源配方');
+        : (all.isEmpty ? '开源配方索引（0 张）' : '内置 ${all.length} 张开源配方');
 
     final filtered = all.where((item) {
       if (_category != '全部' && '${item['category']}' != _category) return false;
@@ -92,14 +92,11 @@ class _CommunityCardsPageState extends State<CommunityCardsPage> {
             children: [
               // 顶部开源合规锚定条 + 与私藏策略资产库联动摘要
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
                 decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    colors: [p.cyanSoft.withValues(alpha: p.isDark ? 0.55 : 0.65), p.surface],
-                    stops: const [0.0, 0.65],
-                  ),
+                  color: p.surface,
                   borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: p.cyanLine),
+                  border: Border.all(color: p.borderSubtle),
                 ),
                 child: Wrap(
                   spacing: 10,
@@ -108,29 +105,28 @@ class _CommunityCardsPageState extends State<CommunityCardsPage> {
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     Wrap(
-                      spacing: 8,
+                      spacing: 6,
                       runSpacing: 5,
                       crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
-                        MiniTag.tone(p, '🌐 开源免费研究配方共享', 'cyan'),
-                        Text(
-                          '零金钱交易 · 严禁收益排行 · 全部导入强制本机 AST 安审与沙箱复验',
-                          style: TextStyle(fontSize: 11.8, fontWeight: FontWeight.w600, color: p.textSecondary),
+                        Text('🌐 开源免费研究配方共享', style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w800, color: p.textPrimary)),
+                        StudioInfoTip(
+                          p: p,
+                          message: '零金钱交易、严禁收益排行；所有配方导入前强制本机 AST 安审，初始定级 B 原坯（待启动 · 0% 配额）。',
                         ),
                       ],
                     ),
                     Wrap(
-                      spacing: 8,
-                      runSpacing: 5,
+                      spacing: 12,
+                      runSpacing: 6,
                       crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
-                        MiniTag.tone(p, sourceLabel, 'muted'),
-                        MiniTag.tone(p, '已收进我的策略库 $importedCnt / ${all.length}', importedCnt > 0 ? 'green' : 'muted'),
+                        Text('$sourceLabel · 已收 $importedCnt/${all.length}', style: TextStyle(fontSize: 12, color: p.textSecondary)),
                         StudioBtn(
                           p: p,
                           label: '✦ 我的策略资产库 ↗',
                           variant: 'gold',
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5.5),
                           onTap: () => s.selectNav(3),
                         ),
                       ],
@@ -171,11 +167,11 @@ class _CommunityCardsPageState extends State<CommunityCardsPage> {
                           width: 210,
                           child: TextField(
                             onChanged: (v) => setState(() => _query = v),
-                            style: TextStyle(fontSize: 11.8, color: p.textPrimary),
+                            style: TextStyle(fontSize: 12, color: p.textPrimary),
                             decoration: InputDecoration(
                               isDense: true,
                               hintText: '搜索流派、卡名或原料模块…',
-                              hintStyle: TextStyle(fontSize: 11.4, color: p.textMuted),
+                              hintStyle: TextStyle(fontSize: 12, color: p.textMuted),
                               filled: true,
                               fillColor: p.input,
                               contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
@@ -212,8 +208,8 @@ class _CommunityCardsPageState extends State<CommunityCardsPage> {
                                 spacing: 7,
                                 crossAxisAlignment: WrapCrossAlignment.center,
                                 children: [
-                                  Text('开源策略配方图鉴', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: p.textPrimary)),
-                                  MiniTag.tone(p, '${list.length} 张配方卡', 'cyan'),
+                                  Text('开源策略配方图鉴', style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w800, color: p.textPrimary)),
+                                  Text('${list.length} 张', style: TextStyle(fontSize: 12, color: p.textMuted)),
                                 ],
                               ),
                               Wrap(
@@ -242,7 +238,7 @@ class _CommunityCardsPageState extends State<CommunityCardsPage> {
                             Container(
                               padding: const EdgeInsets.symmetric(vertical: 42),
                               alignment: Alignment.center,
-                              child: Text('当前筛选条件下暂无社区配方卡，可放宽流派或关键词筛选。', style: TextStyle(fontSize: 12.6, color: p.textMuted)),
+                              child: Text('当前筛选下暂无配方，可放宽条件。', style: TextStyle(fontSize: 12.6, color: p.textMuted)),
                             )
                           else
                             GridView.builder(
@@ -343,8 +339,8 @@ class _CommunityCardsPageState extends State<CommunityCardsPage> {
                 child: Text(
                   '参考 ${StrategyTierSpec.shortLabel(refTier)}',
                   style: TextStyle(
-                    fontSize: 9.8,
-                    fontWeight: FontWeight.w900,
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w800,
                     color: isSss
                         ? const Color(0xFF1A1102)
                         : (isSs
@@ -361,9 +357,9 @@ class _CommunityCardsPageState extends State<CommunityCardsPage> {
                   if (imported) ...[
                     const PulsingBeacon(color: StrategyCardTheme.emeraldBright, size: 6.5),
                     const SizedBox(width: 4),
-                    const Text('已入私藏', style: TextStyle(fontSize: 10.2, fontWeight: FontWeight.w800, color: StrategyCardTheme.emeraldBright)),
+                    const Text('已入私藏', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: StrategyCardTheme.emeraldBright)),
                   ] else
-                    Text('${item['category'] ?? '开源'}', style: const TextStyle(fontSize: 10.2, fontWeight: FontWeight.w600, color: StrategyCardTheme.textSecondary)),
+                    Text('${item['category'] ?? '开源'}', style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: StrategyCardTheme.textSecondary)),
                 ],
               ),
             ],
@@ -395,18 +391,18 @@ class _CommunityCardsPageState extends State<CommunityCardsPage> {
                     children: [
                       const Expanded(
                         child: Text(
-                          'AST 纯净 · 无未来函数',
+                          'AST 纯净 · 无前视',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: 9.2, fontWeight: FontWeight.w600, color: StrategyCardTheme.textSecondary),
+                          style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: StrategyCardTheme.textSecondary),
                         ),
                       ),
                       const SizedBox(width: 4),
                       Text(
                         item['free_ready'] == true ? '免费可跑' : '${reqNames.length} 原料',
                         style: TextStyle(
-                          fontSize: 9.4,
-                          fontWeight: FontWeight.w800,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
                           color: item['free_ready'] == true ? StrategyCardTheme.emeraldBright : const Color(0xFFFDE047),
                         ),
                       ),
@@ -440,7 +436,7 @@ class _CommunityCardsPageState extends State<CommunityCardsPage> {
                 '${item['author'] ?? '@开源社区'} · ${item['license'] ?? 'Apache-2.0'}',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 10.2, color: StrategyCardTheme.textSecondary),
+                style: const TextStyle(fontSize: 11.5, color: StrategyCardTheme.textSecondary),
               ),
             ],
           ),
@@ -463,13 +459,13 @@ class _CommunityCardsPageState extends State<CommunityCardsPage> {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      fontSize: 10.0,
+                      fontSize: 11.5,
                       fontWeight: FontWeight.w700,
                       color: missing.isEmpty ? StrategyCardTheme.emeraldBright : StrategyCardTheme.amberBright,
                     ),
                   ),
                 ),
-                Text('C-${serial.toString().padLeft(2, '0')} ›', style: const TextStyle(fontSize: 9.8, color: StrategyCardTheme.textMuted)),
+                Text('C-${serial.toString().padLeft(2, '0')} ›', style: const TextStyle(fontSize: 11.5, color: StrategyCardTheme.textMuted)),
               ],
             ),
           ),
@@ -493,39 +489,25 @@ class _CommunityCardsPageState extends State<CommunityCardsPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Wrap(
-                spacing: 6,
-                runSpacing: 5,
-                children: [
-                  MiniTag.tone(p, '${item['category'] ?? '开源研究'}', 'cyan'),
-                  MiniTag.tone(
-                    p,
-                    '参考 ${StrategyTierSpec.shortLabel('${item['reference_tier'] ?? 'S'}')} · 克隆初定 B 原坯',
-                    StrategyTierSpec.miniTagTone('${item['reference_tier'] ?? 'S'}'),
-                  ),
-                ],
-              ),
-              MiniTag.tone(p, imported ? '✓ 已入私藏库' : '未收藏', imported ? 'green' : 'muted'),
+              MiniTag.tone(p, '${item['category'] ?? '开源研究'}', 'cyan'),
+              MiniTag.tone(p, imported ? '✓ 已入私藏库' : '参考 ${StrategyTierSpec.shortLabel('${item['reference_tier'] ?? 'S'}')}', imported ? 'green' : 'muted'),
             ],
           ),
           const SizedBox(height: 10),
           Text('${item['name'] ?? ''}', style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.w800, color: p.textPrimary)),
-          const SizedBox(height: 3),
+          const SizedBox(height: 4),
           Text(
-            '作者：${item['author'] ?? '@开源社区'} · 协议：${item['license'] ?? 'Apache-2.0'} · 适用：中国市场 A 股与 ETF',
-            style: TextStyle(fontSize: 11.2, color: p.textMuted),
+            '${item['author'] ?? '@开源社区'} · ${item['license'] ?? 'Apache-2.0'} · A 股 / ETF',
+            style: TextStyle(fontSize: 12, color: p.textMuted),
           ),
           const SizedBox(height: 11),
 
           // 策略研究思路摘要
           Container(
-            padding: const EdgeInsets.all(11),
+            padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
               color: p.elevated,
               borderRadius: BorderRadius.circular(10),
@@ -534,11 +516,13 @@ class _CommunityCardsPageState extends State<CommunityCardsPage> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('策略逻辑与研究思路', style: TextStyle(fontSize: 11.4, fontWeight: FontWeight.w700, color: p.textSecondary)),
+                Text('策略逻辑与思路', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.textSecondary)),
                 const SizedBox(height: 5),
-                Text('${item['summary'] ?? ''}', style: TextStyle(fontSize: 12.2, color: p.textPrimary, height: 1.5)),
-                const SizedBox(height: 6),
-                Text('${item['prompt_dna'] ?? ''}', style: TextStyle(fontSize: 10.8, color: p.textMuted)),
+                Text('${item['summary'] ?? ''}', maxLines: 3, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12.5, color: p.textPrimary, height: 1.5)),
+                if ('${item['prompt_dna'] ?? ''}'.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  Text('${item['prompt_dna']}', maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11.5, color: p.textMuted)),
+                ],
               ],
             ),
           ),
@@ -546,7 +530,7 @@ class _CommunityCardsPageState extends State<CommunityCardsPage> {
 
           // SparkData 数据原料配方实时对账区
           Container(
-            padding: const EdgeInsets.all(11),
+            padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
               color: missing.isEmpty
                   ? p.emeraldSoft.withValues(alpha: p.isDark ? 0.35 : 0.55)
@@ -557,17 +541,13 @@ class _CommunityCardsPageState extends State<CommunityCardsPage> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 5,
-                  alignment: WrapAlignment.spaceBetween,
-                  crossAxisAlignment: WrapCrossAlignment.center,
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Text('SparkData 数据原料配方对账', style: TextStyle(fontSize: 11.8, fontWeight: FontWeight.w800, color: p.textPrimary)),
-                    MiniTag.tone(
-                      p,
-                      missing.isEmpty ? '✓ 本机已备齐' : '缺 ${missing.length} 项进阶原料',
-                      missing.isEmpty ? 'green' : 'amber',
+                    Text('数据原料配方对账', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: p.textPrimary)),
+                    Text(
+                      missing.isEmpty ? '✓ 本机齐备' : '缺 ${missing.length} 项',
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: missing.isEmpty ? p.emerald : p.amber),
                     ),
                   ],
                 ),
@@ -579,23 +559,30 @@ class _CommunityCardsPageState extends State<CommunityCardsPage> {
                     final code = reqCodes[i];
                     final name = i < reqNames.length ? reqNames[i] : code;
                     final isMissing = missingCodes.contains(code);
-                    return MiniTag.tone(
-                      p,
-                      isMissing ? '🔒 $name（待点亮）' : '✓ $name（已就绪）',
-                      isMissing ? 'amber' : 'green',
+                    return Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
+                      decoration: BoxDecoration(
+                        color: p.surface.withValues(alpha: 0.72),
+                        borderRadius: BorderRadius.circular(7),
+                        border: Border.all(color: isMissing ? p.amberLine : p.emeraldLine),
+                      ),
+                      child: Text(
+                        isMissing ? '🔒 $name' : '✓ $name',
+                        style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: isMissing ? p.amber : p.emerald),
+                      ),
                     );
                   }),
                 ),
                 if (missing.isNotEmpty) ...[
                   const SizedBox(height: 8),
                   Text(
-                    '提示：仍可先一键导入并用免费「基础行情」在本机复验；如需完整复现进阶因子，可前往数据枢纽解锁对应原料卡。',
-                    style: TextStyle(fontSize: 10.8, color: p.textSecondary, height: 1.4),
+                    '可先用免费基础行情复验，或前往解锁进阶原料。',
+                    style: TextStyle(fontSize: 12, color: p.textSecondary, height: 1.4),
                   ),
                   const SizedBox(height: 7),
                   StudioBtn(
                     p: p,
-                    label: '⇶ 前往数据枢纽解锁缺失原料 ↗',
+                    label: '⇶ 前往数据枢纽解锁 ↗',
                     variant: 'gold',
                     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                     onTap: () => s.selectNav(1),
@@ -690,17 +677,17 @@ class _CommunityCardsPageState extends State<CommunityCardsPage> {
           ),
           const SizedBox(height: 11),
 
-          // 安全与合规芯片组
+          // 安全入库硬锚点（AST 审查 + 初始 B 级 0% 配额不可弱化）
           Container(
-            padding: const EdgeInsets.all(10),
+            padding: const EdgeInsets.all(11),
             decoration: BoxDecoration(
               color: p.input.withValues(alpha: 0.7),
               borderRadius: BorderRadius.circular(9),
               border: Border.all(color: p.borderSubtle),
             ),
             child: Text(
-              '🔒 安全入库铁律：所有社区配方导入本机前强制重跑 AST 白名单审查，导入后初始定级为「B 级原坯 · 待启动 / 配额 0% / 孵化与王冠归零」，经本机实测验真后按真实量化表现客观晋升，绝不自动执行外部代码。',
-              style: TextStyle(fontSize: 10.6, color: p.textSecondary, height: 1.45),
+              '🔒 安全入库：强制本机 AST 审查，初始定级 B 原坯（待启动 · 0% 配额），复验后晋升。',
+              style: TextStyle(fontSize: 12, color: p.textSecondary, height: 1.45),
             ),
           ),
         ],
@@ -771,7 +758,7 @@ class _CommunityCardsPageState extends State<CommunityCardsPage> {
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     Text('🚀 投稿我的配方到社区配方库', style: TextStyle(fontSize: 15.2, fontWeight: FontWeight.w800, color: p.textPrimary)),
-                    MiniTag.tone(p, '零密钥脱敏 · GitHub PR 审核制', 'green'),
+                    Text('零密钥脱敏 · GitHub PR 审核', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.emerald)),
                   ],
                 ),
               ),
@@ -785,12 +772,12 @@ class _CommunityCardsPageState extends State<CommunityCardsPage> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Text(
-                  '为保障源码隐私与开源透明，Studio 不会静默上传您的任何策略；请按以下 3 步自主投稿开源配方（严禁含收费引导或收益承诺）：',
-                  style: TextStyle(fontSize: 12, color: p.textSecondary, height: 1.5),
+                  'Studio 不静默上传，按 3 步脱敏投稿：',
+                  style: TextStyle(fontSize: 12.5, color: p.textSecondary, height: 1.5),
                 ),
                 const SizedBox(height: 12),
                 if (eligible.isNotEmpty) ...[
-                  Text('步骤 ① 选择要脱敏导出的私藏策略卡：', style: TextStyle(fontSize: 11.8, fontWeight: FontWeight.w700, color: p.textPrimary)),
+                  Text('步骤 ① 选择要导出的策略卡：', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.textPrimary)),
                   const SizedBox(height: 6),
                   Row(
                     children: [
@@ -849,11 +836,11 @@ class _CommunityCardsPageState extends State<CommunityCardsPage> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text('步骤 ② 将脱敏后的 .sdcard.json 提 PR 至开源社区仓 cards/ 目录：', style: TextStyle(fontSize: 11.8, fontWeight: FontWeight.w700, color: p.textPrimary)),
+                      Text('步骤 ② 提 PR 至开源仓 cards/ 目录：', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.textPrimary)),
                       const SizedBox(height: 5),
-                      SelectableText(repoUrl, style: TextStyle(fontFamily: 'Consolas', fontSize: 11.4, color: p.brandAccent)),
+                      SelectableText(repoUrl, style: TextStyle(fontFamily: 'Consolas', fontSize: 12, color: p.brandAccent)),
                       const SizedBox(height: 8),
-                      Text('步骤 ③ CI 自动通过 AST 安全检查、因果无未来函数验真与开源中性合规审核后，即上线社区配方库供所有开源用户免费复验！', style: TextStyle(fontSize: 11.4, color: p.textSecondary, height: 1.45)),
+                      Text('步骤 ③ CI 过 AST 与无前视审核上线。', style: TextStyle(fontSize: 12, color: p.textSecondary, height: 1.45)),
                     ],
                   ),
                 ),
@@ -890,7 +877,7 @@ class _CommunityCardsPageState extends State<CommunityCardsPage> {
         child: Text(
           cat,
           style: TextStyle(
-            fontSize: 11.8,
+            fontSize: 12,
             fontWeight: FontWeight.w700,
             color: on ? (p.isDark ? const Color(0xFF67E8F9) : p.brandAccent) : p.textSecondary,
           ),
@@ -903,8 +890,23 @@ class _CommunityCardsPageState extends State<CommunityCardsPage> {
     final on = _tierFilter == key;
     return InkWell(
       onTap: () => setState(() => _tierFilter = key),
-      borderRadius: BorderRadius.circular(99),
-      child: MiniTag.tone(p, label, on ? 'violet' : 'muted'),
+      borderRadius: BorderRadius.circular(8),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        decoration: BoxDecoration(
+          color: on ? p.violetSoft : p.elevated,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: on ? p.violetLine : p.borderSubtle),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: on ? FontWeight.w700 : FontWeight.w500,
+            color: on ? p.violet : p.textSecondary,
+          ),
+        ),
+      ),
     );
   }
 }

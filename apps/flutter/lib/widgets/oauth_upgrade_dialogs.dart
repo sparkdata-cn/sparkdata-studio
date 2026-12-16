@@ -171,7 +171,7 @@ class _OAuthLoginModalOverlayState extends State<OAuthLoginModalOverlay> {
                             ),
                             Text(
                               '官方安全授权 · 确认后小窗自动关闭并同步模块权限',
-                              style: TextStyle(fontSize: 11.3, color: p.textMuted),
+                              style: TextStyle(fontSize: 12, color: p.textMuted),
                             ),
                           ],
                         ),
@@ -226,7 +226,7 @@ class _OAuthLoginModalOverlayState extends State<OAuthLoginModalOverlay> {
                                     ? store.oauthMessage
                                     : '已在弹出小窗打开 SparkData 官网授权页；点击允许后将自动关闭小窗并登录…',
                                 style: TextStyle(
-                                  fontSize: 12.4,
+                                  fontSize: 13,
                                   color: isError ? p.coral : p.textPrimary,
                                   height: 1.5,
                                 ),
@@ -240,7 +240,7 @@ class _OAuthLoginModalOverlayState extends State<OAuthLoginModalOverlay> {
                             children: [
                               Text(
                                 '安全核对码',
-                                style: TextStyle(fontSize: 11.2, color: p.textMuted),
+                                style: TextStyle(fontSize: 12, color: p.textMuted),
                               ),
                               const SizedBox(width: 8),
                               Container(
@@ -319,7 +319,7 @@ class _OAuthLoginModalOverlayState extends State<OAuthLoginModalOverlay> {
                   const SizedBox(height: 12),
                   Text(
                     '🔒 仅申请只读行情权限（market-data:read）；凭据经${store.secretStorageLabel}保护，绝不托管密码或交易权限。',
-                    style: TextStyle(fontSize: 10.6, color: p.textMuted, height: 1.4),
+                    style: TextStyle(fontSize: 11.5, color: p.textMuted, height: 1.45),
                   ),
                 ],
               ),
@@ -515,7 +515,7 @@ class _UpgradeEntitlementModalOverlayState
                   Text(
                     detail,
                     style: TextStyle(
-                      fontSize: 12.8,
+                      fontSize: 13,
                       color: p.textSecondary,
                       height: 1.56,
                     ),
@@ -552,7 +552,7 @@ class _UpgradeEntitlementModalOverlayState
                             child: Text(
                               s.upgradeStatusHint,
                               style: TextStyle(
-                                fontSize: 11.8,
+                                fontSize: 12,
                                 color: p.textPrimary,
                                 height: 1.45,
                               ),
@@ -699,7 +699,7 @@ class _UpgradeEntitlementModalOverlayState
                       Expanded(
                         child: Text(
                           '登录与支付均在官方浏览器窗口完成，实时生效，无需重启或重新登录。',
-                          style: TextStyle(fontSize: 10.6, color: p.textMuted),
+                          style: TextStyle(fontSize: 11.5, color: p.textMuted),
                         ),
                       ),
                       const SizedBox(width: 8),
@@ -710,7 +710,7 @@ class _UpgradeEntitlementModalOverlayState
                           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
                           child: Text(
                             '暂不处理',
-                            style: TextStyle(fontSize: 11.2, color: p.textMuted, fontWeight: FontWeight.w600),
+                            style: TextStyle(fontSize: 12, color: p.textMuted, fontWeight: FontWeight.w600),
                           ),
                         ),
                       ),

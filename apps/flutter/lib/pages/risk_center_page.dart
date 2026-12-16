@@ -187,8 +187,8 @@ class _RiskCenterPageState extends State<RiskCenterPage> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Text(
-                '以下为每次 AI 撰写策略、手搓转译、有界演化与个股深度投研时自动替换注入的真实宪法硬约束（零未替换占位符）：',
-                style: TextStyle(fontSize: 11.8, color: p.textSecondary, height: 1.45),
+                '以下为 AI 写策略、回测与投研时自动注入的真实宪法约束：',
+                style: TextStyle(fontSize: 12, color: p.textSecondary, height: 1.45),
               ),
               const SizedBox(height: 10),
               ConstrainedBox(
@@ -276,11 +276,11 @@ class _RiskCenterPageState extends State<RiskCenterPage> {
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   Text(
-                    '📜 我的个人交易宪法（强制注入 AI 与回测硬约束）',
-                    style: TextStyle(fontSize: 14.4, fontWeight: FontWeight.w800, color: p.textPrimary),
+                    '📜 我的个人交易宪法',
+                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: p.textPrimary),
                   ),
-                  MiniTag.tone(p, 'SQLite 单一事实源', 'cyan'),
-                  MiniTag.tone(p, '$activeRulesCnt 条铁律生效 · ${blacklist.length} 只禁买', 'green'),
+                  StudioInfoTip(p: p, message: 'SQLite 单一事实源，每次 AI 写策略、回测与投研均强制注入真实硬约束。'),
+                  Text('$activeRulesCnt 条铁律 · ${blacklist.length} 只禁买', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.emerald)),
                 ],
               ),
               Wrap(
@@ -372,7 +372,7 @@ class _RiskCenterPageState extends State<RiskCenterPage> {
                       Expanded(child: fieldItems[2]),
                     ],
                   ),
-                  const SizedBox(height: 8),
+                  const SizedBox(height: 14),
                   Row(
                     children: [
                       Expanded(child: fieldItems[3]),
@@ -407,7 +407,7 @@ class _RiskCenterPageState extends State<RiskCenterPage> {
                   runSpacing: 6,
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    Text('能力圈硬开关：', style: TextStyle(fontSize: 11.6, fontWeight: FontWeight.w700, color: p.textSecondary)),
+                    Text('能力圈硬开关：', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.textSecondary)),
                     _hardToggleChip(
                       p,
                       label: '禁买 ST/*ST',
@@ -436,7 +436,7 @@ class _RiskCenterPageState extends State<RiskCenterPage> {
                   runSpacing: 6,
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    Text('主场风格：', style: TextStyle(fontSize: 11.4, fontWeight: FontWeight.w700, color: p.textMuted)),
+                    Text('主场风格：', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.textMuted)),
                     ..._stylePresets.map((tag) {
                       final on = styleTags.contains(tag);
                       return InkWell(
@@ -449,8 +449,23 @@ class _RiskCenterPageState extends State<RiskCenterPage> {
                           }
                           s.saveConstitution({'preferred_styles': next, 'style_tags': next});
                         },
-                        borderRadius: BorderRadius.circular(99),
-                        child: MiniTag.tone(p, on ? '✓ $tag' : '＋ $tag', on ? 'violet' : 'muted'),
+                        borderRadius: BorderRadius.circular(8),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4.5),
+                          decoration: BoxDecoration(
+                            color: on ? p.violetSoft : p.surface,
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: on ? p.violetLine : p.borderSubtle),
+                          ),
+                          child: Text(
+                            on ? '✓ $tag' : '＋ $tag',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: on ? FontWeight.w700 : FontWeight.w500,
+                              color: on ? p.violet : p.textSecondary,
+                            ),
+                          ),
+                        ),
                       );
                     }),
                   ],
@@ -501,7 +516,7 @@ class _RiskCenterPageState extends State<RiskCenterPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 10.6, color: p.textMuted)),
+          Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11.5, color: p.textMuted)),
           const SizedBox(height: 3),
           FittedBox(
             fit: BoxFit.scaleDown,
@@ -510,7 +525,7 @@ class _RiskCenterPageState extends State<RiskCenterPage> {
               val,
               maxLines: 1,
               style: TextStyle(
-                fontSize: 16.5,
+                fontSize: 17,
                 fontWeight: FontWeight.w800,
                 color: accent,
                 fontFeatures: const [FontFeature.tabularFigures()],
@@ -518,7 +533,7 @@ class _RiskCenterPageState extends State<RiskCenterPage> {
             ),
           ),
           const SizedBox(height: 2),
-          Text(sub, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 10.2, color: p.textSecondary)),
+          Text(sub, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11.5, color: p.textSecondary)),
         ],
       ),
     );
@@ -569,7 +584,7 @@ class _RiskCenterPageState extends State<RiskCenterPage> {
             Text(
               label,
               style: TextStyle(
-                fontSize: 11.4,
+                fontSize: 12,
                 fontWeight: FontWeight.w700,
                 color: value ? (p.isDark ? const Color(0xFFFECDD3) : p.coral) : p.textSecondary,
               ),
@@ -594,14 +609,15 @@ class _RiskCenterPageState extends State<RiskCenterPage> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text('🚫 禁买标的黑名单管理', style: TextStyle(fontSize: 12.6, fontWeight: FontWeight.w800, color: p.textPrimary)),
-              MiniTag.tone(p, '${blacklist.length} 只封禁', blacklist.isNotEmpty ? 'red' : 'muted'),
+              Row(
+                children: [
+                  Text('🚫 禁买标的黑名单', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: p.textPrimary)),
+                  const SizedBox(width: 5),
+                  StudioInfoTip(p: p, message: '命中黑名单的标的将在 AI 写策略、回测与影子盘调仓中自动拦截。'),
+                ],
+              ),
+              Text('${blacklist.length} 只封禁', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: blacklist.isNotEmpty ? p.coral : p.textMuted)),
             ],
-          ),
-          const SizedBox(height: 4),
-          Text(
-            '命中黑名单的标的将在 AI 写策略、单标/轮动回测与影子盘调仓中自动前置拦截。',
-            style: TextStyle(fontSize: 10.6, color: p.textMuted),
           ),
           const SizedBox(height: 8),
           Row(
@@ -610,7 +626,7 @@ class _RiskCenterPageState extends State<RiskCenterPage> {
                 flex: 4,
                 child: TextField(
                   controller: _blSymCtrl,
-                  style: TextStyle(fontSize: 11.6, color: p.textPrimary),
+                  style: TextStyle(fontSize: 12, color: p.textPrimary),
                   onChanged: (q) async {
                     final clean = q.trim();
                     if (clean.length < 2) {
@@ -621,7 +637,7 @@ class _RiskCenterPageState extends State<RiskCenterPage> {
                     if (mounted) setState(() => _blSearchHits = hits.take(3).toList());
                   },
                   decoration: InputDecoration(
-                    hintText: '代码/搜股 (如 600000)',
+                    hintText: '代码/搜股',
                     isDense: true,
                     filled: true,
                     fillColor: p.input,
@@ -635,7 +651,7 @@ class _RiskCenterPageState extends State<RiskCenterPage> {
                 flex: 3,
                 child: TextField(
                   controller: _blNameCtrl,
-                  style: TextStyle(fontSize: 11.6, color: p.textPrimary),
+                  style: TextStyle(fontSize: 12, color: p.textPrimary),
                   decoration: InputDecoration(
                     hintText: '名称 (可选)',
                     isDense: true,
@@ -651,9 +667,9 @@ class _RiskCenterPageState extends State<RiskCenterPage> {
                 flex: 4,
                 child: TextField(
                   controller: _blReasonCtrl,
-                  style: TextStyle(fontSize: 11.6, color: p.textPrimary),
+                  style: TextStyle(fontSize: 12, color: p.textPrimary),
                   decoration: InputDecoration(
-                    hintText: '禁买原因 (如 财务存疑)',
+                    hintText: '禁买原因',
                     isDense: true,
                     filled: true,
                     fillColor: p.input,
@@ -712,7 +728,7 @@ class _RiskCenterPageState extends State<RiskCenterPage> {
           if (blacklist.isEmpty)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 8),
-              child: Text('当前暂无自定义禁买黑名单标的。', style: TextStyle(fontSize: 11.2, color: p.textMuted)),
+              child: Text('暂无自定义禁买黑名单。', style: TextStyle(fontSize: 12, color: p.textMuted)),
             )
           else
             Wrap(
@@ -737,7 +753,7 @@ class _RiskCenterPageState extends State<RiskCenterPage> {
                           '$nm ($sym)${rsn.isNotEmpty ? ' · $rsn' : ''}',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: p.textPrimary),
+                          style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: p.textPrimary),
                         ),
                       ),
                       const SizedBox(width: 6),
@@ -769,14 +785,15 @@ class _RiskCenterPageState extends State<RiskCenterPage> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text('⚖ 个人实战踩坑铁律库', style: TextStyle(fontSize: 12.6, fontWeight: FontWeight.w800, color: p.textPrimary)),
-              MiniTag.tone(p, '支持手动立规 & 交割单反哺', 'violet'),
+              Row(
+                children: [
+                  Text('⚖ 个人实战铁律库', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: p.textPrimary)),
+                  const SizedBox(width: 5),
+                  StudioInfoTip(p: p, message: '支持手动立规与交割单复盘反哺，启用的铁律自动注入 AI System Prompt。'),
+                ],
+              ),
+              Text('${rules.length} 条', style: TextStyle(fontSize: 12, color: p.textMuted)),
             ],
-          ),
-          const SizedBox(height: 4),
-          Text(
-            '立下的每条启用铁律都会自动注入 AI 策略 System Prompt 并在收盘复盘中持续对照。',
-            style: TextStyle(fontSize: 10.6, color: p.textMuted),
           ),
           const SizedBox(height: 8),
           Row(
@@ -784,13 +801,13 @@ class _RiskCenterPageState extends State<RiskCenterPage> {
               Expanded(
                 child: TextField(
                   controller: _ruleCtrl,
-                  style: TextStyle(fontSize: 11.6, color: p.textPrimary),
+                  style: TextStyle(fontSize: 12, color: p.textPrimary),
                   onSubmitted: (_) async {
                     final ok = await s.addConstitutionRule(_ruleCtrl.text, source: '手动立规');
                     if (ok && mounted) _ruleCtrl.clear();
                   },
                   decoration: InputDecoration(
-                    hintText: '输入一条你的个人交易铁律（如：单周连亏 2 笔后次周仓位上限强制减半）…',
+                    hintText: '输入个人交易铁律（如：连亏 2 笔次周减半仓）…',
                     isDense: true,
                     filled: true,
                     fillColor: p.input,
@@ -816,7 +833,7 @@ class _RiskCenterPageState extends State<RiskCenterPage> {
           if (rules.isEmpty)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 8),
-              child: Text('尚未添加实战铁律；也可在「影子账本与复盘 → 交割单复盘」一键采纳偏差修订建议。', style: TextStyle(fontSize: 11.2, color: p.textMuted)),
+              child: Text('暂无实战铁律，可手动添加或由交割单复盘采纳。', style: TextStyle(fontSize: 12, color: p.textMuted)),
             )
           else
             ...rules.take(6).map((r) {
@@ -835,10 +852,9 @@ class _RiskCenterPageState extends State<RiskCenterPage> {
                 ),
                 child: Row(
                   children: [
-                    MiniTag.tone(
-                      p,
-                      isFromLedger ? '交割单复盘沉淀' : src,
-                      isFromLedger ? 'amber' : 'violet',
+                    Text(
+                      isFromLedger ? '复盘' : src,
+                      style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: isFromLedger ? p.amber : p.violet),
                     ),
                     const SizedBox(width: 8),
                     Expanded(
@@ -847,7 +863,7 @@ class _RiskCenterPageState extends State<RiskCenterPage> {
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                          fontSize: 11.4,
+                          fontSize: 12,
                           color: enabled ? p.textPrimary : p.textMuted,
                           decoration: enabled ? null : TextDecoration.lineThrough,
                         ),
@@ -927,15 +943,14 @@ class _RiskCenterPageState extends State<RiskCenterPage> {
                           Row(
                             mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
-                              Wrap(
-                                spacing: 7,
-                                crossAxisAlignment: WrapCrossAlignment.center,
+                              Row(
                                 children: [
-                                  Text('多策略冲突仲裁链路', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: p.textPrimary)),
-                                  MiniTag.tone(p, '纯代码确定性裁决', 'green'),
+                                  Text('多策略冲突仲裁链路', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: p.textPrimary)),
+                                  const SizedBox(width: 6),
+                                  StudioInfoTip(p: p, message: '纯代码确定性裁决：同标净额合并、反向信号对冲拦截，按上限等比裁顶。'),
                                 ],
                               ),
-                              Text('已启用 $activeMods / ${modules.length} 道防线模块', style: TextStyle(fontSize: 11, color: p.textMuted)),
+                              Text('启用 $activeMods/${modules.length} 道防线', style: TextStyle(fontSize: 12, color: p.textMuted)),
                             ],
                           ),
                           const SizedBox(height: 12),
@@ -959,9 +974,9 @@ class _RiskCenterPageState extends State<RiskCenterPage> {
                                               mainAxisSize: MainAxisSize.min,
                                               crossAxisAlignment: CrossAxisAlignment.start,
                                               children: [
-                                                Text('暂无运行中策略', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.textPrimary)),
+                                                Text('暂无运行中策略', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: p.textPrimary)),
                                                 const SizedBox(height: 4),
-                                                Text('前往策略资产库启动策略后自动接入风控仲裁', style: TextStyle(fontSize: 10.4, color: p.textMuted, height: 1.4)),
+                                                Text('在策略库启动后自动接入', style: TextStyle(fontSize: 11.5, color: p.textMuted, height: 1.4)),
                                               ],
                                             ),
                                           ),
@@ -1007,7 +1022,7 @@ class _RiskCenterPageState extends State<RiskCenterPage> {
                                                       '$prefix${item['name']}${proven ? ' 🏅' : ''}',
                                                       maxLines: 1,
                                                       overflow: TextOverflow.ellipsis,
-                                                      style: TextStyle(fontSize: 11.4, fontWeight: FontWeight.w700, color: p.textPrimary),
+                                                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.textPrimary),
                                                     ),
                                                   ),
                                                   const SizedBox(width: 6),
@@ -1070,9 +1085,9 @@ class _RiskCenterPageState extends State<RiskCenterPage> {
                                       Text('冲突仲裁核', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: p.textPrimary)),
                                       const SizedBox(height: 4),
                                       Text(
-                                        '同标净额合并\n反向信号对冲拦截\n按天气上限等比裁顶',
+                                        '同标净额合并\n反向信号拦截\n上限等比裁顶',
                                         textAlign: TextAlign.center,
-                                        style: TextStyle(fontSize: 10.5, color: p.textSecondary, height: 1.45),
+                                        style: TextStyle(fontSize: 11.5, color: p.textSecondary, height: 1.45),
                                       ),
                                     ],
                                   ),
@@ -1107,15 +1122,15 @@ class _RiskCenterPageState extends State<RiskCenterPage> {
                                     mainAxisSize: MainAxisSize.min,
                                     crossAxisAlignment: CrossAxisAlignment.start,
                                     children: [
-                                      MiniTag.tone(p, '✓ 校验通过', 'green'),
+                                      Text('✓ 校验通过', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: p.emerald)),
                                       const SizedBox(height: 6),
-                                      Text('安全目标权重', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: p.textPrimary)),
+                                      Text('安全目标权重', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800, color: p.textPrimary)),
                                       const SizedBox(height: 4),
-                                      Text('净敞口 $netExpPct%\n现金缓冲 $cashBufPct%', style: TextStyle(fontSize: 11.2, color: p.textSecondary, height: 1.45)),
+                                      Text('净敞口 $netExpPct%\n现金缓冲 $cashBufPct%', style: TextStyle(fontSize: 12, color: p.textSecondary, height: 1.45)),
                                       const SizedBox(height: 6),
                                       InkWell(
                                         onTap: () => s.selectNav(5),
-                                        child: Text('→ 送入影子账本与复盘', style: TextStyle(fontSize: 10.8, fontWeight: FontWeight.w700, color: p.emerald)),
+                                        child: Text('→ 影子账本 ↗', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: p.emerald)),
                                       ),
                                     ],
                                   ),
@@ -1141,8 +1156,8 @@ class _RiskCenterPageState extends State<RiskCenterPage> {
                           Row(
                             mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
-                              Text('敞口与三级回撤熔断水位', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: p.textPrimary)),
-                              MiniTag.tone(p, '当前：$gearName', 'green'),
+                              Text('敞口与回撤熔断水位', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: p.textPrimary)),
+                              Text(gearName, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.emerald)),
                             ],
                           ),
                           const SizedBox(height: 10),
@@ -1211,22 +1226,10 @@ class _RiskCenterPageState extends State<RiskCenterPage> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Wrap(
-                      spacing: 10,
-                      runSpacing: 6,
-                      alignment: WrapAlignment.spaceBetween,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        Wrap(
-                          spacing: 8,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          children: [
-                            Text('风控防线模块编排', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: p.textPrimary)),
-                            MiniTag.tone(p, '支持自由增减与 DIY 自建新防线', 'violet'),
-                          ],
-                        ),
-                        Text('点击模块右上角开关可随时启停，DIY 防线支持删除', style: TextStyle(fontSize: 11.4, color: p.textMuted)),
-                      ],
+                    StudioSectionHeader(
+                      p: p,
+                      title: '风控防线模块编排',
+                      infoTip: '点击右上角开关可随时启停；支持 DIY 自建防线与一键删除。',
                     ),
                     const SizedBox(height: 12),
                     LayoutBuilder(
@@ -1240,7 +1243,7 @@ class _RiskCenterPageState extends State<RiskCenterPage> {
                             crossAxisCount: cols,
                             crossAxisSpacing: 11,
                             mainAxisSpacing: 11,
-                            mainAxisExtent: 178,
+                            mainAxisExtent: 194,
                           ),
                           itemBuilder: (context, idx) {
                             if (idx == modules.length) {
@@ -1293,7 +1296,7 @@ class _RiskCenterPageState extends State<RiskCenterPage> {
                                         child: Text(
                                           '${g['name']}',
                                           overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(fontSize: 11.6, fontWeight: FontWeight.w700, color: p.textPrimary),
+                                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.textPrimary),
                                         ),
                                       ),
                                     ],
@@ -1303,7 +1306,7 @@ class _RiskCenterPageState extends State<RiskCenterPage> {
                                 Text(
                                   on ? '${g['tag']}' : '已关',
                                   style: TextStyle(
-                                    fontSize: 11,
+                                    fontSize: 11.5,
                                     fontWeight: FontWeight.w700,
                                     color: !on ? p.textMuted : (warn ? p.amber : p.emerald),
                                   ),
@@ -1337,10 +1340,10 @@ class _RiskCenterPageState extends State<RiskCenterPage> {
         children: [
           Text(
             top,
-            style: TextStyle(fontSize: 11.2, fontWeight: FontWeight.w800, color: active ? p.emerald : p.textPrimary),
+            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: active ? p.emerald : p.textPrimary),
           ),
           const SizedBox(height: 1),
-          Text(bot, style: TextStyle(fontSize: 10.2, color: active ? p.emerald : p.textMuted)),
+          Text(bot, style: TextStyle(fontSize: 11.5, color: active ? p.emerald : p.textMuted)),
         ],
       ),
     );
@@ -1386,8 +1389,8 @@ class _RiskCenterPageState extends State<RiskCenterPage> {
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Text('影子盘验收', style: TextStyle(fontSize: 11.2, color: p.textSecondary)),
-                  Text('$acceptDays / 30 日', style: TextStyle(fontSize: 11.2, fontWeight: FontWeight.w800, color: acceptDays >= 30 ? p.emerald : p.amber)),
+                  Text('影子盘验收', style: TextStyle(fontSize: 11.5, color: p.textSecondary)),
+                  Text('$acceptDays / 30 日', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: acceptDays >= 30 ? p.emerald : p.amber)),
                 ],
               ),
               const SizedBox(height: 5),
@@ -1516,7 +1519,7 @@ class _RiskCenterPageState extends State<RiskCenterPage> {
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Text(k, style: TextStyle(fontSize: 11, color: p.textSecondary)),
+          Text(k, style: TextStyle(fontSize: 11.5, color: p.textSecondary)),
           const SizedBox(width: 6),
           Flexible(
             child: Text(
@@ -1525,7 +1528,7 @@ class _RiskCenterPageState extends State<RiskCenterPage> {
               overflow: TextOverflow.ellipsis,
               textAlign: TextAlign.right,
               style: TextStyle(
-                fontSize: 11,
+                fontSize: 11.5,
                 fontWeight: FontWeight.w700,
                 color: warn ? p.amber : (valColor ?? p.textPrimary),
                 fontFeatures: const [FontFeature.tabularFigures()],
@@ -1566,9 +1569,9 @@ class _RiskCenterPageState extends State<RiskCenterPage> {
               child: Text('＋', style: TextStyle(fontSize: 19, fontWeight: FontWeight.w700, color: p.isDark ? const Color(0xFFDDD6FE) : p.brandAccent)),
             ),
             const SizedBox(height: 8),
-            Text('新增风控防线模块', style: TextStyle(fontSize: 12.8, fontWeight: FontWeight.w700, color: p.isDark ? const Color(0xFFEDE9FE) : p.brandAccent)),
+            Text('新增风控防线模块', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: p.isDark ? const Color(0xFFEDE9FE) : p.brandAccent)),
             const SizedBox(height: 4),
-            Text('自由添加行业集中度、连亏冷静期或自定义规则防线', textAlign: TextAlign.center, style: TextStyle(fontSize: 10.8, color: p.textSecondary, height: 1.4)),
+            Text('添加集中度、冷静期等防线', textAlign: TextAlign.center, style: TextStyle(fontSize: 12, color: p.textSecondary, height: 1.4)),
           ],
         ),
       ),
@@ -1612,11 +1615,11 @@ class _RiskCenterPageState extends State<RiskCenterPage> {
                         mainAxisSize: MainAxisSize.min,
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(pr.$2, style: TextStyle(fontSize: 12.8, fontWeight: FontWeight.w800, color: p.textPrimary)),
+                          Text(pr.$2, style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: p.textPrimary)),
                           const SizedBox(height: 5),
-                          Text(pr.$3, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: p.emerald)),
+                          Text(pr.$3, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.emerald)),
                           const SizedBox(height: 3),
-                          Text(pr.$4, style: TextStyle(fontSize: 10.6, color: p.textSecondary)),
+                          Text(pr.$4, style: TextStyle(fontSize: 11.5, color: p.textSecondary)),
                         ],
                       ),
                     ),
@@ -1655,7 +1658,7 @@ class _RiskCenterPageState extends State<RiskCenterPage> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('方式 1 · 从官方风控积木库一键添加：', style: TextStyle(fontSize: 11.4, color: p.textMuted)),
+                  Text('方式 1 · 官方风控积木一键添加：', style: TextStyle(fontSize: 12, color: p.textMuted)),
                   const SizedBox(height: 8),
                   GridView.count(
                     shrinkWrap: true,
@@ -1663,7 +1666,7 @@ class _RiskCenterPageState extends State<RiskCenterPage> {
                     crossAxisCount: 2,
                     crossAxisSpacing: 8,
                     mainAxisSpacing: 8,
-                    childAspectRatio: 3.1,
+                    childAspectRatio: 3.0,
                     children: presets
                         .map(
                           (pr) => InkWell(
@@ -1684,7 +1687,7 @@ class _RiskCenterPageState extends State<RiskCenterPage> {
                                 mainAxisAlignment: MainAxisAlignment.center,
                                 children: [
                                   Text(pr.$1, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.textPrimary)),
-                                  Text('${pr.$2} · ${pr.$3}', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 10.6, color: p.textSecondary)),
+                                  Text('${pr.$2} · ${pr.$3}', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11.5, color: p.textSecondary)),
                                 ],
                               ),
                             ),
@@ -1693,7 +1696,7 @@ class _RiskCenterPageState extends State<RiskCenterPage> {
                         .toList(),
                   ),
                   const SizedBox(height: 12),
-                  Text('方式 2 · 完全自写 DIY 新防线规则：', style: TextStyle(fontSize: 11.4, color: p.textMuted)),
+                  Text('方式 2 · 自定义防线规则：', style: TextStyle(fontSize: 12, color: p.textMuted)),
                   const SizedBox(height: 8),
                   Row(
                     children: [

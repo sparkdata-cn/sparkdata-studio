@@ -1277,6 +1277,134 @@ void main() {
     expect(retried, 1);
     expect(store.activeUpgradePrompt, isNull);
   });
+
+  testWidgets('1280x800 topbar geometric zero-clipping across all 9 pages in Light and Dark themes', (tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    final store = StudioStore();
+    store.strategies = [
+      {
+        'id': 'geom_s1',
+        'name': '低波红利轮动',
+        'tier': 'SS',
+        'status': 'READY',
+        'quota': 0,
+        'cagr': 14.2,
+        'oos_sharpe': 1.55,
+        'max_dd': -7.2,
+        'gates_label': '6/6 硬闸通过',
+        'spark_points': const [1.0, 1.03, 1.06, 1.09],
+      },
+    ];
+    store.communityCards = [
+      {
+        'community_id': 'comm_1',
+        'name': '宽基双均线趋势领航',
+        'category': '动量趋势',
+        'reference_tier': 'S',
+        'free_ready': true,
+        'required_modules': const ['basic'],
+        'required_module_names': const ['基础行情'],
+        'missing_modules': const [],
+        'summary': '趋势跟随与波动率控仓。',
+        'spark_points': const [1.0, 1.02, 1.05],
+      },
+    ];
+    await tester.pumpWidget(SparkDataStudioApp(store: store));
+    await tester.pump();
+
+    for (final dark in [false, true]) {
+      if (store.isDark != dark) {
+        store.setTheme(dark);
+        await tester.pump(const Duration(milliseconds: 120));
+      }
+      for (int nav = 0; nav <= 8; nav++) {
+        store.selectNav(nav);
+        await tester.pump(const Duration(milliseconds: 150));
+        expect(tester.takeException(), isNull, reason: 'No overflow on nav=$nav dark=$dark');
+
+        final leftFinder = find.byKey(const Key('studio_topbar_left'));
+        final rightFinder = find.byKey(const Key('studio_topbar_right'));
+        final ctaFinder = find.byKey(const Key('topbar_primary_cta'));
+        expect(leftFinder, findsOneWidget, reason: 'studio_topbar_left on nav=$nav dark=$dark');
+        expect(rightFinder, findsOneWidget, reason: 'studio_topbar_right on nav=$nav dark=$dark');
+        expect(ctaFinder, findsOneWidget, reason: 'topbar_primary_cta on nav=$nav dark=$dark');
+
+        final leftRect = tester.getRect(leftFinder);
+        final rightRect = tester.getRect(rightFinder);
+        final ctaRect = tester.getRect(ctaFinder);
+
+        expect(rightRect.right, lessThanOrEqualTo(1280.0), reason: 'Right cluster unclipped on nav=$nav dark=$dark');
+        expect(ctaRect.right, lessThanOrEqualTo(1280.0), reason: 'Primary CTA unclipped on nav=$nav dark=$dark');
+        expect(leftRect.right, lessThanOrEqualTo(rightRect.left + 1.0), reason: 'Left/right no overlap on nav=$nav dark=$dark');
+
+        // 确认右操作簇未包裹在水平滚动容器内静默裁切
+        expect(
+          find.descendant(of: rightFinder, matching: find.byType(SingleChildScrollView)),
+          findsNothing,
+          reason: 'No silent scroll clipping inside topbar right cluster on nav=$nav',
+        );
+      }
+    }
+  });
+
+  testWidgets('StudioInfoTip and StudioDisclosure autoExpandWhen async sync respect user toggle', (tester) async {
+    final p = StudioPalette.of(false);
+    bool autoExpand = false;
+    late StateSetter rebuildParent;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: StatefulBuilder(
+            builder: (context, setState) {
+              rebuildParent = setState;
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  StudioInfoTip(p: p, message: '按需悬停查看详细说明', label: '说明'),
+                  StudioDisclosure(
+                    p: p,
+                    title: '高级密钥区',
+                    summary: autoExpand ? '已保存' : '可选',
+                    autoExpandWhen: autoExpand,
+                    child: const Text('DISCLOSURE_INNER_CONTENT'),
+                  ),
+                ],
+              );
+            },
+          ),
+        ),
+      ),
+    );
+
+    // 1. StudioInfoTip 渲染安静图标与 Tooltip
+    expect(find.byIcon(Icons.info_outline_rounded), findsOneWidget);
+    expect(find.text('说明'), findsOneWidget);
+    expect(find.byType(Tooltip), findsOneWidget);
+
+    // 2. StudioDisclosure 默认折叠
+    expect(find.text('DISCLOSURE_INNER_CONTENT'), findsNothing);
+
+    // 3. 异步状态由 false -> true 时自动单向展开一次
+    rebuildParent(() => autoExpand = true);
+    await tester.pump();
+    expect(find.text('DISCLOSURE_INNER_CONTENT'), findsOneWidget);
+
+    // 4. 用户手动折叠后，即便父组件继续以 autoExpandWhen=true 重建，也尊重用户折叠不强行弹开
+    await tester.tap(find.text('高级密钥区'));
+    await tester.pump();
+    expect(find.text('DISCLOSURE_INNER_CONTENT'), findsNothing);
+
+    rebuildParent(() => autoExpand = true);
+    await tester.pump();
+    expect(find.text('DISCLOSURE_INNER_CONTENT'), findsNothing);
+  });
 }
 
 class _MockOAuthUpgradeApi extends Api {

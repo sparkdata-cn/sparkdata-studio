@@ -44,7 +44,7 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
             children: [
               Text('✦ 策略资产库为空', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: p.textPrimary)),
               const SizedBox(height: 6),
-              Text('可通过 AI 策略工坊铸造新卡、从社区配方库一键导入，或导入本地脱敏 .sdcard.json 文件', style: TextStyle(fontSize: 12.2, color: p.textSecondary)),
+              Text('可从 AI 工坊铸卡、社区库或本地导入', style: TextStyle(fontSize: 12.5, color: p.textSecondary)),
               const SizedBox(height: 14),
               Wrap(
                 spacing: 8,
@@ -197,7 +197,7 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                                 Text(
                                   builtinCnt > 0 ? '隐藏示例卡 ($builtinCnt)' : '隐藏示例卡',
                                   style: TextStyle(
-                                    fontSize: 11.4,
+                                    fontSize: 12,
                                     fontWeight: FontWeight.w700,
                                     color: _hideBuiltinExamples ? p.brandAccent : p.textSecondary,
                                   ),
@@ -280,8 +280,8 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                                 spacing: 8,
                                 crossAxisAlignment: WrapCrossAlignment.center,
                                 children: [
-                                  Text('策略卡牌藏馆', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: p.textPrimary)),
-                                  MiniTag.tone(p, '${visible.length} 张 · 5:7 典藏全息卡', 'gold'),
+                                  Text('策略卡牌藏馆', style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w800, color: p.textPrimary)),
+                                  Text('${visible.length} 张', style: TextStyle(fontSize: 12, color: p.textMuted)),
                                 ],
                               ),
                               Wrap(
@@ -438,13 +438,14 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                                   ),
                                   if (selIsBuiltin)
                                     MiniTag.tone(p, '官方示例配方', 'amber'),
-                                  MiniTag.tone(
-                                    p,
-                                    selIsRunning ? '运行中' : (selIsArch ? '已归档' : '${selected['status_label'] ?? '待启动'}'),
-                                    selIsRunning ? 'green' : 'amber',
+                                  Text(
+                                    selIsRunning ? '● 运行中' : (selIsArch ? '● 已归档' : '○ ${selected['status_label'] ?? '待启动'}'),
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w700,
+                                      color: selIsRunning ? p.emerald : p.amber,
+                                    ),
                                   ),
-                                  if ('${selected['origin_tag'] ?? ''}'.isNotEmpty)
-                                    MiniTag.tone(p, '${selected['origin_tag']}', 'violet'),
                                 ],
                               ),
                               const SizedBox(height: 6),
@@ -452,24 +453,19 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                                 '${selected['name']}',
                                 maxLines: 2,
                                 overflow: TextOverflow.ellipsis,
-                                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: p.textPrimary, height: 1.28),
+                                style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.w800, color: p.textPrimary, height: 1.28),
                               ),
                               const SizedBox(height: 4),
-                              Wrap(
-                                spacing: 6,
-                                runSpacing: 4,
-                                crossAxisAlignment: WrapCrossAlignment.center,
-                                children: [
-                                  MiniTag.tone(
-                                    p,
-                                    '${selected['gates_label'] ?? '待完成真实回测过闸'}',
-                                    'cyan',
-                                  ),
-                                  if (selected['bar_count'] != null)
-                                    MiniTag.tone(p, '样本 ${selected['bar_count']} 根', 'muted'),
-                                  if (selected['server_trial_count'] != null)
-                                    MiniTag.tone(p, '试验 #${selected['server_trial_count']}', 'muted'),
-                                ],
+                              Text(
+                                [
+                                  '${selected['gates_label'] ?? '待真实回测过闸'}',
+                                  if ('${selected['origin_tag'] ?? ''}'.isNotEmpty) '${selected['origin_tag']}',
+                                  if (selected['bar_count'] != null) '样本 ${selected['bar_count']} 根',
+                                  if (selected['server_trial_count'] != null) '试验 #${selected['server_trial_count']}',
+                                ].join(' · '),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(fontSize: 12, color: p.textMuted),
                               ),
                             ],
                           ),
@@ -513,8 +509,8 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                                             p,
                                             title: selIsRunning ? '确认暂停运行该策略？' : '确认启动该策略？',
                                             body: selIsRunning
-                                                ? '暂停「${selected['name']}」后，系统将停止生成后续调仓信号并释放当前 ${selected['quota'] ?? 0}% 目标配额；暂停后方可执行归档或删除。'
-                                                : '启动「${selected['name']}」将按目标配额 ${((selected['quota'] as num?)?.toInt() ?? 0) > 0 ? selected['quota'] : 15}% 参与风控仲裁并运行于本机影子盘仿真环境（严守实盘物理隔离，绝不触发实盘下单）。',
+                                                ? '暂停后将停止调仓并释放 ${selected['quota'] ?? 0}% 配额。'
+                                                : '按 ${((selected['quota'] as num?)?.toInt() ?? 0) > 0 ? selected['quota'] : 15}% 配额在本机影子盘运行（零实盘）。',
                                             confirmLabel: selIsRunning ? '确认暂停' : '确认启动',
                                             danger: false,
                                             onConfirm: () => s.toggleStrategy('${selected['id']}'),
@@ -560,7 +556,7 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                                                       context,
                                                       p,
                                                       title: '确认归档策略卡？',
-                                                      body: '将「${selected['name']}」移入「已归档」后，配额将自动清零且此后永久不可执行「启动」（历史源码与 Prompt 基因仍保留供查阅和复用）。',
+                                                      body: '归档后配额清零且不可启动，源码与基因仍保留。',
                                                       confirmLabel: '确认归档',
                                                       danger: false,
                                                       onConfirm: () => s.archiveStrategy('${selected['id']}'),
@@ -586,7 +582,7 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                                                       context,
                                                       p,
                                                       title: '确认永久删除策略卡？',
-                                                      body: '确定要永久删除「${selected['name']}」吗？删除后将从本机 SQLite 策略资产库彻底移除且无法恢复。',
+                                                      body: '永久删除「${selected['name']}」且无法恢复？',
                                                       confirmLabel: '确认永久删除',
                                                       danger: true,
                                                       onConfirm: () async {
@@ -608,9 +604,9 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                                     alignment: Alignment.centerLeft,
                                     child: Text(
                                       selIsRunning
-                                          ? '🔒 运行中的策略禁止归档和删除，请先点击上方「暂停」'
-                                          : '📦 已归档策略不可再次启动，如需清理可执行「删除」',
-                                      style: TextStyle(fontSize: 10.6, color: p.textMuted),
+                                          ? '🔒 运行中需先暂停再归档或删除'
+                                          : '📦 已归档不可启动，可删除清理',
+                                      style: TextStyle(fontSize: 11.5, color: p.textMuted),
                                     ),
                                   ),
                                 ],
@@ -673,7 +669,7 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                                         child: Row(
                                           mainAxisSize: MainAxisSize.min,
                                           children: [
-                                            Text('配额', style: TextStyle(fontSize: 11.4, color: p.textSecondary)),
+                                            Text('配额', style: TextStyle(fontSize: 12, color: p.textSecondary)),
                                             const SizedBox(width: 5),
                                             _stepBtn(p, '−', () {
                                               if (selIsArch) {
@@ -684,7 +680,7 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                                               s.updateStrategyQuota('${selected['id']}', math.max(0, cur - 5));
                                             }),
                                             Container(
-                                              width: 42,
+                                              width: 44,
                                               alignment: Alignment.center,
                                               margin: const EdgeInsets.symmetric(horizontal: 4),
                                               padding: const EdgeInsets.symmetric(vertical: 3),
@@ -695,7 +691,7 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                                               ),
                                               child: Text(
                                                 '${selected['quota'] ?? 0}%',
-                                                style: TextStyle(fontSize: 11.6, fontWeight: FontWeight.w800, color: p.textPrimary, fontFeatures: const [FontFeature.tabularFigures()]),
+                                                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: p.textPrimary, fontFeatures: const [FontFeature.tabularFigures()]),
                                               ),
                                             ),
                                             _stepBtn(p, '+', () {
@@ -716,29 +712,7 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                           ),
                           const SizedBox(height: 11),
 
-                          // 封存基因档案
-                          Container(
-                            padding: const EdgeInsets.all(11),
-                            decoration: BoxDecoration(
-                              color: p.elevated,
-                              borderRadius: BorderRadius.circular(11),
-                              border: Border.all(color: p.borderSubtle),
-                            ),
-                            child: Column(
-                              children: [
-                                _geneRow(p, '封存 Prompt 基因', '${selected['prompt_dna'] ?? 'SparkData 策略基因'}', p.violet),
-                                const SizedBox(height: 6),
-                                _geneRow(p, 'AI 模型编排指纹', '${selected['models'] ?? 'DeepSeek-R1 × Gemini × Qwen'}', p.textPrimary),
-                                const SizedBox(height: 6),
-                                _geneRow(p, '绑定数据原料', '${selected['data_deps'] ?? 'SparkData (基础行情)'}', p.emerald),
-                                const SizedBox(height: 6),
-                                _geneRow(p, '适用场景', '${selected['market_scope'] ?? selected['market_fit'] ?? '多市场通用 · ETF主仓'}', p.textPrimary),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(height: 9),
-
-                          // ★ 🏆 6 阶稀有度晋升雷达 + 一键冲刺升阶闭环 ★
+                          // ★ 🏆 6 阶稀有度晋升雷达 + 一键冲刺升阶闭环（L1 直显） ★
                           if (!selIsArch) ...[
                             TierPromotionRadar(
                               p: p,
@@ -746,12 +720,12 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                               isCrown: selIsCrown,
                               onSprintUpgrade: () => _sprintUpgradeToAiLab(s, selected, selTierReport),
                             ),
-                            const SizedBox(height: 9),
+                            const SizedBox(height: 10),
                           ],
 
-                          // 紧凑 30 日真实盘后孵化追踪条（~62px，保持右栏视觉平衡）
+                          // 紧凑 30 日真实盘后孵化追踪条
                           _buildIncubationStrip(p, s, selected, selIsRunning, selIsCrown, selProven30d),
-                          const SizedBox(height: 9),
+                          const SizedBox(height: 10),
 
                           // 4 核心指标 2×2（缺失字段诚实显示 --，绝不回填演示假数字）
                           Row(
@@ -807,38 +781,41 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                           _buildAnnualBars(p, selected, upCol, dnCol),
                           const SizedBox(height: 11),
 
-                          // 4 枚绿色安全芯片 2×2
-                          GridView.count(
-                            shrinkWrap: true,
-                            physics: const NeverScrollableScrollPhysics(),
-                            crossAxisCount: 2,
-                            crossAxisSpacing: 6,
-                            mainAxisSpacing: 6,
-                            childAspectRatio: 4.5,
-                            children: const [
-                              '✓ AST 代码沙箱通过',
-                              '✓ 零未来函数校验',
-                              '✓ 仅影子盘 · 零实盘越权',
-                              '✓ 自由参数 ≤ 5 防过拟合',
-                            ]
-                                .map(
-                                  (tx) => Container(
-                                    padding: const EdgeInsets.symmetric(horizontal: 9),
-                                    alignment: Alignment.centerLeft,
-                                    decoration: BoxDecoration(
-                                      color: p.emeraldSoft,
-                                      borderRadius: BorderRadius.circular(8),
-                                      border: Border.all(color: p.emeraldLine),
-                                    ),
-                                    child: Text(
-                                      tx,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(fontSize: 10.8, fontWeight: FontWeight.w600, color: p.isDark ? const Color(0xFFA7F3D0) : p.emerald),
-                                    ),
-                                  ),
-                                )
-                                .toList(),
+                          // L2 渐进展开：封存基因档案 + 4 项安全校验
+                          StudioDisclosure(
+                            p: p,
+                            title: '基因档案与安全校验',
+                            summary: 'AST · 无前视',
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                _geneRow(p, 'Prompt 基因', '${selected['prompt_dna'] ?? 'SparkData 策略基因'}', p.violet),
+                                const SizedBox(height: 6),
+                                _geneRow(p, '模型指纹', '${selected['models'] ?? 'DeepSeek-R1 × Gemini × Qwen'}', p.textPrimary),
+                                const SizedBox(height: 6),
+                                _geneRow(p, '数据原料', '${selected['data_deps'] ?? 'SparkData (基础行情)'}', p.emerald),
+                                const SizedBox(height: 6),
+                                _geneRow(p, '适用场景', '${selected['market_scope'] ?? selected['market_fit'] ?? '多市场通用 · ETF主仓'}', p.textPrimary),
+                                const SizedBox(height: 10),
+                                Wrap(
+                                  spacing: 10,
+                                  runSpacing: 6,
+                                  children: const [
+                                    '✓ AST 沙箱通过',
+                                    '✓ 无未来函数',
+                                    '✓ 仅影子盘',
+                                    '✓ 参数 ≤ 5',
+                                  ]
+                                      .map(
+                                        (tx) => Text(
+                                          tx,
+                                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.emerald),
+                                        ),
+                                      )
+                                      .toList(),
+                                ),
+                              ],
+                            ),
                           ),
                         ],
                       ),
@@ -881,24 +858,13 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Wrap(
-            spacing: 10,
-            runSpacing: 4,
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
+          Row(
             children: [
-              Wrap(
-                spacing: 8,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  Text('🏆 6 阶典藏图鉴进度', style: TextStyle(fontSize: 12.6, fontWeight: FontWeight.w800, color: p.textPrimary)),
-                  MiniTag.tone(p, '已点亮 $litStages / 6 阶', litStages >= 5 ? 'gold' : (litStages >= 3 ? 'violet' : 'cyan')),
-                ],
-              ),
-              Text(
-                '点击已点亮阶位筛选馆藏 · 悬停未解锁槽位查看晋升门槛',
-                style: TextStyle(fontSize: 10.8, color: p.textMuted),
-              ),
+              Text('🏆 6 阶典藏图鉴进度', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: p.textPrimary)),
+              const SizedBox(width: 8),
+              Text('已点亮 $litStages / 6 阶', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: litStages >= 5 ? p.gold : p.cyan)),
+              const SizedBox(width: 6),
+              StudioInfoTip(p: p, message: '点击已点亮阶位筛选馆藏，悬停未解锁槽位查看晋升门槛。'),
             ],
           ),
           const SizedBox(height: 8),
@@ -960,7 +926,7 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
-                                  fontSize: 11.2,
+                                  fontSize: 12,
                                   fontWeight: unlocked ? FontWeight.w800 : FontWeight.w600,
                                   color: unlocked ? (p.isDark ? Colors.white : p.textPrimary) : p.textMuted,
                                 ),
@@ -968,7 +934,7 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                             ),
                             const SizedBox(width: 4),
                             Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 5.5, vertical: 1.5),
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                               decoration: BoxDecoration(
                                 color: unlocked
                                     ? sl.accent.withValues(alpha: p.isDark ? 0.28 : 0.18)
@@ -981,8 +947,8 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                               child: Text(
                                 unlocked ? '×${sl.count}' : '待点亮',
                                 style: TextStyle(
-                                  fontSize: 9.8,
-                                  fontWeight: FontWeight.w800,
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w700,
                                   color: unlocked ? sl.accent : p.textMuted,
                                   fontFeatures: const [FontFeature.tabularFigures()],
                                 ),
@@ -1103,7 +1069,7 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                         ),
                         child: const Text(
                           '官方示例配方',
-                          style: TextStyle(fontSize: 8.8, fontWeight: FontWeight.w800, color: Color(0xFFFDE68A)),
+                          style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: Color(0xFFFDE68A)),
                         ),
                       ),
                   ],
@@ -1121,7 +1087,7 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                   Text(
                     isRunning ? '运行中' : (isReady ? '待启动' : '${item['status_label'] ?? (isArch ? '已归档' : '已暂停')}'),
                     style: TextStyle(
-                      fontSize: 10.6,
+                      fontSize: 11.5,
                       fontWeight: FontWeight.w700,
                       color: isRunning
                           ? StrategyCardTheme.emeraldBright
@@ -1179,7 +1145,7 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
-                              fontSize: 9.5,
+                              fontSize: 11.5,
                               fontWeight: FontWeight.w600,
                               color: isSss
                                   ? StrategyCardTheme.sssGold
@@ -1194,7 +1160,7 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                             ? '${((item['cagr'] as num) >= 0 ? '+' : '')}${(item['cagr'] as num).toStringAsFixed(1)}%'
                             : '--',
                         style: TextStyle(
-                          fontSize: 11.2,
+                          fontSize: 12,
                           fontWeight: FontWeight.w800,
                           color: sparkCol,
                           fontFeatures: const [FontFeature.tabularFigures()],
@@ -1231,7 +1197,7 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  fontSize: 10.4,
+                  fontSize: 11.5,
                   color: isSss
                       ? const Color(0xC7FEF08A)
                       : (isSs ? const Color(0xCCA5F3FC) : StrategyCardTheme.textSecondary),
@@ -1274,7 +1240,7 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      fontSize: 10.2,
+                      fontSize: 11.5,
                       fontWeight: FontWeight.w600,
                       color: isCrown
                           ? const Color(0xFFF0ABFC)
@@ -1288,7 +1254,7 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                 Text(
                   '档案 ›',
                   style: TextStyle(
-                    fontSize: 10.4,
+                    fontSize: 11.5,
                     color: isSss
                         ? StrategyCardTheme.sssGold
                         : (isSs ? const Color(0xFFD8B4FE) : StrategyCardTheme.textSecondary),
@@ -1312,7 +1278,7 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
           borderRadius: BorderRadius.circular(99),
           border: Border.all(color: const Color(0x3394A3B8)),
         ),
-        child: const Text('已归档', style: TextStyle(fontSize: 10.0, fontWeight: FontWeight.w700, color: StrategyCardTheme.textMuted)),
+        child: const Text('已归档', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: StrategyCardTheme.textMuted)),
       );
     } else if (tier == 'SSS' && isCrown) {
       badge = Container(
@@ -1322,7 +1288,7 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
           borderRadius: BorderRadius.circular(99),
           boxShadow: const [BoxShadow(color: Color(0x99A855F7), blurRadius: 12)],
         ),
-        child: const Text('👑 王冠 SSS', style: TextStyle(fontSize: 10.1, fontWeight: FontWeight.w900, color: Color(0xFF1A1102))),
+        child: const Text('👑 王冠 SSS', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w900, color: Color(0xFF1A1102))),
       );
     } else if (tier == 'SSS') {
       badge = Container(
@@ -1332,7 +1298,7 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
           borderRadius: BorderRadius.circular(99),
           boxShadow: const [BoxShadow(color: Color(0x73EAB308), blurRadius: 10)],
         ),
-        child: const Text('✦ SSS', style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w900, color: Color(0xFF1A1102))),
+        child: const Text('✦ SSS', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w900, color: Color(0xFF1A1102))),
       );
     } else if (tier == 'SS') {
       badge = Container(
@@ -1342,7 +1308,7 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
           borderRadius: BorderRadius.circular(99),
           boxShadow: const [BoxShadow(color: Color(0x66A855F7), blurRadius: 9)],
         ),
-        child: const Text('◆ SS', style: TextStyle(fontSize: 10.4, fontWeight: FontWeight.w900, color: Colors.white)),
+        child: const Text('◆ SS', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w900, color: Colors.white)),
       );
     } else if (tier == 'S') {
       badge = Container(
@@ -1352,7 +1318,7 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
           borderRadius: BorderRadius.circular(99),
           border: Border.all(color: const Color(0x6E10B981)),
         ),
-        child: const Text('◈ S', style: TextStyle(fontSize: 10.4, fontWeight: FontWeight.w800, color: Color(0xFF6EE7B7))),
+        child: const Text('◈ S', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: Color(0xFF6EE7B7))),
       );
     } else if (tier == 'A') {
       badge = Container(
@@ -1362,7 +1328,7 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
           borderRadius: BorderRadius.circular(99),
           border: Border.all(color: const Color(0x6638BDF8)),
         ),
-        child: const Text('A 精良', style: TextStyle(fontSize: 10.2, fontWeight: FontWeight.w800, color: Color(0xFFBAE6FD))),
+        child: const Text('A 精良', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: Color(0xFFBAE6FD))),
       );
     } else {
       badge = Container(
@@ -1372,7 +1338,7 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
           borderRadius: BorderRadius.circular(99),
           border: Border.all(color: const Color(0x4094A3B8)),
         ),
-        child: const Text('B 原坯', style: TextStyle(fontSize: 10.2, fontWeight: FontWeight.w700, color: Color(0xFFCBD5E1))),
+        child: const Text('B 原坯', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: Color(0xFFCBD5E1))),
       );
     }
 
@@ -1383,13 +1349,13 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
       children: [
         badge,
         Container(
-          padding: const EdgeInsets.symmetric(horizontal: 5.5, vertical: 1.8),
+          padding: const EdgeInsets.symmetric(horizontal: 5.5, vertical: 2),
           decoration: BoxDecoration(
             color: const Color(0x2EEAB308),
             borderRadius: BorderRadius.circular(99),
             border: Border.all(color: const Color(0x73FACC15)),
           ),
-          child: const Text('🏅30d', style: TextStyle(fontSize: 9.2, fontWeight: FontWeight.w900, color: Color(0xFFFEF08A))),
+          child: const Text('🏅30d', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: Color(0xFFFEF08A))),
         ),
       ],
     );
@@ -1435,11 +1401,11 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(k, style: const TextStyle(fontSize: 9.6, color: StrategyCardTheme.textMuted)),
+          Text(k, style: const TextStyle(fontSize: 11.5, color: StrategyCardTheme.textMuted)),
           Text(
             v,
             style: const TextStyle(
-              fontSize: 13,
+              fontSize: 13.5,
               fontWeight: FontWeight.w800,
               color: StrategyCardTheme.textPrimary,
               fontFeatures: [FontFeature.tabularFigures()],
@@ -1476,14 +1442,14 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text('分年回测收益体检', style: TextStyle(fontSize: 11.4, fontWeight: FontWeight.w600, color: p.textSecondary)),
+              Text('分年回测收益', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.textSecondary)),
               const SizedBox(width: 8),
               Flexible(
                 child: Text(
                   '${selected['gates_label'] ?? '待回测过闸'}',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 10.6, color: p.textMuted),
+                  style: TextStyle(fontSize: 11.5, color: p.textMuted),
                 ),
               ),
             ],
@@ -1492,11 +1458,11 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
           if (rows.isEmpty)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 16),
-              child: Text('该策略卡暂未记录历史分年回测明细（拒绝借用其他策略分年收益占位）', style: TextStyle(fontSize: 11, color: p.textMuted)),
+              child: Text('暂无分年回测明细', style: TextStyle(fontSize: 12, color: p.textMuted)),
             )
           else
             SizedBox(
-            height: 78,
+            height: 82,
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.end,
               children: rows.map((e) {
@@ -1509,7 +1475,7 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                     children: [
                       Text(
                         '${val >= 0 ? '+' : ''}${val.toStringAsFixed(0)}%',
-                        style: TextStyle(fontSize: 9.8, fontWeight: FontWeight.w700, color: col, fontFeatures: const [FontFeature.tabularFigures()]),
+                        style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: col, fontFeatures: const [FontFeature.tabularFigures()]),
                       ),
                       const SizedBox(height: 3),
                       Container(
@@ -1530,7 +1496,7 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                         ),
                       ),
                       const SizedBox(height: 3),
-                      Text('20${e.$1}', style: TextStyle(fontSize: 9.8, color: p.textMuted)),
+                      Text('20${e.$1}', style: TextStyle(fontSize: 11.5, color: p.textMuted)),
                     ],
                   ),
                 );
@@ -1575,7 +1541,7 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
         child: Text(
           label,
           style: TextStyle(
-            fontSize: 11.4,
+            fontSize: 12,
             fontWeight: FontWeight.w700,
             color: on ? activeText : p.textSecondary,
           ),
@@ -1607,7 +1573,7 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
-        Text(k, style: TextStyle(fontSize: 11.4, color: p.textMuted)),
+        Text(k, style: TextStyle(fontSize: 12, color: p.textMuted)),
         const SizedBox(width: 8),
         Flexible(
           child: Text(
@@ -1616,7 +1582,7 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
             maxLines: 2,
             softWrap: true,
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: vc, height: 1.32),
+            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: vc, height: 1.35),
           ),
         ),
       ],
@@ -1625,7 +1591,7 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
 
   Widget _dkBox(StudioPalette p, String k, String v, Color vc) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
       decoration: BoxDecoration(
         color: p.elevated,
         borderRadius: BorderRadius.circular(9),
@@ -1634,9 +1600,9 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(k, style: TextStyle(fontSize: 10.4, color: p.textMuted)),
-          const SizedBox(height: 2),
-          Text(v, style: TextStyle(fontSize: 14.8, fontWeight: FontWeight.w800, color: vc, fontFeatures: const [FontFeature.tabularFigures()])),
+          Text(k, style: TextStyle(fontSize: 11.5, color: p.textMuted)),
+          const SizedBox(height: 3),
+          Text(v, style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w800, color: vc, fontFeatures: const [FontFeature.tabularFigures()])),
         ],
       ),
     );
@@ -1760,11 +1726,20 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                   runSpacing: 4,
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    MiniTag.tone(p, stageLabel, stageTone),
+                    Text(
+                      stageLabel,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: stageTone == 'gold'
+                            ? p.gold
+                            : (stageTone == 'amber' ? p.amber : (stageTone == 'cyan' ? p.cyan : p.textMuted)),
+                      ),
+                    ),
                     Text(
                       '$days / 30 交易日',
                       style: TextStyle(
-                        fontSize: 11.2,
+                        fontSize: 12,
                         fontWeight: FontWeight.w800,
                         color: p.textPrimary,
                         fontFeatures: const [FontFeature.tabularFigures()],
@@ -1773,7 +1748,7 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                     Text(
                       '净值 ${retPct >= 0 ? '+' : ''}${retPct.toStringAsFixed(2)}% · 回撤 ${dd.toStringAsFixed(1)}%',
                       style: TextStyle(
-                        fontSize: 10.2,
+                        fontSize: 11.5,
                         color: p.textSecondary,
                         fontFeatures: const [FontFeature.tabularFigures()],
                       ),
@@ -1878,10 +1853,9 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     Text('📤 量化研究配方与证据卡导出', style: TextStyle(fontSize: 15.2, fontWeight: FontWeight.w800, color: p.textPrimary)),
-                    MiniTag.tone(
-                      p,
-                      redactedCnt > 0 ? '🔒 已自动脱敏 $redactedCnt 处隐私项' : '🔒 本地隐私零泄露自检通过',
-                      'green',
+                    Text(
+                      redactedCnt > 0 ? '🔒 已脱敏 $redactedCnt 项' : '🔒 零泄露自检通过',
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.emerald),
                     ),
                   ],
                 ),
@@ -2116,7 +2090,7 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                       child: SingleChildScrollView(
                         child: SelectableText(
                           prettyJson,
-                          style: const TextStyle(fontFamily: 'Consolas', fontSize: 11.2, color: Color(0xFFE2E8F0), height: 1.45),
+                          style: const TextStyle(fontFamily: 'Consolas', fontSize: 11.5, color: Color(0xFFE2E8F0), height: 1.45),
                         ),
                       ),
                     ),
@@ -2197,8 +2171,8 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                 spacing: 8,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  Text('📥 安全导入社区 .sdcard.json 策略卡', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: p.textPrimary)),
-                  MiniTag.tone(p, '二次审阅 + AST 安审 · 默认待启用', 'cyan'),
+                  Text('📥 安全导入社区 .sdcard.json', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: p.textPrimary)),
+                  Text('AST 安审 · 初始 B 级 0% 配额', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.cyan)),
                 ],
               ),
               IconButton(onPressed: () => Navigator.pop(ctx), icon: Icon(Icons.close, size: 18, color: p.textMuted)),
@@ -2214,7 +2188,7 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Text('选择本机 .sdcard.json 文件，或直接粘贴脱敏 JSON：', style: TextStyle(fontSize: 12, color: p.textSecondary)),
+                      Text('选择 .sdcard.json 文件或粘贴 JSON：', style: TextStyle(fontSize: 12, color: p.textSecondary)),
                       StudioBtn(
                         p: p,
                         label: '📂 选择本机文件',
@@ -2240,10 +2214,10 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                     onChanged: (_) => setModal(() {
                       errMsg = null;
                     }),
-                    style: TextStyle(fontFamily: 'Consolas', fontSize: 11.4, color: p.textPrimary),
+                    style: TextStyle(fontFamily: 'Consolas', fontSize: 12, color: p.textPrimary),
                     decoration: InputDecoration(
                       hintText: '{"schema_version": "sparkdata.strategy_card.v1", "card": { ... }}',
-                      hintStyle: TextStyle(color: p.textMuted, fontSize: 11.4),
+                      hintStyle: TextStyle(color: p.textMuted, fontSize: 12),
                       filled: true,
                       fillColor: p.input,
                       border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
@@ -2269,24 +2243,23 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                                 onTap: () => setModal(() => showCodePreview = !showCodePreview),
                                 child: Text(
                                   showCodePreview ? '▾ 收起源码预览' : '▸ 展开审阅 Python 源码 (${previewCode.split('\n').length} 行)',
-                                  style: TextStyle(fontSize: 11.2, fontWeight: FontWeight.w700, color: p.brandAccent),
+                                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.brandAccent),
                                 ),
                               ),
                             ],
                           ),
                           const SizedBox(height: 6),
                           Wrap(
-                            spacing: 6,
+                            spacing: 10,
                             runSpacing: 5,
                             children: [
-                              MiniTag.tone(p, '名称：$previewName', 'violet'),
-                              MiniTag.tone(p, '来源：$previewOrigin', 'muted'),
-                              MiniTag.tone(
-                                p,
+                              Text('名称：$previewName', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.violet)),
+                              Text('来源：$previewOrigin', style: TextStyle(fontSize: 12, color: p.textSecondary)),
+                              Text(
                                 previewChecksum.isNotEmpty
                                     ? 'SHA-256: ${previewChecksum.substring(0, math.min(12, previewChecksum.length))}…'
-                                    : '⚠ 未附带 SHA-256 校验摘要',
-                                previewChecksum.isNotEmpty ? 'green' : 'amber',
+                                    : '⚠ 未附带 SHA-256',
+                                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: previewChecksum.isNotEmpty ? p.emerald : p.amber),
                               ),
                             ],
                           ),
@@ -2304,7 +2277,7 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                               child: SingleChildScrollView(
                                 child: SelectableText(
                                   previewCode,
-                                  style: const TextStyle(fontFamily: 'Consolas', fontSize: 10.8, color: Color(0xFFE4E4E7), height: 1.4),
+                                  style: const TextStyle(fontFamily: 'Consolas', fontSize: 11.5, color: Color(0xFFE4E4E7), height: 1.4),
                                 ),
                               ),
                             ),
@@ -2323,8 +2296,8 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                                 const SizedBox(width: 7),
                                 Expanded(
                                   child: Text(
-                                    '我已核对外部策略卡来源与源码内容，知悉导入后初始定级为「B 级原坯 · 待启动 0% 配额」，经 AST 沙箱与本机实测验真后按真实表现客观晋升',
-                                    style: TextStyle(fontSize: 11.2, fontWeight: FontWeight.w700, color: p.textPrimary),
+                                    '已核对源码与来源，知悉导入需经 AST 沙箱审查且初始为 B 原坯（待启动 · 0% 配额）',
+                                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.textPrimary),
                                   ),
                                 ),
                               ],
@@ -2356,8 +2329,8 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                         children: [
                           Text(
                             missingMods.isEmpty
-                                ? '✓ AST 安全沙箱通过 · 策略卡已安全入库（本机已备齐全部所需 SparkData 原料卡）'
-                                : '✓ AST 安全沙箱通过并已入库 · 原料配方对齐提醒：本机暂缺 ${missingMods.length} 个付费原料卡',
+                                ? '✓ AST 通过 · 已入库（原料齐备）'
+                                : '✓ AST 通过 · 缺 ${missingMods.length} 项进阶原料',
                             style: TextStyle(
                               fontSize: 12,
                               fontWeight: FontWeight.w800,
@@ -2546,7 +2519,7 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     Text('🧬 双卡基因融合实验室', style: TextStyle(fontSize: 15.4, fontWeight: FontWeight.w800, color: p.textPrimary)),
-                    MiniTag.tone(p, '低相关互补合成 · 验真通过自动铸卡入库', 'violet'),
+                    Text('低相关合成 · 验真自动铸卡', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.violet)),
                   ],
                 ),
                 IconButton(onPressed: () => Navigator.pop(ctx), icon: Icon(Icons.close, size: 18, color: p.textMuted)),
@@ -2617,8 +2590,8 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                                   ),
                                 ),
                                 Text(
-                                  running ? '基因高能聚合中…' : corrTag,
-                                  style: TextStyle(fontSize: 9.8, fontWeight: FontWeight.w700, color: running ? p.violet : corrCol),
+                                  running ? '基因聚合中…' : corrTag,
+                                  style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: running ? p.violet : corrCol),
                                 ),
                               ],
                             ),
@@ -2657,7 +2630,7 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                             children: [
                               Text(
                                 '双卡配比：A ${(weightA * 100).round()}% / B ${((1 - weightA) * 100).round()}%',
-                                style: TextStyle(fontSize: 11.4, fontWeight: FontWeight.w700, color: p.textSecondary),
+                                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.textSecondary),
                               ),
                               Slider(
                                 value: weightA,
@@ -2681,7 +2654,7 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text('融合引擎模式', style: TextStyle(fontSize: 11.4, fontWeight: FontWeight.w700, color: p.textSecondary)),
+                              Text('融合引擎模式', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.textSecondary)),
                               const SizedBox(height: 6),
                               Wrap(
                                 spacing: 6,
@@ -2711,7 +2684,7 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text('沙箱验真标的', style: TextStyle(fontSize: 11.4, fontWeight: FontWeight.w700, color: p.textSecondary)),
+                              Text('沙箱验真标的', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.textSecondary)),
                               const SizedBox(height: 4),
                               DropdownButtonFormField<String>(
                                 initialValue: s.symbolPool.any((e) => '${e['symbol']}' == symbol) ? symbol : null,
@@ -2746,7 +2719,7 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                       style: TextStyle(fontSize: 12, color: p.textPrimary),
                       decoration: InputDecoration(
                         isDense: true,
-                        hintText: '新融合卡名称（留空自动命名，例如：基因融合 · 轮动×低波）',
+                        hintText: '新融合卡名称（留空自动命名）',
                         filled: true,
                         fillColor: p.input,
                         border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
@@ -2789,7 +2762,7 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                                 if (res['can_commit'] != true || cid.isEmpty) {
                                   setModal(() {
                                     running = false;
-                                    fusionError = '融合策略未通过 AST 安全沙箱或无未来函数硬闸校验，已拦截入库。';
+                                    fusionError = '融合未通过 AST 或无未来函数校验，已拦截。';
                                   });
                                   return;
                                 }
@@ -2837,12 +2810,10 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                         accentStart: p.violet,
                         accentEnd: p.emerald,
                         stages: [
-                          '① 提取父卡 A/B 核心基因并校验低相关性矩阵',
-                          '② 合并 SparkData 数据原料配方与风控参数',
-                          mode == 'ai'
-                              ? '③ 唤醒模型杂交双卡源码并送入隔离 Python 沙箱'
-                              : '③ 合成确定性双卡策略并送入隔离 Python 沙箱',
-                          '④ 复核无未来函数与 AST 白名单并铸造典藏新卡',
+                          '① 提取父卡基因并校验低相关性',
+                          '② 合并数据原料配方与风控参数',
+                          mode == 'ai' ? '③ 模型杂交源码并送入隔离沙箱' : '③ 合成双卡策略并送入隔离沙箱',
+                          '④ 复核无前视与 AST 并铸卡入库',
                         ],
                       ),
                     ],
@@ -2882,8 +2853,8 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                             ),
                             const SizedBox(height: 5),
                             Text(
-                              '建议：可调整双卡权重、更换不同风格的父卡组合，或切换「⚙ 确定性 (0费)」模式重新验真。',
-                              style: TextStyle(fontSize: 11, color: p.textSecondary),
+                              '建议调整权重、更换父卡或切至确定性模式。',
+                              style: TextStyle(fontSize: 12, color: p.textSecondary),
                             ),
                           ],
                         ),
@@ -2908,7 +2879,7 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                             const SizedBox(width: 8),
                             Expanded(
                               child: Text(
-                                '融合成功 · 新卡「${result!['fused_name']}」已通过隔离沙箱验真并自动铸卡入库！（默认待启动 · 0% 配额）',
+                                '融合成功 ·「${result!['fused_name']}」已验真入库（0% 配额）',
                                 style: TextStyle(fontSize: 12.2, fontWeight: FontWeight.w800, color: p.textPrimary),
                               ),
                             ),
@@ -2931,13 +2902,12 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                               crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: [
                                 Wrap(
-                                  spacing: 6,
+                                  spacing: 10,
                                   runSpacing: 5,
                                   children: [
-                                    MiniTag.tone(p, '引擎：${result!['fusion_mode_used']}', 'violet'),
-                                    MiniTag.tone(p, '合并原料：${result!['merged_data_deps']}', 'green'),
-                                    MiniTag.tone(p, '✓ AST 与无未来函数通过', 'green'),
-                                    MiniTag.tone(p, '✓ 已自动入库资产库', 'gold'),
+                                    Text('引擎：${result!['fusion_mode_used']}', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.violet)),
+                                    Text('原料：${result!['merged_data_deps']}', style: TextStyle(fontSize: 12, color: p.emerald)),
+                                    Text('✓ AST · 无前视 · 已入库', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.gold)),
                                   ],
                                 ),
                                 const SizedBox(height: 10),
@@ -2959,7 +2929,7 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                                   highlight: true,
                                 ),
                                 const SizedBox(height: 8),
-                                Text('${result!['fusion_note'] ?? ''}', style: TextStyle(fontSize: 11.2, color: p.textSecondary, height: 1.4)),
+                                Text('${result!['fusion_note'] ?? ''}', style: TextStyle(fontSize: 12, color: p.textSecondary, height: 1.4)),
                                 const SizedBox(height: 8),
                                 TierPromotionRadar(
                                   p: p,
@@ -3033,7 +3003,7 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(label, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: p.textSecondary)),
+          Text(label, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.textSecondary)),
           const SizedBox(height: 6),
           DropdownButtonFormField<String>(
             initialValue: value,
@@ -3086,11 +3056,11 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11.2, fontWeight: FontWeight.w800, color: accent)),
+          Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: accent)),
           const SizedBox(height: 6),
-          Text('年化：${cagrV >= 0 ? '+' : ''}${cagrV.toStringAsFixed(1)}%', style: TextStyle(fontSize: 11.4, fontWeight: FontWeight.w700, color: p.textPrimary)),
-          Text('OOS 夏普：${shV.toStringAsFixed(2)}', style: TextStyle(fontSize: 11.2, color: p.textSecondary)),
-          Text('最大回撤：${ddV.toStringAsFixed(1)}%', style: TextStyle(fontSize: 11.2, color: p.textSecondary)),
+          Text('年化：${cagrV >= 0 ? '+' : ''}${cagrV.toStringAsFixed(1)}%', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.textPrimary)),
+          Text('OOS 夏普：${shV.toStringAsFixed(2)}', style: TextStyle(fontSize: 12, color: p.textSecondary)),
+          Text('最大回撤：${ddV.toStringAsFixed(1)}%', style: TextStyle(fontSize: 12, color: p.textSecondary)),
         ],
       ),
     );

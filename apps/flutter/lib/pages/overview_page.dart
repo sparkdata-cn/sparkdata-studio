@@ -93,7 +93,6 @@ class _OverviewPageState extends State<OverviewPage> {
     final totalMod = modules.isEmpty ? 8 : modules.length;
     final sssCnt = s.sssCount;
     final ssCnt = s.ssCount;
-    final sCnt = s.sCount;
     final crownCnt = s.crownCount;
     final passedCnt = s.passedCount;
     final activeStrats = s.strategies.where((e) => e['status'] == 'ACTIVE').length;
@@ -146,24 +145,24 @@ class _OverviewPageState extends State<OverviewPage> {
     final events = objects(ov['events']).isNotEmpty
         ? objects(ov['events'])
         : const [
-            {'ts': '就绪', 'actor': '系统状态', 'tone': 'cyan', 'text': '本机工作台已就绪 · 完成数据同步或首次沙箱回测后将自动记录实时事件流'},
+            {'ts': '就绪', 'actor': '系统状态', 'tone': 'cyan', 'text': '工作台已就绪，同步或回测后记录实时事件'},
           ];
 
     return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(20, 14, 20, 18),
+      padding: const EdgeInsets.fromLTRB(22, 16, 22, 20),
       child: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 1400),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              // ==================== 首启 3 步极简导览（可一键关闭并记住本机偏好） ====================
+              // ==================== 首启 3 步紧凑导览条（可一键关闭） ====================
               if (!s.onboardingDismissed) ...[
                 _buildOnboardingBanner(p, s),
-                const SizedBox(height: 12),
+                const SizedBox(height: 14),
               ],
 
-              // ==================== 第 1 段：4 枚极简核心 KPI ====================
+              // ==================== 第 1 段：4 枚清爽核心 KPI ====================
               Row(
                 children: [
                   Expanded(
@@ -176,25 +175,25 @@ class _OverviewPageState extends State<OverviewPage> {
                         fg: totalRetNum >= 0 ? upCol : dnCol,
                       ),
                       mainText: shadowEqStr,
-                      sub: '可用现金 $actualCashPct% · 持仓 $posCount 只标的',
+                      sub: '现金 $actualCashPct% · 持仓 $posCount 只',
                     ),
                   ),
-                  const SizedBox(width: 11),
+                  const SizedBox(width: 12),
                   Expanded(
                     child: _kpiCard(
                       p,
-                      title: '交易标的池 · 数据枢纽',
+                      title: '标的池 · 数据枢纽',
                       badge: MiniTag.tone(p, hubBadgeText, hubTone),
                       mainText: '${s.symbolPool.length}',
-                      mainSuffix: ' 只生效 · $litCount/$totalMod 亮',
-                      sub: '自动排雷 ST/次新 · 支持个股深度投研送入',
+                      mainSuffix: ' 只 · $litCount/$totalMod 亮',
+                      sub: 'ST/次新排雷 · 投研联动',
                     ),
                   ),
-                  const SizedBox(width: 11),
+                  const SizedBox(width: 12),
                   Expanded(
                     child: _kpiCard(
                       p,
-                      title: '策略资产库 · 证据图鉴',
+                      title: '策略资产库',
                       badge: MiniTag.tone(
                         p,
                         crownCnt > 0
@@ -203,15 +202,15 @@ class _OverviewPageState extends State<OverviewPage> {
                         sssCnt > 0 || crownCnt > 0 ? 'gold' : (ssCnt > 0 ? 'violet' : 'green'),
                       ),
                       mainText: '$passedCnt',
-                      mainSuffix: ' 张过闸卡 (S+)',
+                      mainSuffix: ' 张过闸 (S+)',
                       mainColor: p.isDark ? const Color(0xFFFDE047) : p.gold,
                       sub: builtinExCnt > 0
-                          ? '自研 $userCreatedCnt 张 · 官方示例配方 $builtinExCnt 张 · 启用 $activeStrats 套'
-                          : '自研 $userCreatedCnt 张 · 启用 $activeStrats 套 · 按证据强度晋升',
+                          ? '自研 $userCreatedCnt · 示例 $builtinExCnt · 启用 $activeStrats'
+                          : '自研 $userCreatedCnt 张 · 启用 $activeStrats 套',
                       goldTint: true,
                     ),
                   ),
-                  const SizedBox(width: 11),
+                  const SizedBox(width: 12),
                   Expanded(
                     child: _kpiCard(
                       p,
@@ -219,121 +218,105 @@ class _OverviewPageState extends State<OverviewPage> {
                       badge: MiniTag.tone(p, '熔断 $cbLv', cbLv == 'L0' ? 'green' : 'red'),
                       mainText: '${ddPct.toStringAsFixed(1)}%',
                       mainSuffix: ' / -$gearL3%',
-                      sub: '风险敞口 $netExpPct% · $gearName上限 $gearCapPct%',
+                      sub: '敞口 $netExpPct% · 上限 $gearCapPct%',
                     ),
                   ),
                 ],
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 14),
 
-              // ==================== 第 2 段：全链路 6 节点流光拓扑 ====================
+              // ==================== 第 2 段：紧凑单行 6 节点全链路态势条 ====================
               StudioPanel(
                 p: p,
-                padding: const EdgeInsets.fromLTRB(15, 13, 15, 14),
+                padding: const EdgeInsets.fromLTRB(18, 13, 18, 14),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Wrap(
-                      spacing: 10,
-                      runSpacing: 6,
-                      alignment: WrapAlignment.spaceBetween,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        Wrap(
-                          spacing: 7,
-                          runSpacing: 4,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          children: [
-                            Text('全链路实时态势', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: p.textPrimary)),
-                            ConceptTooltip(p: p, term: '证据等级', tone: 'gold'),
-                            ConceptTooltip(p: p, term: 'PIT', tone: 'cyan'),
-                            ConceptTooltip(p: p, term: 'DSR', tone: 'violet'),
-                            ConceptTooltip(p: p, term: 'Holdout 盲测', tone: 'green'),
-                          ],
-                        ),
-                        Text('多市场插件架构 · 交易标的池为全站统一白名单数据源', style: TextStyle(fontSize: 11.2, color: p.textMuted)),
-                      ],
+                    StudioSectionHeader(
+                      p: p,
+                      title: '全链路实时态势',
+                      infoTip:
+                          '个人量化 6 步闭环实时状态（点击节点直达对应区）。\n'
+                          '• 证据等级：按样本长度、DSR、盲测与 30 日影子实证客观定级；\n'
+                          '• PIT：财报与基本面严格按公告日无前视对齐；\n'
+                          '• DSR / Holdout 盲测：多重试验修正与尾部冻结样本防过拟合。',
                     ),
-                    const SizedBox(height: 10),
+                    const SizedBox(height: 11),
                     Row(
                       children: [
                         Expanded(
                           child: _topoNode(
                             p,
-                            title: '1. 标的与数据',
-                            main: hubFault
-                                ? 'SparkData 异常'
-                                : (hubRunning
-                                    ? 'SparkData 同步中'
-                                    : (dsTone == 'green' ? 'SparkData 全通' : '公开预览 / 局部')),
-                            mainColor: hubFault ? p.coral : p.textPrimary,
-                            meta: '$litCount/$totalMod 原料卡已点亮\n${ds['label']}',
+                            title: '1. 数据',
+                            status: hubFault
+                                ? '异常'
+                                : (hubRunning ? '同步中' : (dsTone == 'green' ? '$litCount/$totalMod 全通' : '$litCount/$totalMod 局部')),
+                            statusColor: hubFault ? p.coral : p.textPrimary,
+                            tooltip: '数据枢纽 · $litCount/$totalMod 原料卡已点亮（${ds['label']}）',
                             dotColor: dsCol,
                             borderColor: dsLine,
                             onTap: () => s.selectNav(1),
                           ),
                         ),
-                        FlowingBeamSegment(color: dsCol, trackColor: p.borderSubtle, width: 18),
+                        FlowingBeamSegment(color: dsCol, trackColor: p.borderSubtle, width: 14),
                         Expanded(
                           child: _topoNode(
                             p,
-                            title: '2. 市场天气',
-                            main: '${ov['regime'] ?? '多头偏强'}',
-                            meta: '验收 ${s.shadowAcceptanceDays}/30 日\n档位上限 $gearCapPct%',
+                            title: '2. 市场',
+                            status: '${ov['regime'] ?? '待同步'}',
+                            tooltip: '市场天气 · 验收 ${s.shadowAcceptanceDays}/30 日 · 档位上限 $gearCapPct%',
                             dotColor: p.emerald,
                             borderColor: p.emeraldLine,
                             onTap: () => s.selectNav(1),
                           ),
                         ),
-                        FlowingBeamSegment(color: p.violet, trackColor: p.borderSubtle, width: 18),
+                        FlowingBeamSegment(color: p.violet, trackColor: p.borderSubtle, width: 14),
                         Expanded(
                           child: _topoNode(
                             p,
-                            title: '3. AI 策略工坊',
-                            main: '证据强度闯关',
-                            meta: 'Prompt DNA 基因\n自创 ${s.customGates.isEmpty ? 6 : s.customGates.length} 重闸门',
+                            title: '3. 工坊',
+                            status: '${s.customGates.isEmpty ? 6 : s.customGates.length} 重闸门',
+                            tooltip: 'AI 策略工坊 · 证据强度闯关与隔离 Python 沙箱',
                             dotColor: p.violet,
                             borderColor: p.violetLine,
                             onTap: () => s.selectNav(2),
                           ),
                         ),
-                        FlowingBeamSegment(color: p.gold, trackColor: p.borderSubtle, width: 18),
+                        FlowingBeamSegment(color: p.gold, trackColor: p.borderSubtle, width: 14),
                         Expanded(
                           child: _topoNode(
                             p,
-                            title: '4. 策略资产库',
-                            main: sssCnt > 0
-                                ? '✦ $sssCnt SSS · ◆ $ssCnt SS'
-                                : (ssCnt > 0 ? '◆ $ssCnt SS · ◈ $sCnt S' : '◈ $passedCnt 过闸 · 证据定级'),
-                            mainColor: p.isDark ? const Color(0xFFFDE047) : p.gold,
-                            meta: builtinExCnt > 0
-                                ? '自研 $userCreatedCnt · 示例 $builtinExCnt 张\n启用 $activeStrats 套'
-                                : '$activeStrats 套组合启用中\n累计馆藏 ${s.strategies.length} 张',
+                            title: '4. 策略库',
+                            status: sssCnt > 0
+                                ? '$sssCnt SSS'
+                                : (ssCnt > 0 ? '$ssCnt SS' : '$passedCnt 过闸'),
+                            statusColor: p.isDark ? const Color(0xFFFDE047) : p.gold,
+                            tooltip: '策略资产库 · 自研 $userCreatedCnt · 示例 $builtinExCnt · 启用 $activeStrats 套',
                             dotColor: p.gold,
                             borderColor: p.goldLine,
                             goldTint: true,
                             onTap: () => s.selectNav(3),
                           ),
                         ),
-                        FlowingBeamSegment(color: p.emerald, trackColor: p.borderSubtle, width: 18),
+                        FlowingBeamSegment(color: p.emerald, trackColor: p.borderSubtle, width: 14),
                         Expanded(
                           child: _topoNode(
                             p,
-                            title: '5. 交易宪法与风控',
-                            main: '$activeRiskCnt 道防线正常',
-                            meta: '$gearName\n回撤清仓 -$gearL3%',
+                            title: '5. 风控',
+                            status: '$activeRiskCnt 防线 · $cbLv',
+                            tooltip: '交易宪法与风控 · $gearName · 回撤清仓 -$gearL3%',
                             dotColor: p.emerald,
                             borderColor: p.emeraldLine,
                             onTap: () => s.selectNav(4),
                           ),
                         ),
-                        FlowingBeamSegment(color: p.emerald, trackColor: p.borderSubtle, width: 18),
+                        FlowingBeamSegment(color: p.emerald, trackColor: p.borderSubtle, width: 14),
                         Expanded(
                           child: _topoNode(
                             p,
-                            title: '6. 影子账本与复盘',
-                            main: '影子盘 ${dayPnlNum >= 0 ? '+' : ''}${dayPnlNum.toStringAsFixed(2)}%',
-                            meta: '累计 $orderCount 笔 · 0 废单\n实盘通道物理锁死',
+                            title: '6. 影子盘',
+                            status: '${dayPnlNum >= 0 ? '+' : ''}${dayPnlNum.toStringAsFixed(2)}%',
+                            tooltip: '影子账本与复盘 · 累计 $orderCount 笔 · 实盘物理锁死',
                             dotColor: p.emerald,
                             borderColor: p.emeraldLine,
                             onTap: () => s.selectNav(5),
@@ -344,11 +327,11 @@ class _OverviewPageState extends State<OverviewPage> {
                   ],
                 ),
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 14),
 
               // ==================== 第 3 段：黄金三窗底栏（左 净值天气 ｜ 中 交易标的池 ｜ 右 运行事件流） ====================
               SizedBox(
-                height: 365,
+                height: 416,
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
@@ -357,7 +340,7 @@ class _OverviewPageState extends State<OverviewPage> {
                       flex: 118,
                       child: StudioPanel(
                         p: p,
-                        padding: const EdgeInsets.fromLTRB(15, 13, 15, 13),
+                        padding: const EdgeInsets.fromLTRB(18, 15, 18, 15),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
@@ -369,7 +352,7 @@ class _OverviewPageState extends State<OverviewPage> {
                                     '市场状态与净值（近 90 日）',
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(fontSize: 13.4, fontWeight: FontWeight.w700, color: p.textPrimary),
+                                    style: StudioType.card(p),
                                   ),
                                 ),
                                 const SizedBox(width: 6),
@@ -377,10 +360,10 @@ class _OverviewPageState extends State<OverviewPage> {
                                   hasDualCurves
                                       ? '相对基准 ${excessPct >= 0 ? '+' : ''}${excessPct.toStringAsFixed(2)}%'
                                       : (bench.length >= 2
-                                          ? '基准区间 ${benchRetPct >= 0 ? '+' : ''}${benchRetPct.toStringAsFixed(2)}%'
-                                          : '待同步基准'),
+                                          ? '基准 ${benchRetPct >= 0 ? '+' : ''}${benchRetPct.toStringAsFixed(2)}%'
+                                          : '待同步'),
                                   style: TextStyle(
-                                    fontSize: 11.4,
+                                    fontSize: 12,
                                     fontWeight: FontWeight.w700,
                                     color: hasDualCurves
                                         ? (excessPct >= 0 ? upCol : p.textSecondary)
@@ -392,7 +375,7 @@ class _OverviewPageState extends State<OverviewPage> {
                                 ),
                               ],
                             ),
-                            const SizedBox(height: 10),
+                            const SizedBox(height: 12),
                             Expanded(
                               child: Regime90Chart(
                                 p: p,
@@ -404,12 +387,12 @@ class _OverviewPageState extends State<OverviewPage> {
                                 benchmarkSymbol: benchSym,
                                 onGoDataHub: () => s.selectNav(1),
                                 lineColor: p.emerald,
-                                height: 224,
+                                height: 248,
                               ),
                             ),
-                            const SizedBox(height: 8),
+                            const SizedBox(height: 10),
                             Container(
-                              padding: const EdgeInsets.only(top: 8),
+                              padding: const EdgeInsets.only(top: 9),
                               decoration: BoxDecoration(border: Border(top: BorderSide(color: p.borderSubtle))),
                               child: Row(
                                 children: [
@@ -427,13 +410,13 @@ class _OverviewPageState extends State<OverviewPage> {
                         ),
                       ),
                     ),
-                    const SizedBox(width: 12),
+                    const SizedBox(width: 14),
 
-                    // ★ 中窗主角：全局交易标的池（绿框高光 + 筛选标签 + 快捷手动添加 + 来源徽标） ★
+                    // 中窗主角：全局交易标的池
                     Expanded(
                       flex: 112,
                       child: Container(
-                        padding: const EdgeInsets.fromLTRB(15, 13, 15, 12),
+                        padding: const EdgeInsets.fromLTRB(18, 15, 18, 14),
                         decoration: BoxDecoration(
                           gradient: RadialGradient(
                             center: const Alignment(0.75, -0.85),
@@ -460,11 +443,24 @@ class _OverviewPageState extends State<OverviewPage> {
                                         child: Text(
                                           '🎯 交易标的池',
                                           overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(fontSize: 13.4, fontWeight: FontWeight.w700, color: p.textPrimary),
+                                          style: StudioType.card(p),
                                         ),
                                       ),
-                                      const SizedBox(width: 7),
-                                      MiniTag.tone(p, '${s.symbolPool.length} 只', 'green'),
+                                      const SizedBox(width: 5),
+                                      Text(
+                                        '${s.symbolPool.length} 只',
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w700,
+                                          color: p.emerald,
+                                          fontFeatures: const [FontFeature.tabularFigures()],
+                                        ),
+                                      ),
+                                      const SizedBox(width: 3),
+                                      StudioInfoTip(
+                                        p: p,
+                                        message: '全站统一白名单数据源：自动排雷 ST / 次新 / 低流动，支持投研直达与数据枢纽同步。',
+                                      ),
                                     ],
                                   ),
                                 ),
@@ -481,7 +477,7 @@ class _OverviewPageState extends State<OverviewPage> {
                                             _searchResults = [];
                                           });
                                         },
-                                        child: Text('返回池列表', style: TextStyle(fontSize: 11.2, fontWeight: FontWeight.w700, color: p.brandAccent)),
+                                        child: Text('返回列表', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.brandAccent)),
                                       ),
                                       const SizedBox(width: 8),
                                     ],
@@ -491,15 +487,15 @@ class _OverviewPageState extends State<OverviewPage> {
                                         onTap: s.refreshingQuotes ? null : () => s.refreshSymbolPoolQuotes(),
                                         borderRadius: BorderRadius.circular(6),
                                         child: Container(
-                                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                                           decoration: BoxDecoration(
                                             color: p.surface,
                                             borderRadius: BorderRadius.circular(6),
                                             border: Border.all(color: p.borderStrong),
                                           ),
                                           child: Text(
-                                            s.refreshingQuotes ? '刷价中…' : '↻ 刷新全池行情',
-                                            style: TextStyle(fontSize: 10.6, fontWeight: FontWeight.w700, color: p.brandAccent),
+                                            s.refreshingQuotes ? '刷价中…' : '↻ 刷新行情',
+                                            style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: p.brandAccent),
                                           ),
                                         ),
                                       ),
@@ -508,14 +504,13 @@ class _OverviewPageState extends State<OverviewPage> {
                                 ),
                               ],
                             ),
-                            const SizedBox(height: 8),
-                            // 放大镜搜股框：支持代码 / 中文名称 / 拼音首字母直搜，命中后一键「加入标的池」
+                            const SizedBox(height: 10),
                             Row(
                               children: [
                                 Expanded(
                                   child: TextField(
                                     controller: _searchCtrl,
-                                    style: TextStyle(fontSize: 11.8, color: p.textPrimary),
+                                    style: TextStyle(fontSize: 12.5, color: p.textPrimary),
                                     onSubmitted: (_) => _runSymbolSearch(),
                                     onChanged: (val) {
                                       setState(() {
@@ -526,12 +521,12 @@ class _OverviewPageState extends State<OverviewPage> {
                                       });
                                     },
                                     decoration: InputDecoration(
-                                      hintText: '输入代码/简称搜索（如 510500、招商银行）',
-                                      hintStyle: TextStyle(fontSize: 11.3, color: p.textMuted),
+                                      hintText: '搜索代码或简称（如 510500）',
+                                      hintStyle: TextStyle(fontSize: 12, color: p.textMuted),
                                       isDense: true,
                                       filled: true,
                                       fillColor: p.input,
-                                      contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7.5),
+                                      contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                                       suffixIcon: _searchCtrl.text.isNotEmpty
                                           ? InkWell(
                                               onTap: () {
@@ -563,8 +558,8 @@ class _OverviewPageState extends State<OverviewPage> {
                                     onTap: _searching ? null : () => _runSymbolSearch(),
                                     borderRadius: BorderRadius.circular(8),
                                     child: Container(
-                                      height: 31,
-                                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                                      height: 34,
+                                      padding: const EdgeInsets.symmetric(horizontal: 11),
                                       decoration: BoxDecoration(
                                         color: p.ctaBg,
                                         borderRadius: BorderRadius.circular(8),
@@ -581,7 +576,7 @@ class _OverviewPageState extends State<OverviewPage> {
                                           else
                                             Icon(Icons.search_rounded, size: 16, color: p.ctaText),
                                           const SizedBox(width: 4),
-                                          Text('搜股', style: TextStyle(fontSize: 11.4, fontWeight: FontWeight.w700, color: p.ctaText)),
+                                          Text('搜股', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.ctaText)),
                                         ],
                                       ),
                                     ),
@@ -590,18 +585,18 @@ class _OverviewPageState extends State<OverviewPage> {
                               ],
                             ),
                             if (_hasSearched) ...[
-                              const SizedBox(height: 8),
+                              const SizedBox(height: 9),
                               Expanded(
                                 child: _searching
                                     ? Center(
-                                        child: Text('正在检索匹配标的…', style: TextStyle(fontSize: 11.6, color: p.textMuted)),
+                                        child: Text('正在检索…', style: TextStyle(fontSize: 12, color: p.textMuted)),
                                       )
                                     : _searchResults.isEmpty
                                         ? Center(
                                             child: Text(
-                                              '未找到匹配标的，可尝试输入 6 位代码（如 600036）或热门简称',
+                                              '未找到匹配标的，请尝试输入 6 位代码或简称',
                                               textAlign: TextAlign.center,
-                                              style: TextStyle(fontSize: 11.4, color: p.textMuted),
+                                              style: TextStyle(fontSize: 12, color: p.textMuted),
                                             ),
                                           )
                                         : ListView.separated(
@@ -612,10 +607,9 @@ class _OverviewPageState extends State<OverviewPage> {
                                               final sym = '${cand['symbol'] ?? ''}';
                                               final code = '${cand['code'] ?? (sym.contains(':') ? sym.split(':').last : sym)}';
                                               final name = '${cand['name'] ?? sym}';
-                                              final cat = '${cand['category'] ?? ''}';
                                               final alreadyIn = cand['in_pool'] == true || s.symbolPool.any((x) => x['symbol'] == sym);
                                               return Container(
-                                                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6.5),
+                                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
                                                 decoration: BoxDecoration(
                                                   color: p.surface,
                                                   borderRadius: BorderRadius.circular(8),
@@ -630,23 +624,19 @@ class _OverviewPageState extends State<OverviewPage> {
                                                             child: Text(
                                                               name,
                                                               overflow: TextOverflow.ellipsis,
-                                                              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.textPrimary),
+                                                              style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: p.textPrimary),
                                                             ),
                                                           ),
                                                           const SizedBox(width: 6),
                                                           Text(
                                                             code,
                                                             style: TextStyle(
-                                                              fontSize: 11,
+                                                              fontSize: 12,
                                                               fontWeight: FontWeight.w600,
                                                               color: p.brandAccent,
                                                               fontFeatures: const [FontFeature.tabularFigures()],
                                                             ),
                                                           ),
-                                                          if (cat.isNotEmpty) ...[
-                                                            const SizedBox(width: 5),
-                                                            MiniTag.tone(p, cat, 'muted'),
-                                                          ],
                                                         ],
                                                       ),
                                                     ),
@@ -657,7 +647,7 @@ class _OverviewPageState extends State<OverviewPage> {
                                                             p: p,
                                                             label: '加入标的池',
                                                             variant: 'cta',
-                                                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                                            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4.5),
                                                             onTap: () => _addCandidateToPool(cand),
                                                           ),
                                                   ],
@@ -667,8 +657,7 @@ class _OverviewPageState extends State<OverviewPage> {
                                           ),
                               ),
                             ] else ...[
-                              const SizedBox(height: 8),
-                              // 分层筛选 Tabs
+                              const SizedBox(height: 9),
                               Wrap(
                                 spacing: 4,
                                 children: [
@@ -679,7 +668,6 @@ class _OverviewPageState extends State<OverviewPage> {
                                 ],
                               ),
                               const SizedBox(height: 8),
-                              // 标的池清单
                               Expanded(
                                 child: ListView.separated(
                                   itemCount: filteredPool.length,
@@ -689,9 +677,7 @@ class _OverviewPageState extends State<OverviewPage> {
                                     final sym = '${item['symbol'] ?? ''}';
                                     final shortCode = sym.contains(':') ? sym.split(':').last : sym;
                                     final isRes = item['source'] == 'research';
-                                    final isManual = item['source'] == 'manual';
                                     final isWarn = item['silent_window'] == true || item['warn'] == true;
-                                    final tier = _tierOf(item);
                                     final rawPx = '${item['price'] ?? ''}'.trim();
                                     final hasQuote = rawPx.isNotEmpty && rawPx != '—' && rawPx != '0' && rawPx != '0.00';
                                     final chgStr = '${item['chg'] ?? ''}'.trim();
@@ -703,7 +689,7 @@ class _OverviewPageState extends State<OverviewPage> {
                                       },
                                       borderRadius: BorderRadius.circular(8),
                                       child: Container(
-                                        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6.5),
+                                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                                         decoration: BoxDecoration(
                                           color: p.elevated,
                                           borderRadius: BorderRadius.circular(8),
@@ -712,18 +698,22 @@ class _OverviewPageState extends State<OverviewPage> {
                                         child: Row(
                                           children: [
                                             StudioDot(color: isWarn ? p.amber : p.emerald, size: 6.5),
-                                            const SizedBox(width: 7),
+                                            const SizedBox(width: 8),
                                             Expanded(
                                               child: Text.rich(
                                                 TextSpan(
                                                   children: [
                                                     TextSpan(
                                                       text: '${item['name'] ?? sym}',
-                                                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.textPrimary),
+                                                      style: TextStyle(fontSize: 12.8, fontWeight: FontWeight.w600, color: p.textPrimary),
                                                     ),
                                                     TextSpan(
-                                                      text: ' $shortCode',
-                                                      style: TextStyle(fontSize: 10.5, color: p.textMuted),
+                                                      text: '  $shortCode',
+                                                      style: TextStyle(
+                                                        fontSize: 11.5,
+                                                        color: p.textMuted,
+                                                        fontFeatures: const [FontFeature.tabularFigures()],
+                                                      ),
                                                     ),
                                                   ],
                                                 ),
@@ -731,23 +721,23 @@ class _OverviewPageState extends State<OverviewPage> {
                                                 overflow: TextOverflow.ellipsis,
                                               ),
                                             ),
-                                            const SizedBox(width: 4),
+                                            const SizedBox(width: 6),
                                             if (hasQuote) ...[
                                               Text(
                                                 '¥$rawPx',
                                                 style: TextStyle(
-                                                  fontSize: 10.8,
+                                                  fontSize: 12,
                                                   fontWeight: FontWeight.w700,
                                                   color: p.textPrimary,
                                                   fontFeatures: const [FontFeature.tabularFigures()],
                                                 ),
                                               ),
                                               if (chgStr.isNotEmpty && chgStr != '—') ...[
-                                                const SizedBox(width: 4),
+                                                const SizedBox(width: 5),
                                                 Text(
                                                   chgStr,
                                                   style: TextStyle(
-                                                    fontSize: 10.4,
+                                                    fontSize: 11.5,
                                                     fontWeight: FontWeight.w700,
                                                     color: chgNeg ? dnCol : upCol,
                                                     fontFeatures: const [FontFeature.tabularFigures()],
@@ -755,28 +745,13 @@ class _OverviewPageState extends State<OverviewPage> {
                                                 ),
                                               ],
                                               const SizedBox(width: 6),
+                                            ] else if (isWarn) ...[
+                                              Text('财报静默', style: TextStyle(fontSize: 11.5, color: p.amber, fontWeight: FontWeight.w600)),
+                                              const SizedBox(width: 6),
                                             ],
-                                            if (isWarn && !hasQuote) ...[
-                                              MiniTag.tone(p, '财报静默', 'amber'),
-                                              const SizedBox(width: 4),
-                                            ],
-                                            MiniTag.tone(
-                                              p,
-                                              isRes
-                                                  ? '🔬 投研送入'
-                                                  : isManual
-                                                      ? '手动'
-                                                      : tier == 'ETF'
-                                                          ? 'ETF主仓'
-                                                          : tier == 'HEDGE'
-                                                              ? '避险港'
-                                                              : '预设',
-                                              isRes ? 'cyan' : (isManual ? 'violet' : 'muted'),
-                                            ),
-                                            const SizedBox(width: 5),
                                             InkWell(
                                               onTap: () => s.removeSymbol(sym),
-                                              child: Icon(Icons.close, size: 13.5, color: p.textMuted),
+                                              child: Icon(Icons.close, size: 14, color: p.textMuted),
                                             ),
                                           ],
                                         ),
@@ -787,55 +762,34 @@ class _OverviewPageState extends State<OverviewPage> {
                               ),
                             ],
                             const SizedBox(height: 8),
-                            Container(
-                              padding: const EdgeInsets.only(top: 7),
-                              decoration: BoxDecoration(border: Border(top: BorderSide(color: p.borderSubtle))),
-                              child: Row(
-                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                children: [
-                                  Expanded(
-                                    child: Text(
-                                      '🛡️ 自动排雷 ST / 次新 / 低流动',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(fontSize: 10.6, color: p.textMuted),
-                                    ),
-                                  ),
-                                  const SizedBox(width: 6),
-                                  InkWell(
-                                    onTap: () => s.selectNav(1),
-                                    child: Text('同步数据枢纽 ›', style: TextStyle(fontSize: 10.8, fontWeight: FontWeight.w600, color: p.emerald)),
-                                  ),
-                                ],
+                            Align(
+                              alignment: Alignment.centerRight,
+                              child: InkWell(
+                                onTap: () => s.selectNav(1),
+                                child: Text('前往数据枢纽同步 ›', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.emerald)),
                               ),
                             ),
                           ],
                         ),
                       ),
                     ),
-                    const SizedBox(width: 12),
+                    const SizedBox(width: 14),
 
-                    // 右窗：精炼运行事件流
+                    // 右窗：运行事件流
                     Expanded(
                       flex: 90,
                       child: StudioPanel(
                         p: p,
-                        padding: const EdgeInsets.fromLTRB(15, 13, 15, 13),
+                        padding: const EdgeInsets.fromLTRB(18, 15, 18, 15),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                              children: [
-                                Text('运行事件流', style: TextStyle(fontSize: 13.4, fontWeight: FontWeight.w700, color: p.textPrimary)),
-                                MiniTag.tone(p, '实时脱敏', 'muted'),
-                              ],
-                            ),
-                            const SizedBox(height: 10),
+                            Text('运行事件流', style: StudioType.card(p)),
+                            const SizedBox(height: 11),
                             Expanded(
                               child: ListView.separated(
                                 itemCount: events.length,
-                                separatorBuilder: (_, __) => const SizedBox(height: 7),
+                                separatorBuilder: (_, __) => const SizedBox(height: 8),
                                 itemBuilder: (context, idx) {
                                   final ev = events[idx];
                                   final kind = '${ev['kind'] ?? ''}';
@@ -860,7 +814,7 @@ class _OverviewPageState extends State<OverviewPage> {
                                                   ? p.amber
                                                   : (tone == 'red' ? p.coral : p.emerald);
                                   return Container(
-                                    padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 8),
+                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
                                     decoration: BoxDecoration(
                                       gradient: isSss
                                           ? LinearGradient(
@@ -881,13 +835,13 @@ class _OverviewPageState extends State<OverviewPage> {
                                       crossAxisAlignment: CrossAxisAlignment.start,
                                       children: [
                                         Padding(
-                                          padding: const EdgeInsets.only(top: 4),
+                                          padding: const EdgeInsets.only(top: 5),
                                           child: StudioDot(color: dotCol, size: 6.5, glow: isSss),
                                         ),
-                                        const SizedBox(width: 7),
+                                        const SizedBox(width: 8),
                                         Text(
                                           evTime,
-                                          style: TextStyle(fontSize: 10.4, color: p.textMuted, fontFeatures: const [FontFeature.tabularFigures()]),
+                                          style: TextStyle(fontSize: 11.5, color: p.textMuted, fontFeatures: const [FontFeature.tabularFigures()]),
                                         ),
                                         const SizedBox(width: 7),
                                         Expanded(
@@ -895,9 +849,9 @@ class _OverviewPageState extends State<OverviewPage> {
                                             text: TextSpan(
                                               style: TextStyle(
                                                 fontFamily: 'NotoSansSC',
-                                                fontSize: 11.4,
+                                                fontSize: 12.2,
                                                 color: isSss ? p.textPrimary : p.textSecondary,
-                                                height: 1.42,
+                                                height: 1.48,
                                               ),
                                               children: [
                                                 if (ev['actor'] != null)
@@ -935,146 +889,96 @@ class _OverviewPageState extends State<OverviewPage> {
   }
 
   Widget _buildOnboardingBanner(StudioPalette p, StudioStore s) {
-    Widget stepCard({
-      required String stepNo,
-      required String title,
-      required String desc,
-      required String actionLabel,
+    Widget stepPill({
+      required String label,
+      required String tooltip,
       required Color accent,
       required VoidCallback onTap,
     }) {
-      return InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(10),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-          decoration: BoxDecoration(
-            color: p.surface,
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: accent.withValues(alpha: 0.42)),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  MiniTag(
-                    text: stepNo,
-                    bg: accent.withValues(alpha: 0.14),
-                    fg: accent,
-                  ),
-                  Text(
-                    actionLabel,
-                    style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: accent),
-                  ),
-                ],
+      return Tooltip(
+        message: tooltip,
+        child: Material(
+          color: p.surface,
+          borderRadius: BorderRadius.circular(8),
+          child: InkWell(
+            onTap: onTap,
+            borderRadius: BorderRadius.circular(8),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: accent.withValues(alpha: 0.42)),
               ),
-              const SizedBox(height: 6),
-              Text(
-                title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 12.4, fontWeight: FontWeight.w800, color: p.textPrimary),
+              child: Text(
+                label,
+                style: TextStyle(fontSize: 12.2, fontWeight: FontWeight.w700, color: accent),
               ),
-              const SizedBox(height: 3),
-              Text(
-                desc,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 10.8, color: p.textSecondary, height: 1.4),
-              ),
-            ],
+            ),
           ),
         ),
       );
     }
 
     return Container(
-      padding: const EdgeInsets.fromLTRB(15, 11, 13, 12),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
       decoration: BoxDecoration(
         gradient: LinearGradient(
           colors: [
-            p.cyanSoft.withValues(alpha: p.isDark ? 0.42 : 0.65),
+            p.cyanSoft.withValues(alpha: p.isDark ? 0.36 : 0.58),
             p.elevated,
           ],
         ),
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: p.brandAccentLine, width: 1.2),
+        border: Border.all(color: p.brandAccentLine),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+      child: Row(
         children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Expanded(
-                child: Wrap(
-                  spacing: 8,
-                  runSpacing: 4,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    Text(
-                      '🚀 3 步开启个人量化闭环',
-                      style: TextStyle(fontSize: 13.4, fontWeight: FontWeight.w800, color: p.textPrimary),
-                    ),
-                    MiniTag.tone(p, '零账号立即可跑 · 本地优先', 'cyan'),
-                  ],
+          Expanded(
+            child: Wrap(
+              spacing: 10,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text(
+                  '🚀 3 步开启个人量化闭环',
+                  style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800, color: p.textPrimary),
                 ),
-              ),
-              InkWell(
-                onTap: () => s.dismissOnboarding(),
-                borderRadius: BorderRadius.circular(6),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text('关闭引导', style: TextStyle(fontSize: 11.2, fontWeight: FontWeight.w600, color: p.textMuted)),
-                      const SizedBox(width: 4),
-                      Icon(Icons.close_rounded, size: 15, color: p.textMuted),
-                    ],
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 9),
-          Row(
-            children: [
-              Expanded(
-                child: stepCard(
-                  stepNo: 'STEP 01',
-                  title: '① 免 Key 用白名单真实日线试跑首张体验卡',
-                  desc: '零配置直连公开预览白名单 A 股日线，在 Python 隔离沙箱跑通首张 B 级体验卡。',
-                  actionLabel: '前往 AI 策略工坊 →',
+                stepPill(
+                  label: '① 试跑首张体验卡 →',
+                  tooltip: '免 Key 直连公开白名单 A 股日线，在 Python 隔离沙箱跑通首张体验卡',
                   accent: p.violet,
                   onTap: () => s.selectNav(2),
                 ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: stepCard(
-                  stepNo: 'STEP 02',
-                  title: '② 在「交易宪法与风控」立下本金与禁买红线',
-                  desc: '设定参考本金、最大回撤、禁买黑名单与个人踩坑铁律，强制注入 AI 与回测约束。',
-                  actionLabel: '立下交易宪法 →',
+                stepPill(
+                  label: '② 立下交易宪法 →',
+                  tooltip: '设定本金、最大回撤、禁买黑名单与个人踩坑铁律，强制注入 AI 与回测约束',
                   accent: p.emerald,
                   onTap: () => s.selectNav(4),
                 ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: stepCard(
-                  stepNo: 'STEP 03',
-                  title: '③ 按需接入模型与数据源深研进化',
-                  desc: '接入自有 LLM Key、免费/订阅 SparkData Key 或挂载本地 BYOD CSV 解锁长周期盲测。',
-                  actionLabel: '配置模型与数据源 →',
+                stepPill(
+                  label: '③ 接入模型与数据 →',
+                  tooltip: '按需配置 LLM Key、SparkData 一键登录或挂载本地 BYOD CSV',
                   accent: p.brandAccent,
                   onTap: () => s.selectNav(7),
                 ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          InkWell(
+            onTap: () => s.dismissOnboarding(),
+            borderRadius: BorderRadius.circular(6),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text('关闭引导', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.textMuted)),
+                  const SizedBox(width: 4),
+                  Icon(Icons.close_rounded, size: 15, color: p.textMuted),
+                ],
               ),
-            ],
+            ),
           ),
         ],
       ),
@@ -1092,7 +996,7 @@ class _OverviewPageState extends State<OverviewPage> {
     bool goldTint = false,
   }) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 17, vertical: 14),
       decoration: BoxDecoration(
         gradient: goldTint
             ? LinearGradient(
@@ -1115,12 +1019,12 @@ class _OverviewPageState extends State<OverviewPage> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Flexible(child: Text(title, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11.4, color: p.textMuted))),
+              Flexible(child: Text(title, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: p.textMuted))),
               const SizedBox(width: 6),
               badge,
             ],
           ),
-          const SizedBox(height: 6),
+          const SizedBox(height: 8),
           FittedBox(
             fit: BoxFit.scaleDown,
             alignment: Alignment.centerLeft,
@@ -1129,7 +1033,7 @@ class _OverviewPageState extends State<OverviewPage> {
               text: TextSpan(
                 style: TextStyle(
                   fontFamily: 'NotoSansSC',
-                  fontSize: 20,
+                  fontSize: 23,
                   fontWeight: FontWeight.w800,
                   color: mainColor ?? p.textPrimary,
                   fontFeatures: const [FontFeature.tabularFigures()],
@@ -1139,14 +1043,14 @@ class _OverviewPageState extends State<OverviewPage> {
                   if (mainSuffix != null)
                     TextSpan(
                       text: mainSuffix,
-                      style: TextStyle(fontSize: 12.6, fontWeight: FontWeight.w500, color: p.textMuted),
+                      style: TextStyle(fontSize: 13, fontWeight: FontWeight.w500, color: p.textMuted),
                     ),
                 ],
               ),
             ),
           ),
-          const SizedBox(height: 4),
-          Text(sub, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11.2, color: p.textSecondary)),
+          const SizedBox(height: 6),
+          Text(sub, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12, color: p.textSecondary)),
         ],
       ),
     );
@@ -1155,56 +1059,67 @@ class _OverviewPageState extends State<OverviewPage> {
   Widget _topoNode(
     StudioPalette p, {
     required String title,
-    required String main,
-    Color? mainColor,
-    required String meta,
+    required String status,
+    Color? statusColor,
+    required String tooltip,
     required Color dotColor,
     required Color borderColor,
     bool goldTint = false,
     required VoidCallback onTap,
   }) {
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(11),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 10),
-          decoration: BoxDecoration(
-            gradient: goldTint
-                ? LinearGradient(
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                    colors: [p.goldSoft, p.elevated],
-                    stops: const [0.0, 0.7],
-                  )
-                : null,
-            color: goldTint ? null : p.elevated,
-            borderRadius: BorderRadius.circular(11),
-            border: Border.all(color: borderColor.withValues(alpha: p.isDark ? 0.55 : 0.85)),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Flexible(
-                    child: Text(title, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11.8, fontWeight: FontWeight.w700, color: p.textPrimary)),
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(10),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+            decoration: BoxDecoration(
+              gradient: goldTint
+                  ? LinearGradient(
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                      colors: [p.goldSoft, p.elevated],
+                      stops: const [0.0, 0.7],
+                    )
+                  : null,
+              color: goldTint ? null : p.elevated,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: borderColor.withValues(alpha: p.isDark ? 0.55 : 0.85)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    StudioDot(color: dotColor, size: 6.5, glow: goldTint),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.textMuted),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  status,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: statusColor ?? p.textPrimary,
+                    fontFeatures: const [FontFeature.tabularFigures()],
                   ),
-                  StudioDot(color: dotColor, size: 6.5, glow: goldTint),
-                ],
-              ),
-              const SizedBox(height: 5),
-              Text(
-                main,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 12.6, fontWeight: FontWeight.w700, color: mainColor ?? p.textPrimary),
-              ),
-              const SizedBox(height: 4),
-              Text(meta, maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 10.5, color: p.textMuted, height: 1.38)),
-            ],
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -1213,7 +1128,7 @@ class _OverviewPageState extends State<OverviewPage> {
 
   Widget _regimeChip(StudioPalette p, String label, String pct, bool active) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 5),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5.5),
       decoration: BoxDecoration(
         color: active ? p.emeraldSoft : p.elevated,
         borderRadius: BorderRadius.circular(7),
@@ -1226,13 +1141,13 @@ class _OverviewPageState extends State<OverviewPage> {
             child: Text(
               label,
               overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: 10.6, fontWeight: active ? FontWeight.w700 : FontWeight.w500, color: active ? p.textPrimary : p.textMuted),
+              style: TextStyle(fontSize: 11.5, fontWeight: active ? FontWeight.w700 : FontWeight.w500, color: active ? p.textPrimary : p.textMuted),
             ),
           ),
           Text(
             pct,
             style: TextStyle(
-              fontSize: 10.6,
+              fontSize: 11.5,
               fontWeight: FontWeight.w700,
               color: active ? p.emerald : p.textMuted,
               fontFeatures: const [FontFeature.tabularFigures()],
@@ -1249,13 +1164,13 @@ class _OverviewPageState extends State<OverviewPage> {
       onTap: () => setState(() => _poolFilter = key),
       borderRadius: BorderRadius.circular(6),
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
         decoration: BoxDecoration(
           color: on ? p.elevated : Colors.transparent,
           borderRadius: BorderRadius.circular(6),
           border: Border.all(color: on ? p.borderStrong : Colors.transparent),
         ),
-        child: Text(label, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: on ? p.textPrimary : p.textMuted)),
+        child: Text(label, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: on ? p.textPrimary : p.textMuted)),
       ),
     );
   }

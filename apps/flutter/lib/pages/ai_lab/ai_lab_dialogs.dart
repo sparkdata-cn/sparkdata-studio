@@ -141,16 +141,16 @@ extension _AiLabDialogs on _AiLabPageState {
             children: [
               StudioDot(color: curLocked ? p.amber : accentColor, size: 6.5),
               const SizedBox(width: 6),
-              Text(slotTag, style: TextStyle(fontSize: 10.2, fontWeight: FontWeight.w800, color: p.textMuted)),
+              Text(slotTag, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: p.textMuted)),
               const SizedBox(width: 5),
               Expanded(
-                child: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11.4, fontWeight: FontWeight.w700, color: p.textPrimary)),
+                child: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.textPrimary)),
               ),
             ],
           ),
           const SizedBox(height: 6),
           SizedBox(
-            height: 32,
+            height: 34,
             child: DropdownButtonFormField<String>(
               key: ValueKey('$slotTag-${current.id}'),
               initialValue: current.id,
@@ -158,7 +158,7 @@ extension _AiLabDialogs on _AiLabPageState {
               isDense: true,
               dropdownColor: p.surface,
               decoration: InputDecoration(
-                contentPadding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                contentPadding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
                 filled: true,
                 fillColor: p.input,
                 border: OutlineInputBorder(
@@ -166,7 +166,7 @@ extension _AiLabDialogs on _AiLabPageState {
                   borderSide: BorderSide(color: p.borderSubtle),
                 ),
               ),
-              style: TextStyle(fontSize: 11.6, fontWeight: FontWeight.w600, color: p.textPrimary),
+              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.textPrimary),
               items: options.map((opt) {
                 final locked = opt.requiredModule != null && !enabledCodes.contains(opt.requiredModule);
                 return DropdownMenuItem<String>(
@@ -175,7 +175,7 @@ extension _AiLabDialogs on _AiLabPageState {
                     locked ? '🔒 ${opt.label}' : opt.label,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      fontSize: 11.6,
+                      fontSize: 12,
                       color: locked ? p.amber : p.textPrimary,
                     ),
                   ),
@@ -193,12 +193,12 @@ extension _AiLabDialogs on _AiLabPageState {
               },
             ),
           ),
-          const SizedBox(height: 4),
+          const SizedBox(height: 5),
           Text(
-            curLocked ? '🔒 需点亮对应原料卡解锁真因子（当前自动用免费骨架试跑）' : current.desc,
+            curLocked ? '🔒 需解锁对应原料卡' : current.desc,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(fontSize: 10.2, color: curLocked ? p.amber : p.textMuted),
+            style: TextStyle(fontSize: 11.5, color: curLocked ? p.amber : p.textMuted),
           ),
         ],
       ),
@@ -271,8 +271,8 @@ extension _AiLabDialogs on _AiLabPageState {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    '自定义你的策略规则、仓位约束与风控红线；保存后将生成独立基因胶囊并随过闸策略卡永久封存。',
-                    style: TextStyle(fontSize: 12, color: p.textSecondary),
+                    '自定义策略规则与风控红线，保存后随卡封存。',
+                    style: TextStyle(fontSize: 12.5, color: p.textSecondary),
                   ),
                   const SizedBox(height: 14),
                   Row(
@@ -316,7 +316,7 @@ extension _AiLabDialogs on _AiLabPageState {
                     ],
                   ),
                   const SizedBox(height: 14),
-                  Text('点击快捷插入结构化变量芯片（实时注入个人交易宪法与市场规则）：', style: TextStyle(fontSize: 11.4, color: p.textMuted)),
+                  Text('插入变量芯片：', style: TextStyle(fontSize: 12, color: p.textMuted)),
                   const SizedBox(height: 7),
                   Wrap(
                     spacing: 7,
@@ -341,10 +341,10 @@ extension _AiLabDialogs on _AiLabPageState {
                     controller: dnaPromptCtrl,
                     maxLines: 5,
                     onChanged: (_) => setS(() {}),
-                    style: TextStyle(fontSize: 12.8, color: p.textPrimary, height: 1.58),
+                    style: TextStyle(fontSize: 13, color: p.textPrimary, height: 1.58),
                     decoration: InputDecoration(
-                      labelText: 'Prompt 基因正文（支持自由编写与 {{变量}} 占位符）',
-                      hintText: '例：角色：遵循 {{市场规则}} 的确定性量化工程师。目标：基于 {{SparkData:基础行情}} 编写不超过 3 个参数的周频策略，并严格服从 {{交易宪法}} 与 {{风控红线}}。',
+                      labelText: 'Prompt 基因正文',
+                      hintText: '输入策略逻辑，可嵌入 {{交易宪法}}、{{市场规则}} 等变量…',
                       alignLabelWithHint: true,
                       filled: true,
                       fillColor: p.input,
@@ -352,44 +352,21 @@ extension _AiLabDialogs on _AiLabPageState {
                     ),
                   ),
                   const SizedBox(height: 10),
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(11),
-                    decoration: BoxDecoration(
-                      color: p.elevated,
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: p.violetLine),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            MiniTag.tone(p, '📜 实时编译 DNA 预览', 'violet'),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                '已动态替换为当前个人交易宪法与生效市场规则真实数值',
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(fontSize: 10.8, color: p.textMuted),
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 6),
-                        Text(
-                          widget.store.compilePromptDna(
-                            dnaPromptCtrl.text.trim().isEmpty
-                                ? '角色：遵循 {{市场规则}} 的确定性量化工程师。目标：基于 {{SparkData:基础行情}} 构建自由参数 ≤ 4 的策略，并严格服从 {{交易宪法}} 与 {{风控红线}}。'
-                                : dnaPromptCtrl.text.trim(),
-                          ),
-                          style: TextStyle(fontSize: 11.4, color: p.textSecondary, height: 1.48),
-                        ),
-                      ],
+                  StudioDisclosure(
+                    p: p,
+                    title: '实时编译 DNA 预览',
+                    summary: '查看注入数值',
+                    child: Text(
+                      widget.store.compilePromptDna(
+                        dnaPromptCtrl.text.trim().isEmpty
+                            ? '角色：遵循 {{市场规则}} 的量化工程师。基于 {{SparkData:基础行情}} 构建策略，服从 {{交易宪法}} 与 {{风控红线}}。'
+                            : dnaPromptCtrl.text.trim(),
+                      ),
+                      style: TextStyle(fontSize: 12, color: p.textSecondary, height: 1.5),
                     ),
                   ),
                   const SizedBox(height: 14),
-                  Text('绑定数据枢纽已启用原料（仅已开通且已点亮模块可勾选）：', style: TextStyle(fontSize: 11.4, color: p.textMuted)),
+                  Text('绑定已启用数据原料：', style: TextStyle(fontSize: 12, color: p.textMuted)),
                   const SizedBox(height: 7),
                   Wrap(
                     spacing: 8,
@@ -401,7 +378,7 @@ extension _AiLabDialogs on _AiLabPageState {
                       return FilterChip(
                         label: Text(
                           usable ? name : '🔒 $name',
-                          style: TextStyle(fontSize: 11.6, color: usable && selectedTags.contains(code) ? p.emerald : p.textMuted),
+                          style: TextStyle(fontSize: 12, color: usable && selectedTags.contains(code) ? p.emerald : p.textMuted),
                         ),
                         selected: usable && selectedTags.contains(code),
                         selectedColor: p.emeraldSoft,
@@ -506,8 +483,8 @@ extension _AiLabDialogs on _AiLabPageState {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                 Text(
-                  '新增闭合自创闸门（保留全部 6 道官方闭合闸门）属加严考场，仍保留 SSS 冲刺资格；超出当前行后会自动折行至下一行右侧反向衔接。',
-                  style: TextStyle(fontSize: 11.4, color: p.textSecondary, height: 1.45),
+                  '保留 6 道官方闭合闸门，自创闸门属加严考场。',
+                  style: TextStyle(fontSize: 12, color: p.textSecondary, height: 1.45),
                 ),
                 const SizedBox(height: 12),
                 TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: '闸门名称')),
@@ -656,7 +633,7 @@ extension _AiLabDialogs on _AiLabPageState {
                 const SizedBox(height: 10),
                 Align(
                   alignment: Alignment.centerLeft,
-                  child: Text('最近一轮研发代码 Diff 摘要：', style: TextStyle(fontSize: 11.4, fontWeight: FontWeight.w700, color: p.textSecondary)),
+                  child: Text('最近一轮代码 Diff 摘要：', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.textSecondary)),
                 ),
                 const SizedBox(height: 5),
                 Container(
@@ -677,7 +654,7 @@ extension _AiLabDialogs on _AiLabPageState {
                         final col = kind == 'add'
                             ? const Color(0xFF6EE7B7)
                             : (kind == 'del' ? const Color(0xFFFCA5A5) : const Color(0xFF94A3B8));
-                        return Text('$prefix${d['line'] ?? ''}', style: TextStyle(fontFamily: 'Consolas', fontSize: 11, color: col));
+                        return Text('$prefix${d['line'] ?? ''}', style: TextStyle(fontFamily: 'Consolas', fontSize: 11.5, color: col));
                       }).toList(),
                     ),
                   ),

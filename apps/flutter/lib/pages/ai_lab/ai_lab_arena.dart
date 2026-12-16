@@ -233,10 +233,9 @@ extension _AiLabArena on _AiLabPageState {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              MiniTag.tone(
-                p,
+              Text(
                 _orchMode == 'single' ? '单模型' : (_orchMode == 'dual' ? '双模型攻防' : '多模型协作'),
-                'violet',
+                style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: p.violet),
               ),
               active ? PulsingBeacon(color: p.violet, size: 6.5) : StudioDot(color: p.violet, size: 6.5),
             ],
@@ -245,17 +244,17 @@ extension _AiLabArena on _AiLabPageState {
           Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('写：$_effectiveWriter', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11.8, fontWeight: FontWeight.w800, color: p.textPrimary)),
+              Text('写：$_effectiveWriter', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: p.textPrimary)),
               if (_orchMode != 'single') ...[
                 const SizedBox(height: 3),
-                Text('审：$_effectiveAudit', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11, color: p.brandAccent, fontWeight: FontWeight.w600)),
+                Text('审：$_effectiveAudit', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11.5, color: p.brandAccent, fontWeight: FontWeight.w600)),
               ],
             ],
           ),
           const SizedBox(height: 10),
           Container(
             width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4.5),
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
             alignment: Alignment.center,
             decoration: BoxDecoration(
               color: p.surface.withValues(alpha: 0.85),
@@ -263,8 +262,8 @@ extension _AiLabArena on _AiLabPageState {
               border: Border.all(color: p.borderSubtle),
             ),
             child: Text(
-              active ? 'R$_currentRound/$_maxRounds 冲关中' : (_currentRound > 0 ? 'R$_currentRound/$_maxRounds 完成' : '待命 · 最多 $_maxRounds 轮'),
-              style: TextStyle(fontSize: 10.6, fontWeight: FontWeight.w700, color: active ? p.violet : p.textSecondary),
+              active ? 'R$_currentRound/$_maxRounds 冲关中' : (_currentRound > 0 ? 'R$_currentRound/$_maxRounds 完成' : '待命 · $_maxRounds 轮'),
+              style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: active ? p.violet : p.textSecondary),
             ),
           ),
         ],
@@ -366,7 +365,7 @@ extension _AiLabArena on _AiLabPageState {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      fontSize: 10.4,
+                      fontSize: 11.5,
                       fontWeight: FontWeight.w800,
                       color: isOpen
                           ? p.textMuted
@@ -386,7 +385,7 @@ extension _AiLabArena on _AiLabPageState {
                           onTap: () => s.toggleGateOpen('${g['id']}'),
                           borderRadius: BorderRadius.circular(6),
                           child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 5.5, vertical: 2),
+                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                             decoration: BoxDecoration(
                               color: isOpen ? p.amberSoft : p.input,
                               borderRadius: BorderRadius.circular(6),
@@ -395,8 +394,8 @@ extension _AiLabArena on _AiLabPageState {
                             child: Text(
                               isOpen ? '🔒 闭合' : '🔓 敞开',
                               style: TextStyle(
-                                fontSize: 9.8,
-                                fontWeight: FontWeight.w800,
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w700,
                                 color: isOpen ? p.amber : p.textSecondary,
                               ),
                             ),
@@ -444,7 +443,7 @@ extension _AiLabArena on _AiLabPageState {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      fontSize: 12.6,
+                      fontSize: 13,
                       fontWeight: FontWeight.w800,
                       color: isOpen ? p.textSecondary : p.textPrimary,
                     ),
@@ -455,7 +454,7 @@ extension _AiLabArena on _AiLabPageState {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      fontSize: 10.6,
+                      fontSize: 11.5,
                       color: p.textSecondary,
                       decoration: isOpen ? TextDecoration.lineThrough : null,
                     ),
@@ -486,7 +485,7 @@ extension _AiLabArena on _AiLabPageState {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  fontSize: 10.6,
+                  fontSize: 11.5,
                   fontWeight: FontWeight.w800,
                   color: isOpen
                       ? p.textMuted
@@ -622,7 +621,7 @@ extension _AiLabArena on _AiLabPageState {
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
-                                  fontSize: 10.2,
+                                  fontSize: 11.5,
                                   fontWeight: FontWeight.w900,
                                   color: unlockedWin
                                       ? const Color(0xFF1C1403)
@@ -635,7 +634,7 @@ extension _AiLabArena on _AiLabPageState {
                           Text(
                             hasRun ? '$passedCnt/$totalCnt 过闸' : (sssEligible ? '最高 SSS' : '最高 A 级'),
                             style: TextStyle(
-                              fontSize: 10.2,
+                              fontSize: 11.5,
                               fontWeight: FontWeight.w700,
                               color: unlockedWin
                                   ? const Color(0xFFFEF08A)
@@ -650,7 +649,7 @@ extension _AiLabArena on _AiLabPageState {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                          fontSize: 13.2,
+                          fontSize: 13.5,
                           fontWeight: FontWeight.w800,
                           color: unlockedWin ? const Color(0xFFFEFCE8) : const Color(0xFFE2E8F0),
                         ),
@@ -658,16 +657,16 @@ extension _AiLabArena on _AiLabPageState {
                       const SizedBox(height: 5),
                       Text(
                         unlockedWin
-                            ? '年化 $cagr · 夏普 $oos · 回撤 $maxDd\n已通过证据验印入库策略资产库'
+                            ? '年化 $cagr · 夏普 $oos · 回撤 $maxDd\n已验印入库'
                             : (mintBlocked
-                                ? '当前受证据链或宪法红线限制（如合成数据/无Python沙箱/禁买黑名单），禁止铸卡入库'
+                                ? '证据或宪法受限，禁止铸卡'
                                 : (hasRun
-                                    ? '本轮未突破全部闭合硬闸门，禁止铸卡入库'
+                                    ? '未通过全部闭合闸门，禁止铸卡'
                                     : (sssEligible
-                                        ? '全闸通过保底定 S，具备充分真实证据可晋升 SS / SSS'
-                                        : '当前考场含${openCnt > 0 ? '$openCnt道敞开/' : ''}放宽项，公平性封顶最高 A 级'))),
+                                        ? '全过闸保底 S，实证可升 SS/SSS'
+                                        : '考场已放宽，封顶最高 A 级'))),
                         style: TextStyle(
-                          fontSize: 10.4,
+                          fontSize: 11.5,
                           height: 1.4,
                           color: unlockedWin
                               ? const Color(0xFFA7F3D0)
@@ -696,12 +695,12 @@ extension _AiLabArena on _AiLabPageState {
                           ),
                           child: Text(
                             unlockedWin
-                                ? '✦ 前往策略资产库管理 →'
+                                ? '✦ 前往策略资产库 →'
                                 : (mintBlocked
-                                    ? '🚫 铸卡已禁用（证据受限）'
-                                    : (_boundedRunning ? '⚡ 冲刺闯关中…' : '▶ 启动闯关解锁入库')),
+                                    ? '🚫 证据受限已禁用'
+                                    : (_boundedRunning ? '⚡ 闯关中…' : '▶ 启动闯关解锁')),
                             style: TextStyle(
-                              fontSize: 11,
+                              fontSize: 12,
                               fontWeight: FontWeight.w900,
                               color: unlockedWin ? const Color(0xFF140E02) : const Color(0xFFE2E8F0),
                             ),
@@ -925,12 +924,12 @@ class _SnakeTurnConnector extends StatelessWidget {
           ),
         ),
         Transform.translate(
-          offset: const Offset(48, 0),
+          offset: const Offset(52, 0),
           child: Text(
             turnLabel,
             style: TextStyle(
-              fontSize: 9.8,
-              fontWeight: FontWeight.w800,
+              fontSize: 11.5,
+              fontWeight: FontWeight.w700,
               color: glowing ? color : labelColor,
             ),
           ),

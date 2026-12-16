@@ -428,10 +428,280 @@ ThemeData buildStudioTheme(bool isDark) {
     ),
     dividerColor: p.borderSubtle,
     textTheme: TextTheme(
-      bodyMedium: TextStyle(color: p.textPrimary, fontSize: 13, height: 1.48),
-      bodySmall: TextStyle(color: p.textSecondary, fontSize: 11.8, height: 1.45),
+      bodyMedium: TextStyle(color: p.textPrimary, fontSize: 13, height: 1.5),
+      bodySmall: TextStyle(color: p.textSecondary, fontSize: 12, height: 1.45),
     ),
   );
+}
+
+/// 全站统一清爽字阶与留白常量（正文 ≥ 13px，次级 ≥ 12px，紧凑徽章 ≥ 11.5px）。
+class StudioType {
+  static const double kpi = 24.0;
+  static const double sectionTitle = 15.0;
+  static const double cardTitle = 13.5;
+  static const double body = 13.0;
+  static const double secondary = 12.0;
+  static const double tag = 11.5;
+
+  static TextStyle section(StudioPalette p) => TextStyle(
+        fontSize: sectionTitle,
+        fontWeight: FontWeight.w700,
+        color: p.textPrimary,
+        height: 1.3,
+      );
+
+  static TextStyle card(StudioPalette p) => TextStyle(
+        fontSize: cardTitle,
+        fontWeight: FontWeight.w700,
+        color: p.textPrimary,
+        height: 1.35,
+      );
+
+  static TextStyle bodyStyle(StudioPalette p, {Color? color, FontWeight weight = FontWeight.w400}) => TextStyle(
+        fontSize: body,
+        fontWeight: weight,
+        color: color ?? p.textPrimary,
+        height: 1.5,
+      );
+
+  static TextStyle muted(StudioPalette p, {Color? color, FontWeight weight = FontWeight.w500}) => TextStyle(
+        fontSize: secondary,
+        fontWeight: weight,
+        color: color ?? p.textMuted,
+        height: 1.42,
+      );
+}
+
+/// L2 按需悬停/轻点提示原语：将原理解释、规则口径与长说明收纳进安静的 ⓘ 图标，保持卡面零噪音。
+class StudioInfoTip extends StatefulWidget {
+  final StudioPalette p;
+  final String message;
+  final String? label;
+  final double iconSize;
+
+  const StudioInfoTip({
+    super.key,
+    required this.p,
+    required this.message,
+    this.label,
+    this.iconSize = 15,
+  });
+
+  @override
+  State<StudioInfoTip> createState() => _StudioInfoTipState();
+}
+
+class _StudioInfoTipState extends State<StudioInfoTip> {
+  bool _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = widget.p;
+    final fg = _hover ? p.brandAccent : p.textMuted;
+    return Tooltip(
+      message: widget.message,
+      preferBelow: true,
+      waitDuration: const Duration(milliseconds: 160),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      margin: const EdgeInsets.symmetric(horizontal: 16),
+      textStyle: TextStyle(
+        fontFamily: 'NotoSansSC',
+        fontFamilyFallback: kStudioFontFallback,
+        fontSize: 12.2,
+        height: 1.5,
+        color: p.isDark ? p.textPrimary : Colors.white,
+      ),
+      decoration: BoxDecoration(
+        color: p.isDark ? const Color(0xF5121E36) : const Color(0xF21D2433),
+        borderRadius: BorderRadius.circular(9),
+        border: Border.all(color: p.isDark ? p.borderStrong : Colors.transparent),
+      ),
+      child: MouseRegion(
+        cursor: SystemMouseCursors.help,
+        onEnter: (_) => setState(() => _hover = true),
+        onExit: (_) => setState(() => _hover = false),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 2),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.info_outline_rounded, size: widget.iconSize, color: fg),
+              if (widget.label != null && widget.label!.isNotEmpty) ...[
+                const SizedBox(width: 3),
+                Text(
+                  widget.label!,
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: fg),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// L1 统一清爽区块顶栏：主标题 + 可选 ⓘ 提示 + 最多 1–2 枚高信息量状态标签 + 右侧主操作。
+class StudioSectionHeader extends StatelessWidget {
+  final StudioPalette p;
+  final String title;
+  final String? infoTip;
+  final List<Widget> badges;
+  final List<Widget> actions;
+
+  const StudioSectionHeader({
+    super.key,
+    required this.p,
+    required this.title,
+    this.infoTip,
+    this.badges = const [],
+    this.actions = const [],
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Wrap(
+      spacing: 10,
+      runSpacing: 8,
+      alignment: WrapAlignment.spaceBetween,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        Wrap(
+          spacing: 8,
+          runSpacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text(title, style: StudioType.section(p)),
+            if (infoTip != null && infoTip!.trim().isNotEmpty)
+              StudioInfoTip(p: p, message: infoTip!),
+            ...badges,
+          ],
+        ),
+        if (actions.isNotEmpty)
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: actions,
+          ),
+      ],
+    );
+  }
+}
+
+/// L3 默认折叠明细原语：收纳高阶配置、长清单与诊断细节，支持异步外部状态单向自动展开（`autoExpandWhen`）。
+class StudioDisclosure extends StatefulWidget {
+  final StudioPalette p;
+  final String title;
+  final String? summary;
+  final bool initiallyExpanded;
+  final bool autoExpandWhen;
+  final Widget child;
+  final EdgeInsetsGeometry contentPadding;
+
+  const StudioDisclosure({
+    super.key,
+    required this.p,
+    required this.title,
+    this.summary,
+    this.initiallyExpanded = false,
+    this.autoExpandWhen = false,
+    required this.child,
+    this.contentPadding = const EdgeInsets.only(top: 10),
+  });
+
+  @override
+  State<StudioDisclosure> createState() => _StudioDisclosureState();
+}
+
+class _StudioDisclosureState extends State<StudioDisclosure> {
+  late bool _expanded;
+  bool _userToggled = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _expanded = widget.initiallyExpanded || widget.autoExpandWhen;
+  }
+
+  @override
+  void didUpdateWidget(covariant StudioDisclosure oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!oldWidget.autoExpandWhen && widget.autoExpandWhen && !_userToggled && !_expanded) {
+      _expanded = true;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = widget.p;
+    return Container(
+      decoration: BoxDecoration(
+        color: p.elevated.withValues(alpha: p.isDark ? 0.55 : 0.7),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: p.borderSubtle),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Material(
+            color: Colors.transparent,
+            child: InkWell(
+              onTap: () => setState(() {
+                _userToggled = true;
+                _expanded = !_expanded;
+              }),
+              borderRadius: BorderRadius.circular(10),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                child: Row(
+                  children: [
+                    Icon(
+                      _expanded ? Icons.keyboard_arrow_down_rounded : Icons.keyboard_arrow_right_rounded,
+                      size: 18,
+                      color: p.textSecondary,
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        widget.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                          color: p.textPrimary,
+                        ),
+                      ),
+                    ),
+                    if (widget.summary != null && widget.summary!.trim().isNotEmpty) ...[
+                      const SizedBox(width: 8),
+                      Text(
+                        widget.summary!,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 12, color: p.textMuted),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ),
+          if (_expanded)
+            Padding(
+              padding: EdgeInsets.fromLTRB(
+                12,
+                widget.contentPadding.vertical > 0 ? 4 : 0,
+                12,
+                12,
+              ),
+              child: widget.child,
+            ),
+        ],
+      ),
+    );
+  }
 }
 
 /// 统一无衬线等宽数字徽标（彻底消除 Windows 等宽中文字体退化为宋体的问题）。
@@ -476,7 +746,7 @@ class MiniTag extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 7.5, vertical: 2),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2.5),
       decoration: BoxDecoration(
         color: bg,
         borderRadius: BorderRadius.circular(99),
@@ -487,8 +757,8 @@ class MiniTag extends StatelessWidget {
         style: TextStyle(
           fontFamily: 'NotoSansSC',
           fontFamilyFallback: kStudioFontFallback,
-          fontSize: 10.6,
-          fontWeight: FontWeight.w500,
+          fontSize: 11.5,
+          fontWeight: FontWeight.w600,
           color: fg,
           fontFeatures: const [FontFeature.tabularFigures()],
         ),
@@ -507,7 +777,7 @@ class StudioPanel extends StatelessWidget {
     super.key,
     required this.p,
     required this.child,
-    this.padding = const EdgeInsets.all(15),
+    this.padding = const EdgeInsets.all(18),
     this.borderColor,
   });
 
@@ -629,7 +899,7 @@ class StudioBtn extends StatelessWidget {
             label,
             textAlign: TextAlign.center,
             style: TextStyle(
-              fontSize: 12,
+              fontSize: 12.5,
               fontWeight: variant == 'cta' ? FontWeight.w700 : FontWeight.w600,
               color: fg,
             ),
@@ -648,10 +918,10 @@ class ComplianceDisclaimerBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.only(top: 10),
+      padding: const EdgeInsets.only(top: 12),
       child: Text(
         '声明：SparkData Studio 为个人本地量化投研与策略验证工具，绝不托管券商密码；界面展示的历史模拟数据与研究备忘录仅作技术参考，不构成任何投资建议。',
-        style: TextStyle(fontSize: 11, color: p.textMuted),
+        style: TextStyle(fontSize: 11.5, color: p.textMuted, height: 1.45),
       ),
     );
   }

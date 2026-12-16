@@ -121,7 +121,7 @@ class _AiLabPageState extends State<AiLabPage> with TickerProviderStateMixin {
   bool _lastRunSssCapped = false;
   String? _lastFailedGateId;
   String? _lastDefeatSummary;
-  String _boundedStatusLine = '就绪 · 点击「▶ 启动有界研发」进入后端持久沙箱逐关冲刺（切页/刷新不中断）';
+  String _boundedStatusLine = '就绪 · 点击启动有界研发（后台持久执行）';
   String? _syncedJobId;
   int _syncedEventCount = 0;
   int _syncedOutcomeRound = 0;
@@ -275,7 +275,7 @@ def generate_weights(universe_bars, params):
   final List<_ChatEntry> _chatLog = [
     _ChatEntry(
       role: 'user',
-      text: '按上方乐高积木与流派原型编译确定性 Python 策略，优先在隔离沙箱验证回撤控制与 DSR 防过拟合。',
+      text: '按积木原型编译 Python 策略，验证回撤与 DSR。',
     ),
   ];
 
@@ -727,7 +727,7 @@ def generate_weights(universe_bars, params):
       _lastFailedGateId = null;
       _lastDefeatSummary = null;
       _lastRunSssCapped = false;
-      _boundedStatusLine = '后台任务引擎蓄力中（最多 $_maxRounds 轮 · $closedGateCnt/${activeGates.length} 道闭合闸门 · 切页/刷新不中断）…';
+      _boundedStatusLine = '后台运行中（最多 $_maxRounds 轮 · $closedGateCnt/${activeGates.length} 闸门）…';
     });
     _celebrateCtrl.stop();
     _shakeCtrl.stop();
@@ -865,11 +865,9 @@ def generate_weights(universe_bars, params):
                       children: [
                         _stepBadge(p, '01'),
                         const SizedBox(width: 9),
-                        Text('AI 模型协作编排', style: TextStyle(fontSize: 14.8, fontWeight: FontWeight.w800, color: p.textPrimary)),
-                        const SizedBox(width: 10),
-                        MiniTag.tone(p, '同步设置页网关', 'muted'),
-                        const Spacer(),
-                        MiniTag.tone(p, '支持 Ollama 本地免费模型', 'muted'),
+                        Text('AI 模型协作编排', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: p.textPrimary)),
+                        const SizedBox(width: 6),
+                        StudioInfoTip(p: p, message: '自动同步设置页模型网关，支持云端模型与 Ollama 本地免费模型。'),
                       ],
                     ),
                     const SizedBox(height: 13),
@@ -982,33 +980,26 @@ def generate_weights(universe_bars, params):
                         if (_dnaMode == 'lego') ...[
                           _buildLegoFourSlotGrid(p, s, enabledCodes),
                           const SizedBox(height: 12),
-                          InkWell(
-                            onTap: () => setState(() => _dnaMode = 'prompt'),
-                            borderRadius: BorderRadius.circular(10),
-                            child: Container(
-                              width: double.infinity,
-                              padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
-                              decoration: BoxDecoration(
-                                color: p.input,
-                                borderRadius: BorderRadius.circular(10),
-                                border: Border.all(color: p.borderSubtle),
-                              ),
-                              child: Row(
-                                children: [
-                                  MiniTag.tone(p, '实时编译 DNA', 'violet'),
-                                  const SizedBox(width: 10),
-                                  Expanded(
-                                    child: Text(
-                                      s.compilePromptDna(_currentDna.prompt),
-                                      maxLines: 2,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(fontSize: 11.6, color: p.textSecondary, height: 1.45),
-                                    ),
+                          StudioDisclosure(
+                            p: p,
+                            title: '实时编译 DNA 预览',
+                            summary: '展开查看',
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  s.compilePromptDna(_currentDna.prompt),
+                                  style: TextStyle(fontSize: 12, color: p.textSecondary, height: 1.5),
+                                ),
+                                const SizedBox(height: 8),
+                                Align(
+                                  alignment: Alignment.centerRight,
+                                  child: InkWell(
+                                    onTap: () => setState(() => _dnaMode = 'prompt'),
+                                    child: Text('切换自由 Prompt 编辑 ›', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.brandAccent)),
                                   ),
-                                  const SizedBox(width: 10),
-                                  Text('查看全文 ›', style: TextStyle(fontSize: 11.4, fontWeight: FontWeight.w700, color: p.brandAccent)),
-                                ],
-                              ),
+                                ),
+                              ],
                             ),
                           ),
                         ] else ...[
@@ -1017,7 +1008,7 @@ def generate_weights(universe_bars, params):
                             borderRadius: BorderRadius.circular(11),
                             child: Container(
                               width: double.infinity,
-                              constraints: const BoxConstraints(minHeight: 116),
+                              constraints: const BoxConstraints(minHeight: 112),
                               padding: const EdgeInsets.all(16),
                               decoration: BoxDecoration(
                                 color: p.input,
@@ -1029,21 +1020,17 @@ def generate_weights(universe_bars, params):
                                 children: [
                                   Row(
                                     children: [
-                                      MiniTag.tone(p, '📜 实时宪法编译 DNA（零占位符残留）', 'violet'),
-                                      const SizedBox(width: 8),
-                                      Expanded(
-                                        child: Text(
-                                          '已将个人交易宪法、风控红线与生效市场规则注入 Prompt 上下文',
-                                          overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(fontSize: 11, color: p.textMuted),
-                                        ),
-                                      ),
+                                      Text('实时宪法编译 DNA', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: p.violet)),
+                                      const SizedBox(width: 6),
+                                      StudioInfoTip(p: p, message: '已将个人交易宪法、风控红线与生效市场规则自动注入 Prompt 上下文。'),
+                                      const Spacer(),
+                                      Text('点击编辑 ›', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.brandAccent)),
                                     ],
                                   ),
                                   const SizedBox(height: 8),
                                   Text(
                                     s.compilePromptDna(_currentDna.prompt),
-                                    style: TextStyle(fontSize: 12.6, color: p.textPrimary, height: 1.58),
+                                    style: TextStyle(fontSize: 13, color: p.textPrimary, height: 1.58),
                                   ),
                                 ],
                               ),
@@ -1055,7 +1042,7 @@ def generate_weights(universe_bars, params):
                             child: StudioBtn(
                               p: p,
                               label: '✎ 编辑 Prompt 正文',
-                              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5.5),
+                              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
                               onTap: () => _openPromptDnaDialog(context, p, createNew: false),
                             ),
                           ),
@@ -1067,20 +1054,26 @@ def generate_weights(universe_bars, params):
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
                             Expanded(
-                              child: Text(
-                                '绑定 SparkData 数据原料（实时同步数据枢纽 · 已选 ${effectiveDeps.length}/${enabledCodes.length} 可用模块）：',
-                                style: TextStyle(fontSize: 11.6, color: p.textMuted),
+                              child: Row(
+                                children: [
+                                  Text(
+                                    '绑定数据原料（${effectiveDeps.length}/${enabledCodes.length}）',
+                                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.textSecondary),
+                                  ),
+                                  const SizedBox(width: 5),
+                                  StudioInfoTip(p: p, message: '实时同步数据枢纽已开通且点亮的 SparkData 模块。'),
+                                ],
                               ),
                             ),
                             InkWell(
                               onTap: () => s.selectNav(1),
-                              child: Text('管理原料卡 ↗', style: TextStyle(fontSize: 11.4, fontWeight: FontWeight.w700, color: p.brandAccent)),
+                              child: Text('管理原料卡 ↗', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.brandAccent)),
                             ),
                           ],
                         ),
                         const SizedBox(height: 8),
                         Wrap(
-                          spacing: 8,
+                          spacing: 7,
                           runSpacing: 7,
                           children: hubModules.map((m) {
                             final code = '${m['code'] ?? ''}';
@@ -1093,38 +1086,34 @@ def generate_weights(universe_bars, params):
                             final label = !unlocked
                                 ? '🔒 $name'
                                 : (!enabled
-                                    ? '○ $name (未点亮)'
+                                    ? '○ $name'
                                     : (selected ? '✓ $name' : '＋ $name'));
-                            final tone = !unlocked
-                                ? 'amber'
-                                : (!enabled ? 'muted' : (selected ? 'green' : 'cyan'));
+                            final accent = !unlocked
+                                ? p.amber
+                                : (!enabled ? p.textMuted : (selected ? p.emerald : p.cyan));
 
-                            return InkWell(
-                              onTap: () {
-                                if (!unlocked) {
-                                  s.showToast('🔒「$name」在数据枢纽尚未开通，请先前往数据枢纽或设置页配置 API Key 解锁');
-                                  return;
-                                }
-                                if (!enabled) {
-                                  s.showToast('「$name」已在数据枢纽停用，请先前往数据枢纽点亮启用后再绑定');
-                                  return;
-                                }
-                                setState(() {
-                                  if (_currentDna.dataTags.contains(code)) {
-                                    final remaining = _currentDna.dataTags.where((c) => enabledCodes.contains(c)).length;
-                                    if (remaining > 1) {
-                                      _currentDna.dataTags.remove(code);
-                                    } else {
-                                      s.showToast('至少需保留 1 个已启用的 SparkData 数据原料');
-                                    }
+                            return _choiceChip(p, label, selected, accent, () {
+                              if (!unlocked) {
+                                s.showToast('🔒「$name」在数据枢纽尚未开通，请先前往数据枢纽或设置页配置 API Key 解锁');
+                                return;
+                              }
+                              if (!enabled) {
+                                s.showToast('「$name」已在数据枢纽停用，请先前往数据枢纽点亮启用后再绑定');
+                                return;
+                              }
+                              setState(() {
+                                if (_currentDna.dataTags.contains(code)) {
+                                  final remaining = _currentDna.dataTags.where((c) => enabledCodes.contains(c)).length;
+                                  if (remaining > 1) {
+                                    _currentDna.dataTags.remove(code);
                                   } else {
-                                    _currentDna.dataTags.add(code);
+                                    s.showToast('至少需保留 1 个已启用的 SparkData 数据原料');
                                   }
-                                });
-                              },
-                              borderRadius: BorderRadius.circular(99),
-                              child: MiniTag.tone(p, label, tone),
-                            );
+                                } else {
+                                  _currentDna.dataTags.add(code);
+                                }
+                              });
+                            });
                           }).toList(),
                         ),
                       ],
@@ -1322,11 +1311,11 @@ def generate_weights(universe_bars, params):
                               ),
                             ),
 
-                            MiniTag.tone(
-                              p,
-                              '🏆 过闸晋级 $_promotedCount 项',
-                              _promotedCount > 0 ? 'gold' : 'muted',
-                            ),
+                            if (_promotedCount > 0)
+                              Text(
+                                '🏆 已晋级 $_promotedCount',
+                                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: p.gold),
+                              ),
                           ],
                         ),
                       ],
@@ -1349,15 +1338,15 @@ def generate_weights(universe_bars, params):
                             Expanded(
                               child: Text(
                                 '公平性规则：${fair.reason}',
-                                style: TextStyle(fontSize: 11.6, fontWeight: FontWeight.w700, color: p.textPrimary),
+                                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.textPrimary),
                               ),
                             ),
                             const SizedBox(width: 10),
                             InkWell(
                               onTap: _boundedRunning ? null : () => s.resetDefaultGates(),
                               child: Text(
-                                '↺ 一键恢复默认重开 S / SS / SSS 资格',
-                                style: TextStyle(fontSize: 11.4, fontWeight: FontWeight.w800, color: p.amber),
+                                '↺ 恢复默认',
+                                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: p.amber),
                               ),
                             ),
                           ],
@@ -1422,7 +1411,7 @@ def generate_weights(universe_bars, params):
                           children: [
                             Expanded(
                               child: Text(
-                                '🏆 破闸胜利！「$_lastPromotedName」评定「${StrategyTierSpec.shortLabel(_lastPromotedTier)}」${_lastRunSssCapped ? '（自定义放宽考场公平性封顶最高 A 级）' : ''}已自动铸卡入库策略资产库！',
+                                '🏆 破闸胜利！「$_lastPromotedName」评定 ${StrategyTierSpec.shortLabel(_lastPromotedTier)}${_lastRunSssCapped ? '（封顶 A 级）' : ''}，已入库',
                                 style: TextStyle(fontSize: 12.8, fontWeight: FontWeight.w900, color: p.textPrimary),
                               ),
                             ),
@@ -1464,8 +1453,8 @@ def generate_weights(universe_bars, params):
                               const SizedBox(width: 10),
                               Expanded(
                                 child: Text(
-                                  '💥 闯关受阻：$_lastDefeatSummary · 禁止铸卡入库（可调整积木参数，或将非关键自创闸门设为「大门敞开」再试）',
-                                  style: TextStyle(fontSize: 12.1, fontWeight: FontWeight.w800, color: p.textPrimary),
+                                  '💥 闯关受阻：$_lastDefeatSummary · 禁止铸卡',
+                                  style: TextStyle(fontSize: 12.2, fontWeight: FontWeight.w800, color: p.textPrimary),
                                 ),
                               ),
                               const SizedBox(width: 10),
@@ -1533,20 +1522,13 @@ def generate_weights(universe_bars, params):
                             crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
                               _stepBadge(p, '04'),
-                              Text('本地沙箱实测表现（0 额度消耗）', overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 14.8, fontWeight: FontWeight.w800, color: p.textPrimary)),
+                              Text('本地沙箱实测', overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: p.textPrimary)),
+                              StudioInfoTip(p: p, message: '本机隔离 Python 沙箱 + Rust 确定性撮合（T+1/涨跌停/滑点），0 额度消耗；含 Holdout 盲测、PIT 与证据等级校验。'),
                               MiniTag.tone(p, '${symbolOptions[_selectedSymbol] ?? _selectedSymbol} ($_selectedSymbol)', 'cyan'),
                               _dataSourceBadge(p, bt?['data_source'] as String?),
-                              _signalEngineBadge(p, bt),
-                              if (bt != null)
-                                MiniTag.tone(
-                                  p,
-                                  bt['lookahead_clean'] == false ? '✕ 拦截未来函数' : '✓ 因果无未来函数',
-                                  bt['lookahead_clean'] == false ? 'red' : 'green',
-                                ),
+                              if (bt != null && bt['lookahead_clean'] == false)
+                                MiniTag.tone(p, '✕ 拦截未来函数', 'red'),
                               ConceptTooltip(p: p, term: 'DSR'),
-                              ConceptTooltip(p: p, term: 'Holdout 盲测'),
-                              ConceptTooltip(p: p, term: '证据等级'),
-                              ConceptTooltip(p: p, term: 'PIT'),
                             ],
                           ),
                         ),
@@ -1589,22 +1571,18 @@ def generate_weights(universe_bars, params):
                           Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              Text('频率：', style: TextStyle(fontSize: 11.4, fontWeight: FontWeight.w700, color: p.textMuted)),
+                              Text('频率：', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.textMuted)),
                               for (final tf in const [('daily', '日线 1D'), ('intraday_60m', '60分钟'), ('intraday_30m', '30分钟')])
                                 Padding(
                                   padding: const EdgeInsets.only(right: 5),
-                                  child: InkWell(
-                                    onTap: () => setState(() => _btTimeframe = tf.$1),
-                                    borderRadius: BorderRadius.circular(99),
-                                    child: MiniTag.tone(p, tf.$2, _btTimeframe == tf.$1 ? 'cyan' : 'muted'),
-                                  ),
+                                  child: _choiceChip(p, tf.$2, _btTimeframe == tf.$1, p.cyan, () => setState(() => _btTimeframe = tf.$1)),
                                 ),
                             ],
                           ),
                           Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              Text('区间压测：', style: TextStyle(fontSize: 11.4, fontWeight: FontWeight.w700, color: p.textMuted)),
+                              Text('区间压测：', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.textMuted)),
                               for (final wp in const [
                                 ('full', '全样本'),
                                 ('recent_1y', '近1年'),
@@ -1614,11 +1592,7 @@ def generate_weights(universe_bars, params):
                               ])
                                 Padding(
                                   padding: const EdgeInsets.only(right: 5),
-                                  child: InkWell(
-                                    onTap: () => setState(() => _btStressPreset = wp.$1),
-                                    borderRadius: BorderRadius.circular(99),
-                                    child: MiniTag.tone(p, wp.$2, _btStressPreset == wp.$1 ? 'violet' : 'muted'),
-                                  ),
+                                  child: _choiceChip(p, wp.$2, _btStressPreset == wp.$1, p.violet, () => setState(() => _btStressPreset = wp.$1)),
                                 ),
                             ],
                           ),
@@ -1627,10 +1601,10 @@ def generate_weights(universe_bars, params):
                               width: 112,
                               child: TextField(
                                 controller: _btStartCtrl,
-                                style: TextStyle(fontSize: 11.4, color: p.textPrimary),
+                                style: TextStyle(fontSize: 12, color: p.textPrimary),
                                 decoration: InputDecoration(
                                   hintText: '2024-06-01',
-                                  hintStyle: TextStyle(fontSize: 11, color: p.textMuted),
+                                  hintStyle: TextStyle(fontSize: 11.5, color: p.textMuted),
                                   isDense: true,
                                   filled: true,
                                   fillColor: p.input,
@@ -1644,10 +1618,10 @@ def generate_weights(universe_bars, params):
                               width: 112,
                               child: TextField(
                                 controller: _btEndCtrl,
-                                style: TextStyle(fontSize: 11.4, color: p.textPrimary),
+                                style: TextStyle(fontSize: 12, color: p.textPrimary),
                                 decoration: InputDecoration(
                                   hintText: '2026-12-01',
-                                  hintStyle: TextStyle(fontSize: 11, color: p.textMuted),
+                                  hintStyle: TextStyle(fontSize: 11.5, color: p.textMuted),
                                   isDense: true,
                                   filled: true,
                                   fillColor: p.input,
@@ -1690,22 +1664,20 @@ def generate_weights(universe_bars, params):
                                 final synced = _btTimeframe == 'daily'
                                     ? tfLabel.startsWith('日线')
                                     : tfLabel.contains(_btTimeframe == 'intraday_60m' ? '60' : '30');
-                                return MiniTag.tone(
-                                  p,
+                                return Text(
                                   synced
                                       ? '$tfLabel · ${bt['window_label']} (${bt['bar_count'] ?? curve.length}根)'
-                                      : '上次结果：$tfLabel · 已切频率请点击重测',
-                                  synced ? 'muted' : 'amber',
+                                      : '上次：$tfLabel · 请重测',
+                                  style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: synced ? p.textMuted : p.amber),
                                 );
                               },
                             ),
                           if (bt != null && '${bt['corr_method'] ?? ''}'.isNotEmpty)
-                            MiniTag.tone(
-                              p,
+                            Text(
                               bt['corr_method'] == 'pearson_daily_returns'
-                                  ? '相关性：皮尔逊日收益矩阵 (${bt['corr_peer_count'] ?? 0}卡)'
+                                  ? '相关性：皮尔逊矩阵 (${bt['corr_peer_count'] ?? 0}卡)'
                                   : '相关性：主动超额独立度',
-                              'cyan',
+                              style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: p.cyan),
                             ),
                         ],
                       ),
@@ -1867,12 +1839,12 @@ def generate_weights(universe_bars, params):
                                                 Text(
                                                   '${item['regime']} (${item['bars']}根)',
                                                   overflow: TextOverflow.ellipsis,
-                                                  style: TextStyle(fontSize: 11.2, fontWeight: FontWeight.w800, color: p.textPrimary),
+                                                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: p.textPrimary),
                                                 ),
                                                 Text(
                                                   '基准 ${br >= 0 ? '+' : ''}${br.toStringAsFixed(1)}% · 回撤 ${dd.toStringAsFixed(1)}%',
                                                   overflow: TextOverflow.ellipsis,
-                                                  style: TextStyle(fontSize: 10.2, color: p.textMuted),
+                                                  style: TextStyle(fontSize: 11.5, color: p.textMuted),
                                                 ),
                                               ],
                                             ),
@@ -1913,13 +1885,13 @@ def generate_weights(universe_bars, params):
                             const SizedBox(height: 10),
                             Text(
                               '尚未运行本地沙箱实测（拒绝展示预设假曲线）',
-                              style: TextStyle(fontSize: 13.4, fontWeight: FontWeight.w800, color: p.textPrimary),
+                              style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: p.textPrimary),
                             ),
                             const SizedBox(height: 5),
                             Text(
-                              '完成上方策略拼装后点击启动，隔离 Python 沙箱与 Rust 确定性撮合将即时输出真实收益曲线与基准对比',
+                              '点击启动后输出真实净值与基准对比',
                               textAlign: TextAlign.center,
-                              style: TextStyle(fontSize: 11.6, color: p.textMuted),
+                              style: TextStyle(fontSize: 12, color: p.textMuted),
                             ),
                             const SizedBox(height: 12),
                             StudioBtn(
@@ -2011,7 +1983,7 @@ def generate_weights(universe_bars, params):
                             child: Text(
                               done && !current ? '✓' : steps[i].$2,
                               style: TextStyle(
-                                fontSize: 10.2,
+                                fontSize: 11.5,
                                 fontWeight: FontWeight.w900,
                                 color: (done || current) ? Colors.white : p.textMuted,
                                 fontFeatures: const [FontFeature.tabularFigures()],
@@ -2277,7 +2249,7 @@ def generate_weights(universe_bars, params):
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                fontSize: 10.6,
+                fontSize: 11.5,
                 color: on ? p.ctaText.withValues(alpha: 0.84) : p.textMuted,
               ),
             ),
@@ -2299,17 +2271,17 @@ def generate_weights(universe_bars, params):
             children: [
               Expanded(
                 child: Wrap(
-                  spacing: 8,
+                  spacing: 6,
                   runSpacing: 6,
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    Text('💬 对话共创与研发反馈', style: TextStyle(fontSize: 14.4, fontWeight: FontWeight.w800, color: p.textPrimary)),
-                    MiniTag.tone(p, '失败记忆库自动避坑', 'muted'),
+                    Text('💬 对话共创与研发反馈', style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w800, color: p.textPrimary)),
+                    StudioInfoTip(p: p, message: '自动召回历史失败避坑记忆，记录每轮模型改写、红队审查与代码 Diff。'),
                   ],
                 ),
               ),
               const SizedBox(width: 10),
-              Text('验真标的：', style: TextStyle(fontSize: 11.8, color: p.textMuted)),
+              Text('验真标的：', style: TextStyle(fontSize: 12, color: p.textMuted)),
               SizedBox(
                 width: 178,
                 child: DropdownButtonFormField<String>(
@@ -2336,68 +2308,6 @@ def generate_weights(universe_bars, params):
               ),
             ],
           ),
-          const SizedBox(height: 12),
-
-          // 通栏横向 3 段多模型协作流水摘要条（充分利用全页宽，大幅压缩纵向高度）
-          LayoutBuilder(
-            builder: (context, constraints) {
-              final items = [
-                ('① $_effectiveWriter · 原料生成', _formatEffectiveDataDeps(), p.emerald),
-                ('② $_effectiveAudit · 沙箱安审', 'AST 白名单 + 无未来函数', p.emerald),
-                ('③ $_effectiveOpt · 有界压参', '最多 $_maxRounds 轮自动进化', p.cyan),
-              ];
-              if (constraints.maxWidth >= 820) {
-                return Row(
-                  children: [
-                    for (int i = 0; i < items.length; i++) ...[
-                      if (i > 0) const SizedBox(width: 10),
-                      Expanded(
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                          decoration: BoxDecoration(
-                            color: p.elevated,
-                            borderRadius: BorderRadius.circular(9),
-                            border: Border.all(color: p.borderSubtle),
-                          ),
-                          child: Row(
-                            children: [
-                              StudioDot(color: items[i].$3, size: 6.5),
-                              const SizedBox(width: 7),
-                              Expanded(
-                                child: Text(
-                                  '${items[i].$1} · ${items[i].$2}',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(fontSize: 11.4, color: p.textSecondary),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ],
-                  ],
-                );
-              }
-              return Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: p.elevated,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: p.borderSubtle),
-                ),
-                child: Column(
-                  children: [
-                    _traceRow(p, '1. $_effectiveWriter 按绑定原料（${_formatEffectiveDataDeps()}）生成主干逻辑', '就绪', p.emerald),
-                    const SizedBox(height: 6),
-                    _traceRow(p, '2. $_effectiveAudit 静态 AST 沙箱 + 无未来函数审查', '强锁止', p.emerald),
-                    const SizedBox(height: 6),
-                    _traceRow(p, '3. $_effectiveOpt 按有界轮次上限自动迭代压参直至过闸', '最多 $_maxRounds 轮', p.cyan),
-                  ],
-                ),
-              );
-            },
-          ),
           const SizedBox(height: 11),
 
           // 最近 3 条对话与研发反馈流（全宽展示，代码 Diff 舒展易读）
@@ -2412,7 +2322,7 @@ def generate_weights(universe_bars, params):
                 child: Container(
                   width: isSys ? double.infinity : null,
                   margin: const EdgeInsets.only(bottom: 8),
-                  padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 8.5),
+                  padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
                   decoration: BoxDecoration(
                     color: isSys ? p.emeraldSoft.withValues(alpha: 0.42) : p.elevated,
                     borderRadius: BorderRadius.circular(10),
@@ -2423,16 +2333,16 @@ def generate_weights(universe_bars, params):
                     children: [
                       if (isSys && (m.llmMode != null || m.memoryCount > 0 || hasDiff)) ...[
                         Wrap(
-                          spacing: 6,
+                          spacing: 10,
                           runSpacing: 4,
                           crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
                             if (m.llmMode == 'live_llm')
-                              MiniTag.tone(p, '✦ 真模型改写 · ${m.providerUsed ?? ''}', 'violet')
+                              Text('✦ 真模型 · ${m.providerUsed ?? ''}', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: p.violet))
                             else if (m.llmMode == 'offline_heuristic')
-                              MiniTag.tone(p, '⚙ 离线示范推演（配 Key 激活 AI 真改写）', 'amber'),
+                              Text('⚙ 离线示范推演', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: p.amber)),
                             if (m.memoryCount > 0)
-                              MiniTag.tone(p, '🧠 召回 ${m.memoryCount} 条避坑记忆', 'cyan'),
+                              Text('🧠 避坑记忆 ×${m.memoryCount}', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: p.cyan)),
                             if (hasDiff)
                               InkWell(
                                 onTap: () => setState(() {
@@ -2442,26 +2352,25 @@ def generate_weights(universe_bars, params):
                                     _expandedDiffIndices.add(idx);
                                   }
                                 }),
-                                child: MiniTag.tone(
-                                  p,
+                                child: Text(
                                   diffOpen
-                                      ? '▾ 收起代码 Diff (+${m.addedLines}/-${m.removedLines})'
-                                      : '± 查看代码 Diff (+${m.addedLines}/-${m.removedLines})',
-                                  'green',
+                                      ? '▾ 收起 Diff (+${m.addedLines}/-${m.removedLines})'
+                                      : '± 查看 Diff (+${m.addedLines}/-${m.removedLines})',
+                                  style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: p.emerald),
                                 ),
                               ),
                           ],
                         ),
                         const SizedBox(height: 5),
                       ],
-                      Text(m.text, style: TextStyle(fontSize: 12.1, color: p.textPrimary, height: 1.46)),
+                      Text(m.text, style: TextStyle(fontSize: 12.5, color: p.textPrimary, height: 1.48)),
                       if (m.reviewerNotes != null && m.reviewerNotes!.isNotEmpty) ...[
-                        const SizedBox(height: 3),
-                        Text(m.reviewerNotes!, style: TextStyle(fontSize: 11.1, color: p.textSecondary)),
+                        const SizedBox(height: 4),
+                        Text(m.reviewerNotes!, style: TextStyle(fontSize: 12, color: p.textSecondary)),
                       ],
                       if (m.familyWarning != null && m.familyWarning!.isNotEmpty) ...[
-                        const SizedBox(height: 3),
-                        Text('⚠ ${m.familyWarning!}', style: TextStyle(fontSize: 11, color: p.amber)),
+                        const SizedBox(height: 4),
+                        Text('⚠ ${m.familyWarning!}', style: TextStyle(fontSize: 12, color: p.amber)),
                       ],
                       if (hasDiff && diffOpen) ...[
                         const SizedBox(height: 8),
@@ -2485,7 +2394,7 @@ def generate_weights(universe_bars, params):
                                     : (kind == 'del' ? const Color(0xFFFCA5A5) : const Color(0xFF94A3B8));
                                 return Text(
                                   '$prefix${d['line'] ?? ''}',
-                                  style: TextStyle(fontFamily: 'Consolas', fontSize: 11, color: col, height: 1.38),
+                                  style: TextStyle(fontFamily: 'Consolas', fontSize: 11.5, color: col, height: 1.4),
                                 );
                               }).toList(),
                             ),
@@ -2513,10 +2422,10 @@ def generate_weights(universe_bars, params):
                 Expanded(
                   child: TextField(
                     controller: _chatCtrl,
-                    style: TextStyle(fontSize: 12.6, color: p.textPrimary),
+                    style: TextStyle(fontSize: 13, color: p.textPrimary),
                     decoration: InputDecoration(
-                      hintText: '输入策略改写指令、止损约束或风控要求，直接送入下方「03 策略闯关」…',
-                      hintStyle: TextStyle(fontSize: 12.2, color: p.textMuted),
+                      hintText: '输入改写指令或风控约束，送入策略闯关…',
+                      hintStyle: TextStyle(fontSize: 12.5, color: p.textMuted),
                       border: InputBorder.none,
                       isDense: true,
                     ),
@@ -2550,7 +2459,7 @@ def generate_weights(universe_bars, params):
       child: Text(
         numText,
         style: TextStyle(
-          fontSize: 10.6,
+          fontSize: 11.5,
           fontWeight: FontWeight.w800,
           color: p.isDark ? const Color(0xFFDDD6FE) : p.violet,
           fontFeatures: const [FontFeature.tabularFigures()],
@@ -2565,7 +2474,7 @@ def generate_weights(universe_bars, params):
       onTap: () => setState(() => _dnaMode = key),
       borderRadius: BorderRadius.circular(6),
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4.5),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
         decoration: BoxDecoration(
           color: on ? p.violetSoft : Colors.transparent,
           borderRadius: BorderRadius.circular(6),
@@ -2574,7 +2483,7 @@ def generate_weights(universe_bars, params):
         child: Text(
           label,
           style: TextStyle(
-            fontSize: 11.4,
+            fontSize: 12,
             fontWeight: FontWeight.w700,
             color: on ? (p.isDark ? const Color(0xFFDDD6FE) : p.violet) : p.textSecondary,
           ),
@@ -2584,26 +2493,16 @@ def generate_weights(universe_bars, params):
   }
 
   Widget _dataSourceBadge(StudioPalette p, String? source) {
-    return switch (source) {
-      'sparkdata_authenticated' => MiniTag.tone(p, '✓ SparkData 鉴权前复权行情', 'green'),
-      'sparkdata_public_preview' => MiniTag.tone(p, '✓ SparkData 公开白名单真实日线', 'cyan'),
-      'byod_local' => MiniTag.tone(p, '📂 本地 BYOD 自有行情序列', 'cyan'),
-      'local_sqlite_cache' => MiniTag.tone(p, '💾 本地 SQLite 已缓存真实行情', 'cyan'),
-      'synthetic_demo' => MiniTag.tone(p, '⚙ 离线合成演示序列（禁止铸卡 · 切换白名单标的或配 Key 拉取真日线）', 'amber'),
-      _ => MiniTag.tone(p, 'Rust rust_decimal 确定性撮合 · T+1 / 滑点', 'muted'),
+    final pair = switch (source) {
+      'sparkdata_authenticated' => ('✓ 鉴权真实行情', 'green'),
+      'sparkdata_public_preview' => ('✓ 公开白名单真日线', 'cyan'),
+      'byod_local' => ('📂 本地 BYOD 行情', 'cyan'),
+      'local_sqlite_cache' => ('💾 本地缓存行情', 'cyan'),
+      'synthetic_demo' => ('⚙ 合成演示（禁铸卡）', 'amber'),
+      _ => null,
     };
-  }
-
-  Widget _signalEngineBadge(StudioPalette p, JsonMap? bt) {
-    if (bt == null) return const SizedBox.shrink();
-    final eng = '${bt['signal_engine'] ?? ''}';
-    final ms = bt['sandbox_runtime_ms'] ?? 0;
-    return switch (eng) {
-      'python_sandbox' => MiniTag.tone(p, '🐍 Python 隔离沙箱 ${ms}ms', 'violet'),
-      'python_missing' => MiniTag.tone(p, '✕ 未检出本机 Python 运行时（禁止铸卡）', 'red'),
-      'python_sandbox_error' => MiniTag.tone(p, '✕ Python 沙箱拦截（禁止铸卡）', 'red'),
-      _ => MiniTag.tone(p, '⚙ Rust 原生确定性信号轨', 'muted'),
-    };
+    if (pair == null) return const SizedBox.shrink();
+    return MiniTag.tone(p, pair.$1, pair.$2);
   }
 
   bool _isResultMintable(JsonMap? data, {JsonMap? outerRes}) {
@@ -2698,29 +2597,28 @@ def generate_weights(universe_bars, params):
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Wrap(
-            spacing: 7,
+            spacing: 12,
             runSpacing: 6,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              Text('🔎 证据链核验：', style: TextStyle(fontSize: 11.4, fontWeight: FontWeight.w800, color: p.textPrimary)),
               MiniTag.tone(
                 p,
-                '证据强度：${_formatEvidenceLevelLabel(evRaw)}',
+                '证据：${_formatEvidenceLevelLabel(evRaw)}',
                 mintable ? 'cyan' : 'amber',
               ),
-              MiniTag.tone(p, '样本 ${barCnt > 0 ? '$barCnt 根 K 线' : '—'}', barCnt >= 180 ? 'green' : 'amber'),
-              MiniTag.tone(p, '区间 ${dateRange.isEmpty ? '—' : dateRange}', 'muted'),
+              _inlineKv(p, '样本', barCnt > 0 ? '$barCnt 根' : '—', barCnt >= 180 ? p.emerald : p.amber),
+              _inlineKv(p, '区间', dateRange.isEmpty ? '—' : dateRange, p.textSecondary),
               if (trialCnt != null && trialCnt > 0)
-                MiniTag.tone(p, '累计第 $trialCnt 次试验', 'violet'),
+                _inlineKv(p, '试验', '第 $trialCnt 次', p.violet),
               if (holdoutSharpe is num)
-                MiniTag.tone(p, 'Holdout 盲测夏普 ${holdoutSharpe.toStringAsFixed(2)}', 'cyan'),
+                _inlineKv(p, '盲测夏普', holdoutSharpe.toStringAsFixed(2), p.cyan),
             ],
           ),
           if (capReason.isNotEmpty) ...[
             const SizedBox(height: 6),
             Text(
-              '⚖ 证据评级上限说明：$capReason',
-              style: TextStyle(fontSize: 11.1, fontWeight: FontWeight.w600, color: p.amber, height: 1.4),
+              '⚖ 评级上限：$capReason',
+              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.amber, height: 1.4),
             ),
           ],
         ],
@@ -2829,7 +2727,7 @@ def generate_weights(universe_bars, params):
                 ),
               ),
               const SizedBox(width: 10),
-              MiniTag.tone(p, mst.shortTag, mst.tone),
+              Text(mst.shortTag, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: dCol)),
             ],
           ),
         );
@@ -2860,13 +2758,13 @@ def generate_weights(universe_bars, params):
                 children: [
                   StudioDot(color: statusDotCol, size: 6.2),
                   const SizedBox(width: 5),
-                  Text('$model ▾', style: TextStyle(fontSize: 11.2, fontWeight: FontWeight.w600, color: p.textPrimary)),
+                  Text('$model ▾', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.textPrimary)),
                   const SizedBox(width: 5),
                   Text(
                     curSt.shortTag,
                     style: TextStyle(
-                      fontSize: 10.2,
-                      fontWeight: FontWeight.w800,
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w700,
                       color: statusDotCol,
                       fontFeatures: const [FontFeature.tabularFigures()],
                     ),
@@ -2880,9 +2778,50 @@ def generate_weights(universe_bars, params):
     );
   }
 
+  Widget _choiceChip(StudioPalette p, String label, bool active, Color accent, VoidCallback? onTap) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(8),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4.5),
+        decoration: BoxDecoration(
+          color: active ? accent.withValues(alpha: p.isDark ? 0.22 : 0.14) : p.elevated,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: active ? accent.withValues(alpha: 0.65) : p.borderSubtle),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+            color: active ? accent : p.textSecondary,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _inlineKv(StudioPalette p, String k, String v, Color vc) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text('$k ', style: TextStyle(fontSize: 12, color: p.textMuted)),
+        Text(
+          v,
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.w700,
+            color: vc,
+            fontFeatures: const [FontFeature.tabularFigures()],
+          ),
+        ),
+      ],
+    );
+  }
+
   Widget _varToken(StudioPalette p, String label, {required bool isData}) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
       decoration: BoxDecoration(
         color: isData ? p.emeraldSoft : p.violetSoft,
         borderRadius: BorderRadius.circular(6),
@@ -2891,7 +2830,7 @@ def generate_weights(universe_bars, params):
       child: Text(
         label,
         style: TextStyle(
-          fontSize: 11.4,
+          fontSize: 12,
           fontWeight: FontWeight.w700,
           color: isData ? (p.isDark ? const Color(0xFF6EE7B7) : p.emerald) : (p.isDark ? const Color(0xFFDDD6FE) : p.violet),
         ),
@@ -2903,9 +2842,9 @@ def generate_weights(universe_bars, params):
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
-        Expanded(child: Text(text, style: TextStyle(fontSize: 11.8, color: p.textSecondary))),
+        Expanded(child: Text(text, style: TextStyle(fontSize: 12, color: p.textSecondary))),
         const SizedBox(width: 10),
-        Text(tag, style: TextStyle(fontSize: 11.4, fontWeight: FontWeight.w700, color: col)),
+        Text(tag, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: col)),
       ],
     );
   }
@@ -2921,7 +2860,7 @@ def generate_weights(universe_bars, params):
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(k, style: TextStyle(fontSize: 11.2, color: p.textMuted)),
+          Text(k, style: TextStyle(fontSize: 12, color: p.textMuted)),
           const SizedBox(height: 4),
           FittedBox(
             fit: BoxFit.scaleDown,
@@ -2931,7 +2870,7 @@ def generate_weights(universe_bars, params):
               maxLines: 1,
               softWrap: false,
               style: TextStyle(
-                fontSize: 16.5,
+                fontSize: 17,
                 fontWeight: FontWeight.w800,
                 color: vc,
                 fontFeatures: const [FontFeature.tabularFigures()],

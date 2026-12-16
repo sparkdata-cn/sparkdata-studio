@@ -107,7 +107,7 @@ class _LineCurveChartState extends State<LineCurveChart> {
                       child: Text(
                         vals[_hoverIdx!].toStringAsFixed(3),
                         style: TextStyle(
-                          fontSize: 11,
+                          fontSize: 11.5,
                           fontWeight: FontWeight.w700,
                           color: widget.lineColor,
                           fontFeatures: const [FontFeature.tabularFigures()],
@@ -320,7 +320,7 @@ class _AblationDualCurveChartState extends State<AblationDualCurveChart> {
                         children: [
                           Container(width: 12, height: 2, color: p.textMuted),
                           const SizedBox(width: 5),
-                          Text(widget.baselineLabel, style: TextStyle(fontSize: 10.6, color: p.textSecondary)),
+                          Text(widget.baselineLabel, style: TextStyle(fontSize: 11.5, color: p.textSecondary)),
                         ],
                       ),
                       Row(
@@ -328,7 +328,7 @@ class _AblationDualCurveChartState extends State<AblationDualCurveChart> {
                         children: [
                           Container(width: 12, height: 2.5, color: enhCol),
                           const SizedBox(width: 5),
-                          Text(widget.enhancedLabel, style: TextStyle(fontSize: 10.6, fontWeight: FontWeight.w700, color: enhCol)),
+                          Text(widget.enhancedLabel, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: enhCol)),
                         ],
                       ),
                     ],
@@ -348,7 +348,7 @@ class _AblationDualCurveChartState extends State<AblationDualCurveChart> {
                       child: Text(
                         'A: ${a[_hoverIdx!].toStringAsFixed(3)} · B: ${b[_hoverIdx!].toStringAsFixed(3)} (Δ${((b[_hoverIdx!] - a[_hoverIdx!]) * 100).toStringAsFixed(1)}%)',
                         style: TextStyle(
-                          fontSize: 10.6,
+                          fontSize: 11.5,
                           fontWeight: FontWeight.w700,
                           color: b[_hoverIdx!] >= a[_hoverIdx!] ? p.emerald : p.coral,
                           fontFeatures: const [FontFeature.tabularFigures()],
@@ -508,22 +508,22 @@ class Regime90Chart extends StatelessWidget {
               Icon(Icons.show_chart_rounded, size: 24, color: p.textMuted),
               const SizedBox(height: 6),
               Text(
-                '尚未采集本机 90 日基准行情与影子净值',
-                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.textSecondary),
+                '尚未采集 90 日基准行情与影子净值',
+                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: p.textSecondary),
               ),
-              const SizedBox(height: 4),
+              const SizedBox(height: 5),
               Text(
-                '同步 SparkData 公开/鉴权行情或推进首日盘后孵化后，自动绘制真实曲线与日期轴',
+                '同步行情或推进首日孵化后自动绘制曲线',
                 textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 10.6, color: p.textMuted, height: 1.4),
+                style: TextStyle(fontSize: 12, color: p.textMuted, height: 1.4),
               ),
               if (onGoDataHub != null) ...[
-                const SizedBox(height: 8),
+                const SizedBox(height: 10),
                 InkWell(
                   onTap: onGoDataHub,
                   borderRadius: BorderRadius.circular(7),
                   child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                    padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
                     decoration: BoxDecoration(
                       color: p.emeraldSoft,
                       borderRadius: BorderRadius.circular(7),
@@ -531,7 +531,7 @@ class Regime90Chart extends StatelessWidget {
                     ),
                     child: Text(
                       '前往数据枢纽同步行情 ›',
-                      style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: p.emerald),
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.emerald),
                     ),
                   ),
                 ),
@@ -590,13 +590,13 @@ class Regime90Chart extends StatelessWidget {
                           legendText,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: 10.2, fontWeight: FontWeight.w600, color: p.textSecondary),
+                          style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: p.textSecondary),
                         ),
                       ),
                       const SizedBox(width: 6),
                       Text(
                         regimeHint,
-                        style: TextStyle(fontSize: 10.4, fontWeight: FontWeight.w700, color: primaryColor),
+                        style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: primaryColor),
                       ),
                     ],
                   ),
@@ -756,9 +756,9 @@ class ResearchZoneChart extends StatelessWidget {
             ),
             const SizedBox(height: 4),
             Text(
-              '待采数 · 点击上方「采数并运行 AI 投研」拉取真实历史日线与支撑压力区间',
+              '待采数 · 点击「启动投研」拉取历史日线与支撑压力',
               textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 11.4, color: p.textMuted),
+              style: TextStyle(fontSize: 12, color: p.textMuted),
             ),
           ],
         ),
@@ -981,16 +981,16 @@ class ValuationThermometer extends StatelessWidget {
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            Text('低估区 0%', style: TextStyle(fontSize: 10.2, color: valid ? p.emerald : p.textMuted)),
+            Text('低估 0%', style: TextStyle(fontSize: 11.5, color: valid ? p.emerald : p.textMuted)),
             Flexible(
               child: Text(
                 valid ? '近 5 年 ${pct.toStringAsFixed(0)}% 分位' : emptyReason,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, color: valid ? p.textSecondary : p.amber),
+                style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: valid ? p.textSecondary : p.amber),
               ),
             ),
-            Text('高估区 100%', style: TextStyle(fontSize: 10.2, color: valid ? p.coral : p.textMuted)),
+            Text('高估 100%', style: TextStyle(fontSize: 11.5, color: valid ? p.coral : p.textMuted)),
           ],
         ),
       ],
@@ -1180,9 +1180,9 @@ class SemiGauge extends StatelessWidget {
               ],
             ),
           ),
-          const SizedBox(height: 3),
-          Text(label, style: TextStyle(fontSize: 11.2, color: p.textMuted)),
-          Text(sub, style: TextStyle(fontSize: 11.4, fontWeight: FontWeight.w600, color: p.textSecondary)),
+          const SizedBox(height: 4),
+          Text(label, style: TextStyle(fontSize: 12, color: p.textMuted)),
+          Text(sub, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.textSecondary)),
         ],
       ),
     );

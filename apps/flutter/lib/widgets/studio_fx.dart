@@ -617,8 +617,8 @@ class _AnimatedInfusionPodState extends State<AnimatedInfusionPod> with SingleTi
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Text(widget.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12.2, fontWeight: FontWeight.w700, color: p.textPrimary)),
-                                  Text(widget.kind, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 10, color: p.textMuted)),
+                                  Text(widget.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: p.textPrimary)),
+                                  Text(widget.kind, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11.5, color: p.textMuted)),
                                 ],
                               ),
                             ),
@@ -655,7 +655,7 @@ class _AnimatedInfusionPodState extends State<AnimatedInfusionPod> with SingleTi
                                   const TextSpan(text: ' '),
                                   TextSpan(
                                     text: widget.bigUnit,
-                                    style: TextStyle(fontFamily: 'NotoSansSC', fontSize: 10.4, color: p.textSecondary),
+                                    style: TextStyle(fontFamily: 'NotoSansSC', fontSize: 11.5, color: p.textSecondary),
                                   ),
                                 ],
                               ),
@@ -697,7 +697,7 @@ class _AnimatedInfusionPodState extends State<AnimatedInfusionPod> with SingleTi
                                     }),
                                   )
                           else
-                            Text(widget.rightMeta, style: TextStyle(fontSize: 10.8, fontWeight: FontWeight.w700, color: widget.accent)),
+                            Text(widget.rightMeta, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: widget.accent)),
                         ],
                       ),
                       if (!widget.showSpectrum) ...[
@@ -731,9 +731,9 @@ class _AnimatedInfusionPodState extends State<AnimatedInfusionPod> with SingleTi
                     child: Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Flexible(child: Text(widget.footLeft, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 10.4, color: p.textMuted))),
+                        Flexible(child: Text(widget.footLeft, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11.5, color: p.textMuted))),
                         const SizedBox(width: 4),
-                        Flexible(child: Text(widget.footRight, maxLines: 1, overflow: TextOverflow.ellipsis, textAlign: TextAlign.right, style: TextStyle(fontSize: 10.6, fontWeight: FontWeight.w700, color: p.textPrimary))),
+                        Flexible(child: Text(widget.footRight, maxLines: 1, overflow: TextOverflow.ellipsis, textAlign: TextAlign.right, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: p.textPrimary))),
                       ],
                     ),
                   ),
@@ -1738,7 +1738,7 @@ class _GachaMintedCardRevealState extends State<GachaMintedCardReveal> with Sing
                                           maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
                                           style: TextStyle(
-                                            fontSize: 9.4,
+                                            fontSize: 11.5,
                                             fontWeight: FontWeight.w900,
                                             color: isSss
                                                 ? const Color(0xFF1A1102)
@@ -1750,7 +1750,7 @@ class _GachaMintedCardRevealState extends State<GachaMintedCardReveal> with Sing
                                     const SizedBox(width: 4),
                                     Text(
                                       sealRightTag,
-                                      style: TextStyle(fontSize: 8.8, fontWeight: FontWeight.w800, color: sparkCol),
+                                      style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w800, color: sparkCol),
                                     ),
                                   ],
                                 ),
@@ -1771,12 +1771,12 @@ class _GachaMintedCardRevealState extends State<GachaMintedCardReveal> with Sing
                                           children: [
                                             Text(
                                               barCount != null && barCount > 0 ? '样本 $barCount 根' : 'AST & 因果验印',
-                                              style: const TextStyle(fontSize: 8.8, color: StrategyCardTheme.textSecondary),
+                                              style: const TextStyle(fontSize: 11.5, color: StrategyCardTheme.textSecondary),
                                             ),
                                             Text(
                                               '回撤 ${dd.toStringAsFixed(1)}%',
                                               style: TextStyle(
-                                                fontSize: 10.2,
+                                                fontSize: 11.5,
                                                 fontWeight: FontWeight.w800,
                                                 color: sparkCol,
                                                 fontFeatures: const [FontFeature.tabularFigures()],
@@ -1791,7 +1791,7 @@ class _GachaMintedCardRevealState extends State<GachaMintedCardReveal> with Sing
                                               : Center(
                                                   child: Text(
                                                     '✓ 沙箱证据链已封存',
-                                                    style: TextStyle(fontSize: 9.6, fontWeight: FontWeight.w700, color: sparkCol),
+                                                    style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: sparkCol),
                                                   ),
                                                 ),
                                         ),
@@ -1805,7 +1805,7 @@ class _GachaMintedCardRevealState extends State<GachaMintedCardReveal> with Sing
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
-                                    fontSize: 12,
+                                    fontSize: 12.5,
                                     fontWeight: FontWeight.w800,
                                     color: isSss ? StrategyCardTheme.sssTitle : StrategyCardTheme.textPrimary,
                                   ),
@@ -1816,13 +1816,13 @@ class _GachaMintedCardRevealState extends State<GachaMintedCardReveal> with Sing
                                   children: [
                                     Text(
                                       'OOS 夏普 ${sharpe.toStringAsFixed(2)}',
-                                      style: const TextStyle(fontSize: 9.6, color: StrategyCardTheme.textSecondary),
+                                      style: const TextStyle(fontSize: 11.5, color: StrategyCardTheme.textSecondary),
                                     ),
                                     Text(
                                       '${c['gates_label'] ?? '证据过闸'}',
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(fontSize: 9.4, fontWeight: FontWeight.w700, color: StrategyCardTheme.emeraldBright),
+                                      style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: StrategyCardTheme.emeraldBright),
                                     ),
                                   ],
                                 ),
@@ -1839,7 +1839,7 @@ class _GachaMintedCardRevealState extends State<GachaMintedCardReveal> with Sing
                                     ),
                                     child: Text(
                                       widget.ribbonText,
-                                      style: TextStyle(fontSize: 9.6, fontWeight: FontWeight.w800, color: sparkCol),
+                                      style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: sparkCol),
                                     ),
                                   ),
                                 ),
@@ -2042,14 +2042,14 @@ class _LiveIsolationTopologyCardState extends State<LiveIsolationTopologyCard> w
                       borderRadius: BorderRadius.circular(8),
                       border: Border.all(color: p.amberLine),
                     ),
-                    child: Text(
-                      '风险提示与持牌终端衔接 ›',
-                      style: TextStyle(
-                        fontSize: 11.2,
-                        fontWeight: FontWeight.w700,
-                        color: p.isDark ? const Color(0xFFFDE68A) : p.gold,
+                      child: Text(
+                        '风险提示与持牌终端衔接 ›',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: p.isDark ? const Color(0xFFFDE68A) : p.gold,
+                        ),
                       ),
-                    ),
                   ),
                 ],
               ),
@@ -2089,12 +2089,12 @@ class _LiveIsolationTopologyCardState extends State<LiveIsolationTopologyCard> w
                               ],
                             ),
                             const SizedBox(height: 4),
-                            Text(
-                              '风控仲裁 · 影子盘 OMS 畅通',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(fontSize: 10.2, color: p.emerald, fontWeight: FontWeight.w600),
-                            ),
+                              Text(
+                                '风控仲裁 · 影子盘 OMS 畅通',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(fontSize: 11.5, color: p.emerald, fontWeight: FontWeight.w600),
+                              ),
                           ],
                         ),
                       ),
@@ -2145,12 +2145,12 @@ class _LiveIsolationTopologyCardState extends State<LiveIsolationTopologyCard> w
                               ],
                             ),
                             const SizedBox(height: 4),
-                            Text(
-                              '未直连 · QMT / Ptrade / App',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(fontSize: 10.2, color: p.textMuted),
-                            ),
+                              Text(
+                                '未直连 · QMT / Ptrade / App',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(fontSize: 11.5, color: p.textMuted),
+                              ),
                           ],
                         ),
                       ),
@@ -2167,17 +2167,13 @@ class _LiveIsolationTopologyCardState extends State<LiveIsolationTopologyCard> w
                 alignment: WrapAlignment.spaceBetween,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 4,
-                    children: [
-                      MiniTag.tone(p, '🔒 零券商密码托管', 'muted'),
-                      MiniTag.tone(p, '🛡 RiskGuard 熔断阀焊死', 'muted'),
-                    ],
+                  Text(
+                    '🔒 零密码托管 · 🛡 RiskGuard 熔断阀',
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.textMuted),
                   ),
                   Text(
                     '点击查看：实盘风险提示与 3 种合规衔接方式 ↗',
-                    style: TextStyle(fontSize: 10.8, fontWeight: FontWeight.w600, color: p.textSecondary),
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.textSecondary),
                   ),
                 ],
               ),
@@ -2331,7 +2327,7 @@ class _LiveIsolationTopologyPainter extends CustomPainter {
         text: '物理安全锁 · 空气隔离',
         style: TextStyle(
           fontFamily: 'NotoSansSC',
-          fontSize: 9.6,
+          fontSize: 11.5,
           fontWeight: FontWeight.w700,
           color: p.isDark ? const Color(0xFFFDE68A) : p.gold,
         ),
@@ -2346,7 +2342,8 @@ class _LiveIsolationTopologyPainter extends CustomPainter {
       old.phase != phase || old.hover != hover || old.p.isDark != p.isDark;
 }
 
-/// 11. 稀有度晋升雷达 + 一键「🔥 冲刺升阶 → 攻克短板」闭环面板（策略资产库 & AI 策略研究室共用）。
+/// 11. 稀有度晋升雷达 + 一键「🛡 证据升阶」闭环面板：
+/// L1 直出当前阶位进度与升阶主按钮，L3 折叠逐项差距长清单，兼顾清爽与核心闭环。
 class TierPromotionRadar extends StatelessWidget {
   final StudioPalette p;
   final JsonMap tierReport;
@@ -2381,7 +2378,7 @@ class TierPromotionRadar extends StatelessWidget {
         : (curTier == 'SS' ? p.violetLine : (curTier == 'S' ? p.emeraldLine : p.borderStrong));
 
     return Container(
-      padding: EdgeInsets.fromLTRB(12, compact ? 8.5 : 10, 12, compact ? 8.5 : 10),
+      padding: EdgeInsets.all(compact ? 11 : 13),
       decoration: BoxDecoration(
         gradient: LinearGradient(
           begin: Alignment.topLeft,
@@ -2411,79 +2408,95 @@ class TierPromotionRadar extends StatelessWidget {
                 runSpacing: 4,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  Text('🏆 稀有度晋升雷达', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: p.textPrimary)),
+                  Text('🏆 稀有度晋升雷达', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: p.textPrimary)),
                   MiniTag.tone(
                     p,
                     StrategyTierSpec.shortLabel(curTier, isCrown: isCrown, isArchived: isArchived),
                     StrategyTierSpec.miniTagTone(curTier, isCrown: isCrown, isArchived: isArchived),
                   ),
-                  if (nextRaw.isNotEmpty && !isCrown && !isArchived) ...[
-                    Text('→', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: p.textMuted)),
-                    MiniTag.tone(
-                      p,
-                      '目标 ${nextRaw.contains('王冠') ? nextRaw : StrategyTierSpec.shortLabel(nextRaw)}',
-                      nextRaw.contains('王冠') || nextRaw == 'SSS' ? 'gold' : (nextRaw == 'SS' ? 'violet' : (nextRaw == 'S' ? 'green' : 'cyan')),
+                  if (nextRaw.isNotEmpty && !isCrown && !isArchived)
+                    Text(
+                      '→ ${nextRaw.contains('王冠') ? nextRaw : StrategyTierSpec.shortLabel(nextRaw)}',
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.textSecondary),
                     ),
-                  ],
                 ],
               ),
-              MiniTag.tone(p, '稀缺分 $score/100', score >= 85 ? 'gold' : (score >= 70 ? 'violet' : 'cyan')),
-            ],
-          ),
-          if (capReason.isNotEmpty) ...[
-            const SizedBox(height: 7),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
-              decoration: BoxDecoration(
-                color: p.amberSoft.withValues(alpha: p.isDark ? 0.42 : 0.72),
-                borderRadius: BorderRadius.circular(7),
-                border: Border.all(color: p.amberLine),
-              ),
-              child: Text(
-                '⚖ 封顶说明：$capReason',
-                style: TextStyle(fontSize: 10.8, fontWeight: FontWeight.w700, color: p.amber),
-              ),
-            ),
-          ],
-          if (isCrown) ...[
-            const SizedBox(height: 6),
-            Text(
-              '👑 已达成最高神话阶位「王冠 SSS」！策略历经严苛回测与 30 个真实交易日盘后试炼双重加冕。',
-              style: TextStyle(fontSize: 11.2, fontWeight: FontWeight.w700, color: p.isDark ? const Color(0xFFFEF08A) : p.gold),
-            ),
-          ] else if (missing.isNotEmpty) ...[
-            const SizedBox(height: 7),
-            ...missing.take(4).map(
-              (m) => Padding(
-                padding: const EdgeInsets.only(bottom: 3.5),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('△ ', style: TextStyle(fontSize: 10.6, fontWeight: FontWeight.w800, color: p.amber)),
-                    Expanded(
-                      child: Text(
-                        m,
-                        style: TextStyle(
-                          fontSize: 11,
-                          color: p.textSecondary,
-                          height: 1.38,
-                          fontFeatures: const [FontFeature.tabularFigures()],
-                        ),
-                      ),
-                    ),
-                  ],
+              Text(
+                '稀缺分 $score/100',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  color: score >= 85 ? p.gold : (score >= 70 ? p.violet : p.brandAccent),
+                  fontFeatures: const [FontFeature.tabularFigures()],
                 ),
               ),
+            ],
+          ),
+          if (isCrown) ...[
+            const SizedBox(height: 8),
+            Text(
+              '👑 已达成最高阶位「王冠 SSS」（严苛回测 + 30 日影子盘双验）。',
+              style: TextStyle(fontSize: 12.2, fontWeight: FontWeight.w700, color: p.isDark ? const Color(0xFFFEF08A) : p.gold),
             ),
           ],
           if (canSprint) ...[
-            const SizedBox(height: 8),
+            const SizedBox(height: 10),
             StudioBtn(
               p: p,
               label: '🛡 证据升阶 → 补齐研究短板${nextRaw.isNotEmpty ? '（目标 $nextRaw）' : ''}',
               variant: curTier == 'SS' ? 'gold' : (curTier == 'S' ? 'violet' : 'cta'),
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               onTap: onSprintUpgrade,
+            ),
+          ],
+          if (!isCrown && (missing.isNotEmpty || capReason.isNotEmpty)) ...[
+            const SizedBox(height: 9),
+            StudioDisclosure(
+              p: p,
+              title: '查看晋升差距与门槛明细',
+              summary: missing.isNotEmpty ? '${missing.length} 项待补齐' : '含封顶说明',
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (capReason.isNotEmpty) ...[
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      decoration: BoxDecoration(
+                        color: p.amberSoft.withValues(alpha: p.isDark ? 0.42 : 0.72),
+                        borderRadius: BorderRadius.circular(7),
+                        border: Border.all(color: p.amberLine),
+                      ),
+                      child: Text(
+                        '⚖ 封顶说明：$capReason',
+                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.amber, height: 1.45),
+                      ),
+                    ),
+                    if (missing.isNotEmpty) const SizedBox(height: 8),
+                  ],
+                  ...missing.take(5).map(
+                    (m) => Padding(
+                      padding: const EdgeInsets.only(bottom: 4),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('△ ', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: p.amber)),
+                          Expanded(
+                            child: Text(
+                              m,
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: p.textSecondary,
+                                height: 1.45,
+                                fontFeatures: const [FontFeature.tabularFigures()],
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ],
         ],
@@ -2492,7 +2505,8 @@ class TierPromotionRadar extends StatelessWidget {
   }
 }
 
-/// 12. 核心量化严谨度概念白话悬浮 Tooltip 徽标（PIT / DSR / Holdout 盲测 / 证据等级）。
+/// 12. 核心量化严谨度概念安静悬停提示（PIT / DSR / Holdout 盲测 / 证据等级）：
+/// 收敛为无边框轻内联文本，彻底消除满屏彩色概念气泡墙。
 class ConceptTooltip extends StatelessWidget {
   final StudioPalette p;
   final String term;
@@ -2527,8 +2541,20 @@ class ConceptTooltip extends StatelessWidget {
     return Tooltip(
       message: msg,
       preferBelow: true,
-      waitDuration: const Duration(milliseconds: 180),
-      child: MiniTag.tone(p, 'ⓘ $term', tone),
+      waitDuration: const Duration(milliseconds: 160),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      margin: const EdgeInsets.symmetric(horizontal: 16),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 2),
+        child: Text(
+          'ⓘ $term',
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.w500,
+            color: p.textMuted,
+          ),
+        ),
+      ),
     );
   }
 }

@@ -84,7 +84,7 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
     final sched = s.autoScheduler;
     final schedEnabled = s.autoSchedulerEnabled;
     final schedLastDate = '${sched['last_settled_date'] ?? ''}';
-    final schedMsg = '${sched['last_message'] ?? '已就绪 · 下个交易日 15:15 收盘后自动幂等推进活跃策略孵化'}';
+    final schedMsg = '${sched['last_message'] ?? '已就绪 · 下个交易日 15:15 自动推进孵化'}';
     final schedWebhookSent = sched['webhook_sent'] == true;
 
     return SingleChildScrollView(
@@ -116,22 +116,21 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
                       alignment: WrapAlignment.spaceBetween,
                       crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
-                        Wrap(
-                          spacing: 7,
-                          runSpacing: 4,
-                          crossAxisAlignment: WrapCrossAlignment.center,
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
                           children: [
-                            Text('交易执行与 OMS 流光总线', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: p.textPrimary)),
-                            MiniTag.tone(p, '按市场 Profile 自动适配撮合规则', 'cyan'),
+                            Text('交易执行与 OMS 总线', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: p.textPrimary)),
+                            const SizedBox(width: 6),
+                            StudioInfoTip(p: p, message: '按市场 Profile 自动适配 T+1、100 股整手、涨跌停与 ETF 免印花税撮合规则。'),
                           ],
                         ),
-                        Text('累计 ${orders.length} 笔影子撮合 · 0 废单', style: TextStyle(fontSize: 11.2, fontWeight: FontWeight.w700, color: p.emerald)),
+                        Text('累计 ${orders.length} 笔影子撮合 · 0 废单', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.emerald)),
                       ],
                     ),
                     const SizedBox(height: 11),
                     Row(
                       children: [
-                        Expanded(child: _busNode(p, '01', '安全目标权重', '承接交易宪法与风控 · 敞口 $netExpPct%', live: true)),
+                        Expanded(child: _busNode(p, '01', '安全目标权重', '风控仲裁 · 敞口 $netExpPct%', live: true)),
                         FlowingBeamSegment(color: p.cyan, trackColor: p.borderSubtle, width: 22),
                         Expanded(child: _busNode(p, '02', '市场规则拆单', '100 股/手 · 涨跌停校验', live: true)),
                         FlowingBeamSegment(color: p.cyan, trackColor: p.borderSubtle, width: 22),
@@ -139,7 +138,7 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
                         FlowingBeamSegment(color: p.emerald, trackColor: p.borderSubtle, width: 22),
                         Expanded(child: _busNode(p, '04', 'OMS 状态机', '已记录 ${orders.length} 笔 · 0 错单', live: false)),
                         FlowingBeamSegment(color: p.emerald, trackColor: p.borderSubtle, width: 22),
-                        Expanded(child: _busNode(p, '05', '账本与归因落盘', '三因子归因 · ↻ 反哺交易宪法', live: false)),
+                        Expanded(child: _busNode(p, '05', '账本与归因落盘', '三因子归因 · 反哺宪法', live: false)),
                       ],
                     ),
                   ],
@@ -186,7 +185,7 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
                                                 borderRadius: BorderRadius.circular(6),
                                                 border: Border.all(color: p.borderSubtle),
                                               ),
-                                              child: Text('↺ 重置空白', style: TextStyle(fontSize: 10.2, fontWeight: FontWeight.w600, color: p.textSecondary)),
+                                              child: Text('↺ 重置空白', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: p.textSecondary)),
                                             ),
                                           ),
                                       ],
@@ -222,10 +221,10 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Row(
-                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                                 children: [
-                                  Text('分级合规执行出口', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: p.textPrimary)),
-                                  MiniTag.tone(p, '不托管券商密码', 'muted'),
+                                  Text('分级合规执行出口', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: p.textPrimary)),
+                                  const SizedBox(width: 6),
+                                  StudioInfoTip(p: p, message: '架构物理隔离，不托管券商账号与密码。'),
                                 ],
                               ),
                               const SizedBox(height: 10),
@@ -234,8 +233,8 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
                                   final wh = s.webhookConfig;
                                   final whReady = wh['enabled'] == true && wh['configured'] == true;
                                   final whSub = whReady
-                                      ? '已配置（${s.secretStorageLabel} · ${wh['masked_url'] ?? '飞书/钉钉/企微'}）· 点击前往管理'
-                                      : '尚未配置飞书 / 钉钉 / 企业微信 Webhook · 点击前往设置页配置';
+                                      ? '已配置（${wh['masked_url'] ?? '飞书/钉钉/企微'}）· 点击管理'
+                                      : '未配置 Webhook · 点击前往设置';
                                   return _tierRow(
                                     p,
                                     title: 'L1 · 15:15 盘后孵化战报与信号卡',
@@ -251,7 +250,7 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
                               _tierRow(
                                 p,
                                 title: 'L2 · 本机影子盘全真孵化',
-                                sub: '已实测 $acceptDays/30 日 · 点击触发一笔模拟调仓记账',
+                                sub: '已实测 $acceptDays/30 日 · 点击模拟调仓',
                                 badge: acceptDays >= 30 ? '已满30日' : '孵化中',
                                 tone: acceptDays >= 30 ? 'gold' : 'cyan',
                                 borderColor: p.emeraldLine,
@@ -261,8 +260,8 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
                               _tierRow(
                                 p,
                                 title: 'L3 · 合规终端模板导出',
-                                sub: 'QMT / Ptrade / 标准 JSON（焊死 RiskGuard 熔断阀）',
-                                badge: '🔒 待验收签字',
+                                sub: 'QMT / Ptrade / JSON（含 RiskGuard 熔断阀）',
+                                badge: '🔒 待验收',
                                 tone: 'amber',
                                 borderColor: p.amberLine,
                                 bgTint: p.amberSoft.withValues(alpha: p.isDark ? 0.45 : 0.75),
@@ -285,10 +284,21 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
                                         Icon(Icons.schedule_rounded, size: 15, color: schedEnabled ? p.cyan : p.textMuted),
                                         const SizedBox(width: 6),
                                         Expanded(
-                                          child: Text(
-                                            '15:15 盘后自动孵化调度',
-                                            overflow: TextOverflow.ellipsis,
-                                            style: TextStyle(fontSize: 11.8, fontWeight: FontWeight.w800, color: p.textPrimary),
+                                          child: Row(
+                                            children: [
+                                              Flexible(
+                                                child: Text(
+                                                  '15:15 盘后自动孵化调度',
+                                                  overflow: TextOverflow.ellipsis,
+                                                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: p.textPrimary),
+                                                ),
+                                              ),
+                                              const SizedBox(width: 5),
+                                              StudioInfoTip(
+                                                p: p,
+                                                message: '应用运行期间到点自动幂等结算；关窗零后台 API 消耗，下次打开可点「🗓 盘后结算」一键补齐。',
+                                              ),
+                                            ],
                                           ),
                                         ),
                                         SizedBox(
@@ -305,16 +315,11 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
                                     const SizedBox(height: 4),
                                     Text(
                                       schedLastDate.isNotEmpty
-                                          ? '最近自动结算：$schedLastDate · ${sched['window'] ?? '工作日 15:15–15:45'}'
+                                          ? '最近结算：$schedLastDate · ${sched['window'] ?? '工作日 15:15–15:45'}'
                                           : schedMsg,
                                       maxLines: 2,
                                       overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(fontSize: 10.6, color: p.textSecondary, height: 1.4),
-                                    ),
-                                    const SizedBox(height: 3),
-                                    Text(
-                                      '透明说明：应用运行期间到点自动幂等结算；关窗后零后台 API 消耗，下次盘后打开点击顶栏「🗓 盘后结算」即可一键补齐已收盘交易日。',
-                                      style: TextStyle(fontSize: 10.0, color: p.textMuted, height: 1.36),
+                                      style: TextStyle(fontSize: 11.5, color: p.textSecondary, height: 1.4),
                                     ),
                                   ],
                                 ),
@@ -412,14 +417,14 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(step, style: TextStyle(fontSize: 10.2, fontWeight: FontWeight.w700, color: p.textMuted)),
+              Text(step, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: p.textMuted)),
               StudioDot(color: live ? p.cyan : p.emerald, size: 7, glow: true),
             ],
           ),
           const SizedBox(height: 5),
-          Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12.6, fontWeight: FontWeight.w700, color: p.textPrimary)),
+          Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12.8, fontWeight: FontWeight.w700, color: p.textPrimary)),
           const SizedBox(height: 2),
-          Text(sub, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 10.8, color: p.textSecondary)),
+          Text(sub, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11.5, color: p.textSecondary)),
         ],
       ),
     );
@@ -436,7 +441,7 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 10.8, color: p.textMuted)),
+          Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11.5, color: p.textMuted)),
           const SizedBox(height: 3),
           FittedBox(
             fit: BoxFit.scaleDown,
@@ -457,7 +462,7 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
             sub,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(fontSize: 10.8, fontWeight: FontWeight.w600, color: subColor ?? p.textSecondary, fontFeatures: const [FontFeature.tabularFigures()]),
+            style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: subColor ?? p.textSecondary, fontFeatures: const [FontFeature.tabularFigures()]),
           ),
         ],
       ),
@@ -474,6 +479,13 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
     Color? bgTint,
     required VoidCallback onTap,
   }) {
+    final badgeCol = switch (tone) {
+      'green' => p.emerald,
+      'gold' => p.gold,
+      'cyan' => p.cyan,
+      'amber' => p.amber,
+      _ => p.textSecondary,
+    };
     return InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(10),
@@ -491,14 +503,14 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(title, style: TextStyle(fontSize: 12.2, fontWeight: FontWeight.w700, color: p.textPrimary)),
+                  Text(title, style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: p.textPrimary)),
                   const SizedBox(height: 2),
-                  Text(sub, style: TextStyle(fontSize: 10.8, color: p.textSecondary)),
+                  Text(sub, style: TextStyle(fontSize: 11.5, color: p.textSecondary)),
                 ],
               ),
             ),
             const SizedBox(width: 8),
-            MiniTag.tone(p, badge, tone),
+            Text(badge, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: badgeCol)),
           ],
         ),
       ),
@@ -516,7 +528,7 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
           color: active ? p.elevated : Colors.transparent,
           borderRadius: BorderRadius.circular(6),
         ),
-        child: Text(label, style: TextStyle(fontSize: 11.8, fontWeight: FontWeight.w700, color: active ? p.textPrimary : p.textSecondary)),
+        child: Text(label, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: active ? p.textPrimary : p.textSecondary)),
       ),
     );
   }
@@ -580,7 +592,7 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
                     children: [
                       Flexible(child: Text('${pos['name'] ?? sym}', overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12.2, fontWeight: FontWeight.w700, color: p.textPrimary))),
                       const SizedBox(width: 6),
-                      Text(shortCode, style: TextStyle(fontSize: 11, color: p.textMuted)),
+                      Text(shortCode, style: TextStyle(fontSize: 11.5, color: p.textMuted)),
                     ],
                   ),
                 ),
@@ -623,20 +635,27 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
             decoration: BoxDecoration(border: Border(bottom: BorderSide(color: p.borderSubtle))),
             child: Row(
               children: [
-                Expanded(flex: 14, child: Text('${ord['ts'] ?? ord['time'] ?? '14:55:02'}', style: TextStyle(fontSize: 11.4, color: p.textMuted))),
+                Expanded(flex: 14, child: Text('${ord['ts'] ?? ord['time'] ?? '14:55:02'}', style: TextStyle(fontSize: 12, color: p.textMuted))),
                 Expanded(
                   flex: 24,
                   child: Row(
                     children: [
-                      Flexible(child: Text('${ord['name'] ?? ord['symbol'] ?? ''}', overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12.2, fontWeight: FontWeight.w700, color: p.textPrimary))),
+                      Flexible(child: Text('${ord['name'] ?? ord['symbol'] ?? ''}', overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: p.textPrimary))),
                       const SizedBox(width: 6),
                       sideTag,
                     ],
                   ),
                 ),
-                Expanded(flex: 22, child: Text('${ord['fill'] ?? ord['detail'] ?? '2.240 × 1,500 股'}', textAlign: TextAlign.right, style: TextStyle(fontSize: 11.8, color: p.textPrimary))),
-                Expanded(flex: 24, child: Text('${ord['fee'] ?? '免印花税 · 佣金 ¥5.0'}', textAlign: TextAlign.right, style: TextStyle(fontSize: 11.4, color: p.textSecondary))),
-                Expanded(flex: 16, child: Align(alignment: Alignment.centerRight, child: MiniTag.tone(p, st, st.contains('拦截') ? 'amber' : 'green'))),
+                Expanded(flex: 22, child: Text('${ord['fill'] ?? ord['detail'] ?? '2.240 × 1,500 股'}', textAlign: TextAlign.right, style: TextStyle(fontSize: 12, color: p.textPrimary))),
+                Expanded(flex: 24, child: Text('${ord['fee'] ?? '免印花税 · 佣金 ¥5.0'}', textAlign: TextAlign.right, style: TextStyle(fontSize: 12, color: p.textSecondary))),
+                Expanded(
+                  flex: 16,
+                  child: Text(
+                    st,
+                    textAlign: TextAlign.right,
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: st.contains('拦截') ? p.amber : p.emerald),
+                  ),
+                ),
               ],
             ),
           );
@@ -657,7 +676,7 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
     final execPct = ((latest?['execution_bps'] as num? ?? 0).toDouble()) / 100.0;
     final costPct = -(((latest?['cost_bps'] as num? ?? 0).toDouble()).abs()) / 100.0;
     final periodLabel = '${latest?['period'] ?? '尚无盘后归因记录'}';
-    final summaryNote = '${latest?['summary'] ?? '完成首次盘后影子孵化结算后，将按真实成交记录生成三因子归因'}';
+    final summaryNote = '${latest?['summary'] ?? '盘后影子孵化结算后将生成三因子归因'}';
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -679,22 +698,20 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Expanded(
-                    child: Text(
-                      '↻ 进化记忆回灌（自动注入 AI 策略工坊）',
-                      style: TextStyle(fontSize: 12.4, fontWeight: FontWeight.w700, color: p.isDark ? const Color(0xFFEDE9FE) : p.violet),
-                    ),
+                  Text(
+                    '↻ 进化记忆回灌',
+                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: p.isDark ? const Color(0xFFEDE9FE) : p.violet),
                   ),
-                  MiniTag.tone(p, 'SQLite FTS5', 'violet'),
+                  const SizedBox(width: 6),
+                  StudioInfoTip(p: p, message: '存入本机 SQLite FTS5 记忆库，在 AI 策略工坊自动检索避坑。'),
                 ],
               ),
               const SizedBox(height: 9),
               _loopItem(p, '最新归因', 'green', summaryNote, '已归档', p.emerald),
               const SizedBox(height: 7),
               if (s.failureMemories.isEmpty)
-                _loopItem(p, '待记录', 'muted', '暂无已沉淀的收盘复盘教训，在下方输入后会自动写入本机 FTS5 记忆库并在 AI 写策略时召回', '空库', p.textMuted)
+                _loopItem(p, '待记录', 'muted', '暂无复盘教训，在下方输入后自动写入记忆库', '空库', p.textMuted)
               else
                 ...s.failureMemories.take(4).map((m) {
                   final ts = '${m['created'] ?? ''}'.split('T').first;
@@ -753,7 +770,7 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
             child: Text(
               cols[i],
               textAlign: i >= 2 ? TextAlign.right : TextAlign.left,
-              style: TextStyle(fontSize: 10.8, fontWeight: FontWeight.w600, color: p.textMuted),
+              style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: p.textMuted),
             ),
           );
         }),
@@ -804,14 +821,21 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
           Expanded(
             child: Row(
               children: [
-                MiniTag.tone(p, badge, tone),
+                Text(
+                  badge,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
+                    color: tone == 'green' ? p.emerald : (tone == 'red' ? p.coral : p.textMuted),
+                  ),
+                ),
                 const SizedBox(width: 8),
-                Expanded(child: Text(text, style: TextStyle(fontSize: 11.8, color: p.textSecondary))),
+                Expanded(child: Text(text, style: TextStyle(fontSize: 12, color: p.textSecondary))),
               ],
             ),
           ),
           const SizedBox(width: 8),
-          Text(right, style: TextStyle(fontSize: 10.6, fontWeight: FontWeight.w600, color: rightCol)),
+          Text(right, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: rightCol)),
         ],
       ),
     );
@@ -1048,10 +1072,10 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
               setState(() => _csvIsDemoSample = false);
             }
           },
-          style: TextStyle(fontFamily: 'Consolas', fontSize: 11.2, color: p.textPrimary, height: 1.4),
+          style: TextStyle(fontFamily: 'Consolas', fontSize: 12, color: p.textPrimary, height: 1.4),
           decoration: InputDecoration(
-            hintText: '粘贴券商客户端导出的交割单 CSV（支持逗号或制表符分隔：成交日期,证券代码,证券名称,买卖标志,成交均价,成交数量,佣金,印花税）…',
-            hintStyle: TextStyle(fontSize: 11.2, color: p.textMuted),
+            hintText: '粘贴券商导出的交割单 CSV（日期,代码,名称,买卖,均价,数量,佣金,印花税）…',
+            hintStyle: TextStyle(fontSize: 12, color: p.textMuted),
             filled: true,
             fillColor: p.input,
             contentPadding: const EdgeInsets.all(10),
@@ -1080,8 +1104,8 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
                     ),
                   ),
                   Text(
-                    '上传本人券商 CSV 后才会沉淀真实归因',
-                    style: TextStyle(fontSize: 10.8, color: p.textSecondary),
+                    '上传真实 CSV 后沉淀归因',
+                    style: TextStyle(fontSize: 11.5, color: p.textSecondary),
                   ),
                 ],
               ),
@@ -1149,8 +1173,8 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
               border: Border.all(color: p.cyanLine),
             ),
             child: Text(
-              '📊 偏差归因诊断：${rep['diagnosis'] ?? '已完成交割单与影子盘逐笔核对'}',
-              style: TextStyle(fontSize: 11.6, fontWeight: FontWeight.w700, color: p.textPrimary, height: 1.45),
+              '📊 偏差诊断：${rep['diagnosis'] ?? '已完成交割单核对'}',
+              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.textPrimary, height: 1.45),
             ),
           ),
           const SizedBox(height: 10),
@@ -1196,10 +1220,10 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
                                     title,
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(fontSize: 11.4, fontWeight: FontWeight.w800, color: p.textPrimary),
+                                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: p.textPrimary),
                                   ),
                                 ),
-                                MiniTag.tone(p, '$cnt 项', hasIssue ? 'amber' : 'green'),
+                                Text('$cnt 项', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: hasIssue ? p.amber : p.emerald)),
                               ],
                             ),
                             if (summary.isNotEmpty) ...[
@@ -1208,7 +1232,7 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
                                 summary,
                                 maxLines: 2,
                                 overflow: TextOverflow.ellipsis,
-                                style: TextStyle(fontSize: 10.4, color: p.textSecondary, height: 1.38),
+                                style: TextStyle(fontSize: 11.5, color: p.textSecondary, height: 1.38),
                               ),
                             ],
                           ],
@@ -1242,15 +1266,15 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
                       children: [
                         Expanded(
                           child: Text(
-                            '📜 交易宪法修订建议（支柱 ⑤ → 支柱 ① 进化闭环）',
-                            style: TextStyle(fontSize: 12.4, fontWeight: FontWeight.w800, color: p.textPrimary),
+                            '📜 交易宪法修订建议',
+                            style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: p.textPrimary),
                           ),
                         ),
                         InkWell(
                           onTap: () => s.selectNav(4),
                           child: Text(
-                            '查看我的交易宪法 ↗',
-                            style: TextStyle(fontSize: 11.2, fontWeight: FontWeight.w700, color: p.brandAccent),
+                            '查看交易宪法 ↗',
+                            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.brandAccent),
                           ),
                         ),
                       ],
@@ -1286,7 +1310,8 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
                                   crossAxisAlignment: WrapCrossAlignment.center,
                                   children: [
                                     Text(title, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: p.textPrimary)),
-                                    if (evidence.isNotEmpty) MiniTag.tone(p, evidence, 'amber'),
+                                    if (evidence.isNotEmpty)
+                                      Text(evidence, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: p.amber)),
                                   ],
                                 ),
                                 StudioBtn(
@@ -1311,7 +1336,7 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
                             const SizedBox(height: 5),
                             Text(
                               ruleText,
-                              style: TextStyle(fontSize: 11.4, color: p.textSecondary, height: 1.45),
+                              style: TextStyle(fontSize: 12, color: p.textSecondary, height: 1.45),
                             ),
                           ],
                         ),
@@ -1342,14 +1367,14 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
                     child: Text(
                       '${r['name'] ?? r['symbol']} (${side == 'BUY' ? '买' : '卖'})',
                       overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 11.6, fontWeight: FontWeight.w700, color: side == 'BUY' ? upCol : dnCol),
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: side == 'BUY' ? upCol : dnCol),
                     ),
                   ),
                   Expanded(
                     flex: 32,
                     child: Text(
                       '实 ${r['broker_price']} vs 影 ${r['shadow_price'] ?? '--'} · ${r['broker_qty']}股',
-                      style: TextStyle(fontSize: 11, color: p.textSecondary, fontFeatures: const [FontFeature.tabularFigures()]),
+                      style: TextStyle(fontSize: 11.5, color: p.textSecondary, fontFeatures: const [FontFeature.tabularFigures()]),
                     ),
                   ),
                   Expanded(
@@ -1358,7 +1383,7 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
                       slip != null ? '${slip >= 0 ? '+' : ''}${slip.toStringAsFixed(1)} bps' : '无影子单',
                       textAlign: TextAlign.right,
                       style: TextStyle(
-                        fontSize: 11.4,
+                        fontSize: 12,
                         fontWeight: FontWeight.w800,
                         color: slip == null ? p.textMuted : (slip > 12 ? p.coral : p.emerald),
                         fontFeatures: const [FontFeature.tabularFigures()],
@@ -1366,10 +1391,9 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
                     ),
                   ),
                   const SizedBox(width: 8),
-                  MiniTag.tone(
-                    p,
+                  Text(
                     st == 'matched' ? '✓ 对齐' : (st == 'qty_mismatch' ? '△ 股数差' : '未匹配'),
-                    st == 'matched' ? 'green' : 'amber',
+                    style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: st == 'matched' ? p.emerald : p.amber),
                   ),
                 ],
               ),
@@ -1381,8 +1405,8 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
               child: TextButton(
                 onPressed: () => setState(() => _expandAllReconcileRows = !_expandAllReconcileRows),
                 child: Text(
-                  _expandAllReconcileRows ? '收起明细（仅看前 8 笔）' : '展开全部 ${rows.length} 笔交割单明细 ▾',
-                  style: TextStyle(fontSize: 11.4, fontWeight: FontWeight.w700, color: p.cyan),
+                  _expandAllReconcileRows ? '收起明细（仅看前 8 笔）' : '展开全部 ${rows.length} 笔明细 ▾',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.cyan),
                 ),
               ),
             ),
@@ -1413,7 +1437,7 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   Text('🔒 实盘隔离状态、风险提示与持牌终端衔接说明', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: p.textPrimary)),
-                  MiniTag.tone(p, '空气隔离 · 密码零托管', 'amber'),
+                  Text('空气隔离 · 密码零托管', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.amber)),
                 ],
               ),
             ),
@@ -1445,8 +1469,7 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
                         children: [
                           PulsingBeacon(color: p.coral, size: 6.5),
                           Text('当前状态：🔒 实盘直连已永久物理锁死', style: TextStyle(fontSize: 12.6, fontWeight: FontWeight.w900, color: p.coral)),
-                          MiniTag.tone(p, '运行模式：本机影子盘 + L1 通知', 'amber'),
-                          MiniTag.tone(p, '风控档位：$gearName', 'green'),
+                          Text('本机影子盘 + L1 · 风控：$gearName', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.textSecondary)),
                         ],
                       ),
                       const SizedBox(height: 9),
@@ -1514,7 +1537,7 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
                   ),
                   child: Text(
                     '🔒 为何不支持在 Studio 内填入券商密码自动下单？—— 开源工作台应把资金控制权留给您本人与持牌券商官方终端，从架构根源杜绝密钥泄露与无风控失控下单风险。本说明按行业常见合规实践整理，不构成正式法律意见。',
-                    style: TextStyle(fontSize: 10.8, color: p.textSecondary, height: 1.45),
+                    style: TextStyle(fontSize: 11.5, color: p.textSecondary, height: 1.45),
                   ),
                 ),
               ],
@@ -1534,7 +1557,7 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
       child: Text(
         text,
         style: TextStyle(
-          fontSize: 11.4,
+          fontSize: 12,
           color: p.isDark ? const Color(0xFFFFE4E6) : p.textPrimary,
           height: 1.45,
         ),
@@ -1571,11 +1594,11 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     MiniTag.tone(p, badge, tone),
-                    Text(title, style: TextStyle(fontSize: 12.2, fontWeight: FontWeight.w800, color: p.textPrimary)),
+                    Text(title, style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: p.textPrimary)),
                   ],
                 ),
                 const SizedBox(height: 5),
-                Text(desc, style: TextStyle(fontSize: 11.2, color: p.textSecondary, height: 1.45)),
+                Text(desc, style: TextStyle(fontSize: 12, color: p.textSecondary, height: 1.45)),
               ],
             ),
           ),

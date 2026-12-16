@@ -71,15 +71,6 @@ bars = client.bars("XSHG:510300", start="2023-01-01", adjustment="forward")''';
     return trimmed.length > 10 ? trimmed.substring(0, 10) : trimmed;
   }
 
-  String _freqLabel(String code) {
-    return switch (code) {
-      'intraday' => '高频',
-      'basic' || 'capital' => '中频',
-      'index_sector' || 'fund' => '常规',
-      _ => '低频',
-    };
-  }
-
   @override
   Widget build(BuildContext context) {
     final s = widget.store;
@@ -100,14 +91,14 @@ bars = client.bars("XSHG:510300", start="2023-01-01", adjustment="forward")''';
     final matrixItems = rawModules.isNotEmpty
         ? rawModules
         : <JsonMap>[
-            {'code': 'basic', 'tag': 'BASIC', 'name': '基础行情', 'ops': 27, 'free_included': true, 'tier_label': '免费版含', 'price_hint': '免费版含 · 公开白名单免 Key', 'unlocked': true, 'enabled': true, 'desc': '显式前/后/不复权日线、证券基础资料、停复牌与交易日历'},
-            {'code': 'financial', 'tag': 'FIN', 'name': '财务与基本面', 'ops': 41, 'free_included': false, 'tier_label': '标准模块', 'price_hint': '按需订阅解锁（实时资费见官网）', 'unlocked': false, 'enabled': false, 'desc': '资产负债/利润/现金流三表与公告披露日 PIT 无前视对齐'},
-            {'code': 'index_sector', 'tag': 'IDX', 'name': '指数与板块', 'ops': 35, 'free_included': false, 'tier_label': '标准模块', 'price_hint': '按需订阅解锁（实时资费见官网）', 'unlocked': false, 'enabled': false, 'desc': '宽基指数历史成分权重、申万 SW2021 行业与概念板块'},
-            {'code': 'capital', 'tag': 'CAP', 'name': '资金与交易', 'ops': 14, 'free_included': false, 'tier_label': '标准模块', 'price_hint': '按需订阅解锁（实时资费见官网）', 'unlocked': false, 'enabled': false, 'desc': '个股/行业/概念资金流向、融资融券、龙虎榜与股东筹码'},
-            {'code': 'valuation', 'tag': 'VAL', 'name': '估值与因子', 'ops': 12, 'free_included': false, 'tier_label': '标准模块', 'price_hint': '按需订阅解锁（实时资费见官网）', 'unlocked': false, 'enabled': false, 'desc': 'PE-TTM / PB / PS / 股息率历史分位与波动率风格因子'},
-            {'code': 'fund', 'tag': 'FUND', 'name': '基金与 ETF', 'ops': 50, 'free_included': false, 'tier_label': '标准模块', 'price_hint': '按需订阅解锁（实时资费见官网）', 'unlocked': false, 'enabled': false, 'desc': '公募基金与场内 ETF 净值、份额、折溢价及重仓明细'},
-            {'code': 'research', 'tag': 'RES', 'name': '一致预期与评级', 'ops': 10, 'free_included': false, 'tier_label': '进阶模块', 'price_hint': '按需订阅解锁（实时资费见官网）', 'unlocked': false, 'enabled': false, 'desc': '卖方一致预期、盈利预测与机构调研纪要'},
-            {'code': 'intraday', 'tag': 'INTRA', 'name': '日内分时行情', 'ops': 8, 'free_included': false, 'tier_label': '进阶模块', 'price_hint': '按需订阅解锁（实时资费见官网）', 'unlocked': false, 'enabled': false, 'desc': '分钟级价格快照与日内成交量额，支持日内风控监控'},
+            {'code': 'basic', 'tag': 'BASIC', 'name': '基础行情', 'ops': 27, 'free_included': true, 'tier_label': '免费版含', 'price_hint': '免费版含 · 白名单免 Key', 'unlocked': true, 'enabled': true, 'desc': '前/后/不复权日线、停复牌与日历'},
+            {'code': 'financial', 'tag': 'FIN', 'name': '财务与基本面', 'ops': 41, 'free_included': false, 'tier_label': '标准模块', 'price_hint': '按需订阅解锁', 'unlocked': false, 'enabled': false, 'desc': '三表财务与公告日 PIT 对齐'},
+            {'code': 'index_sector', 'tag': 'IDX', 'name': '指数与板块', 'ops': 35, 'free_included': false, 'tier_label': '标准模块', 'price_hint': '按需订阅解锁', 'unlocked': false, 'enabled': false, 'desc': '宽基权重与申万 SW2021 板块'},
+            {'code': 'capital', 'tag': 'CAP', 'name': '资金与交易', 'ops': 14, 'free_included': false, 'tier_label': '标准模块', 'price_hint': '按需订阅解锁', 'unlocked': false, 'enabled': false, 'desc': '个股/板块资金流、两融与龙虎榜'},
+            {'code': 'valuation', 'tag': 'VAL', 'name': '估值与因子', 'ops': 12, 'free_included': false, 'tier_label': '标准模块', 'price_hint': '按需订阅解锁', 'unlocked': false, 'enabled': false, 'desc': 'PE/PB/股息率分位与波动率因子'},
+            {'code': 'fund', 'tag': 'FUND', 'name': '基金与 ETF', 'ops': 50, 'free_included': false, 'tier_label': '标准模块', 'price_hint': '按需订阅解锁', 'unlocked': false, 'enabled': false, 'desc': '公募与 ETF 净值、折溢价及重仓'},
+            {'code': 'research', 'tag': 'RES', 'name': '一致预期与评级', 'ops': 10, 'free_included': false, 'tier_label': '进阶模块', 'price_hint': '按需订阅解锁', 'unlocked': false, 'enabled': false, 'desc': '一致预期、盈利预测与调研纪要'},
+            {'code': 'intraday', 'tag': 'INTRA', 'name': '日内分时行情', 'ops': 8, 'free_included': false, 'tier_label': '进阶模块', 'price_hint': '按需订阅解锁', 'unlocked': false, 'enabled': false, 'desc': '分钟级快照与日内成交量额'},
           ];
 
     final ds = s.datasourceHealth;
@@ -148,11 +139,11 @@ bars = client.bars("XSHG:510300", start="2023-01-01", adjustment="forward")''';
         : (isRunning
             ? '正在连接 SparkData 采集并规范化入库…'
             : (isCruise
-                ? 'A 股交易时段按频待命（零额度 · 点「立即同步」真采集） · 最近 $lastSyncShort'
-                : '非交易时段自动静默（零耗电 · 需采集点「立即同步」） · 最近 $lastSyncShort'));
+                ? '盘中待命 · 最近 $lastSyncShort'
+                : '休市静默 · 最近 $lastSyncShort'));
 
     return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(20, 14, 20, 22),
+      padding: const EdgeInsets.fromLTRB(22, 16, 22, 24),
       child: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 1400),
@@ -166,7 +157,7 @@ bars = client.bars("XSHG:510300", start="2023-01-01", adjustment="forward")''';
                     flex: 100,
                     child: StudioPanel(
                       p: p,
-                      padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 12),
+                      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
                       child: Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
@@ -175,25 +166,28 @@ bars = client.bars("XSHG:510300", start="2023-01-01", adjustment="forward")''';
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Wrap(
-                                  spacing: 8,
+                                  spacing: 6,
                                   runSpacing: 4,
                                   crossAxisAlignment: WrapCrossAlignment.center,
                                   children: [
-                                    Text('全局标的池增量缓存', style: TextStyle(fontSize: 13.6, fontWeight: FontWeight.w700, color: p.textPrimary)),
-                                    MiniTag.tone(p, '${s.symbolPool.length} 只同步', 'green'),
+                                    Text('全局标的池增量缓存', style: StudioType.card(p)),
+                                    MiniTag.tone(p, '${s.symbolPool.length} 只', 'green'),
+                                    StudioInfoTip(
+                                      p: p,
+                                      message: '本地 SQLite 复权切片缓存，反复回测零额度消耗，支持 CSV 离线对账与 Python SDK 复用。',
+                                    ),
                                   ],
                                 ),
                                 const SizedBox(height: 4),
                                 Text(
-                                  '本地 SQLite 复权切片 · 反复回测零额度消耗 · 支持交割单 CSV 离线对账与 Python SDK 导出',
+                                  'SQLite 增量落盘 · 反复回测零耗额',
                                   overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(fontSize: 11.4, color: p.textSecondary),
+                                  style: StudioType.muted(p),
                                 ),
                               ],
                             ),
                           ),
                           const SizedBox(width: 12),
-                          // 醒目化「🎯 管理标的池 ›」按钮（与右侧主视觉按钮拉齐）
                           StudioBtn(
                             p: p,
                             label: '🎯 管理标的池 ›',
@@ -205,11 +199,11 @@ bars = client.bars("XSHG:510300", start="2023-01-01", adjustment="forward")''';
                       ),
                     ),
                   ),
-                  const SizedBox(width: 12),
+                  const SizedBox(width: 14),
                   Expanded(
                     flex: 100,
                     child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 12),
+                      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
                       decoration: BoxDecoration(
                         gradient: LinearGradient(
                           begin: Alignment.topLeft,
@@ -235,10 +229,10 @@ bars = client.bars("XSHG:510300", start="2023-01-01", adjustment="forward")''';
                                     isRunning || isFault || isCruise
                                         ? PulsingBeacon(color: dsColor, size: 7)
                                         : StudioDot(color: dsColor, size: 7),
-                                    Text('SparkData 官方数据总线', style: TextStyle(fontSize: 13.6, fontWeight: FontWeight.w700, color: p.textPrimary)),
+                                    Text('SparkData 官方数据总线', style: StudioType.card(p)),
                                     MiniTag.tone(
                                       p,
-                                      isRunning ? '⚡ 正在核验数据源…' : '${ds['label']}',
+                                      isRunning ? '核验中…' : '${ds['label']}',
                                       isRunning ? 'cyan' : dsTone,
                                     ),
                                   ],
@@ -247,12 +241,12 @@ bars = client.bars("XSHG:510300", start="2023-01-01", adjustment="forward")''';
                                 Text(
                                   '${ds['detail']}',
                                   overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(fontSize: 11.4, color: dsTone == 'red' ? p.coral : p.textSecondary),
+                                  style: TextStyle(fontSize: 12, color: dsTone == 'red' ? p.coral : p.textSecondary),
                                 ),
                               ],
                             ),
                           ),
-                          const SizedBox(width: 8),
+                          const SizedBox(width: 10),
                           StudioBtn(
                             p: p,
                             label: s.isMarketAuthenticated ? '⚙ 账号与订阅 ↗' : '⚡ 一键登录 SparkData',
@@ -268,11 +262,11 @@ bars = client.bars("XSHG:510300", start="2023-01-01", adjustment="forward")''';
                   ),
                 ],
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 14),
 
-              // ==================== 第 2 段：8 大数据原料卡只读遥测 + 5 态光缆与 3D 齿轮 + 落盘双舱 ====================
+              // ==================== 第 2 段：8 大数据原料卡只读遥测 + 光缆 + 落盘双舱 ====================
               Container(
-                padding: const EdgeInsets.fromLTRB(17, 13, 17, 16),
+                padding: const EdgeInsets.fromLTRB(18, 15, 18, 16),
                 decoration: BoxDecoration(
                   gradient: RadialGradient(
                     center: const Alignment(0, 0.04),
@@ -295,10 +289,10 @@ bars = client.bars("XSHG:510300", start="2023-01-01", adjustment="forward")''';
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    // 顶条：严格呈现「静默（绿）/ 运行（绿）/ 故障（红）」真实状态栏 + 计数 + 同步按钮
+                    // 顶条：状态 + 简洁计数 + 立即同步
                     Container(
-                      padding: const EdgeInsets.only(bottom: 11),
-                      margin: const EdgeInsets.only(bottom: 12),
+                      padding: const EdgeInsets.only(bottom: 12),
+                      margin: const EdgeInsets.only(bottom: 13),
                       decoration: BoxDecoration(border: Border(bottom: BorderSide(color: p.borderSubtle))),
                       child: Wrap(
                         spacing: 12,
@@ -327,12 +321,12 @@ bars = client.bars("XSHG:510300", start="2023-01-01", adjustment="forward")''';
                                     const SizedBox(width: 6),
                                     Text(
                                       statusWord,
-                                      style: TextStyle(fontSize: 12.6, fontWeight: FontWeight.w800, color: statusColor),
+                                      style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: statusColor),
                                     ),
                                     const SizedBox(width: 6),
                                     Text(
                                       statusDesc,
-                                      style: TextStyle(fontSize: 11.4, fontWeight: FontWeight.w500, color: isFault ? p.coral : p.textSecondary),
+                                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: isFault ? p.coral : p.textSecondary),
                                     ),
                                   ],
                                 ),
@@ -341,37 +335,27 @@ bars = client.bars("XSHG:510300", start="2023-01-01", adjustment="forward")''';
                               _lampCount(p, p.amber, '$lockedCount', '未开通'),
                               if (isFault)
                                 _lampCount(p, p.coral, '${failedSet.isEmpty ? enabledCount : failedSet.length}', '故障'),
-                              MiniTag.tone(
-                                p,
-                                catalogSource == 'live_catalog' ? '现网目录实时对齐' : '现网口径内置对齐',
-                                'muted',
+                              StudioInfoTip(
+                                p: p,
+                                message: '目录口径：${catalogSource == 'live_catalog' ? '现网目录实时对齐' : '现网口径内置对齐'}。左侧为 8 路只读遥测，启停模块请在下方「SparkData 数据原料卡」操作。',
                               ),
                             ],
                           ),
-                          Wrap(
-                            spacing: 8,
-                            runSpacing: 6,
-                            crossAxisAlignment: WrapCrossAlignment.center,
-                            children: [
-                              Text('左侧 8 路只读遥测 · 下方「SparkData 数据原料卡」启停', style: TextStyle(fontSize: 11, color: p.textMuted)),
-                              StudioBtn(
-                                p: p,
-                                label: isRunning ? '传输中...' : '⚡ 立即同步',
-                                variant: isFault ? 'coral' : 'cta',
-                                padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5.5),
-                                onTap: s.busy ? null : () => s.syncDataHub(),
-                              ),
-                            ],
+                          StudioBtn(
+                            p: p,
+                            label: isRunning ? '传输中...' : '⚡ 立即同步',
+                            variant: isFault ? 'coral' : 'cta',
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6.5),
+                            onTap: s.busy ? null : () => s.syncDataHub(),
                           ),
                         ],
                       ),
                     ),
 
-                    // 真实传输故障告警条（仅真实传输失败时展示）
                     if (isFault)
                       Container(
                         margin: const EdgeInsets.only(bottom: 12),
-                        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
+                        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
                         decoration: BoxDecoration(
                           color: p.coralSoft,
                           borderRadius: BorderRadius.circular(10),
@@ -382,8 +366,8 @@ bars = client.bars("XSHG:510300", start="2023-01-01", adjustment="forward")''';
                           children: [
                             Expanded(
                               child: Text(
-                                '🚨 数据传输故障：${s.dataHubError.isEmpty ? 'SparkData 数据源连接或鉴权异常，已自动保留本地快照保护。' : s.dataHubError}',
-                                style: TextStyle(fontSize: 12.2, fontWeight: FontWeight.w600, color: p.isDark ? const Color(0xFFFFE4E6) : p.coral),
+                                '🚨 数据传输故障：${s.dataHubError.isEmpty ? '数据源连接异常，已切换本地快照保护。' : s.dataHubError}',
+                                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: p.isDark ? const Color(0xFFFFE4E6) : p.coral),
                               ),
                             ),
                             const SizedBox(width: 10),
@@ -392,8 +376,8 @@ bars = client.bars("XSHG:510300", start="2023-01-01", adjustment="forward")''';
                               children: [
                                 StudioBtn(
                                   p: p,
-                                  label: '⚙ 检查 API Key',
-                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4.5),
+                                  label: '⚙ 检查认证',
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                                   onTap: () => s.selectNav(7),
                                 ),
                                 const SizedBox(width: 7),
@@ -401,7 +385,7 @@ bars = client.bars("XSHG:510300", start="2023-01-01", adjustment="forward")''';
                                   p: p,
                                   label: '⚡ 重试同步',
                                   variant: 'cta',
-                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4.5),
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                                   onTap: s.busy ? null : () => s.syncDataHub(),
                                 ),
                               ],
@@ -410,15 +394,14 @@ bars = client.bars("XSHG:510300", start="2023-01-01", adjustment="forward")''';
                         ),
                       ),
 
-                    // 核心三段 468px 固定高度流水线（左 全量 8 张只读原料卡 ｜ 中 5 态玻璃光缆 + 3D 齿轮 ｜ 右 双落盘舱）
+                    // 核心三段 468px 固定高度流水线
                     SizedBox(
                       height: 468,
                       child: Row(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          // 列 1：全部 8 大数据原料卡只读遥测（严禁人工点击干涉状态）
                           SizedBox(
-                            width: 264,
+                            width: 268,
                             child: Column(
                               children: List.generate(matrixItems.length, (i) {
                                 final m = matrixItems[i];
@@ -455,27 +438,14 @@ bars = client.bars("XSHG:510300", start="2023-01-01", adjustment="forward")''';
                                         : (chCruise
                                             ? '巡航'
                                             : (chIdle ? '静默' : (chDisabled ? '已停用' : '未开通'))));
-                                final subText = chFault
-                                    ? '传输异常 · 本地快照保护'
-                                    : (chRunning
-                                        ? '正在采集 SparkData 数据…'
-                                        : (chCruise
-                                            ? '盘中${_freqLabel(code)}待命 · $lastSyncShort'
-                                            : (chIdle
-                                                ? (m['free_included'] == true
-                                                    ? '免费版休市待命 · $lastSyncShort'
-                                                    : '休市待命 · $lastSyncShort')
-                                                : (chDisabled
-                                                    ? '已开通 · 下方已停用采集'
-                                                    : '🔒 需登录 / 订阅开通'))));
 
                                 return Expanded(
                                   child: Padding(
                                     padding: EdgeInsets.only(bottom: i == matrixItems.length - 1 ? 0 : 6),
                                     child: Opacity(
-                                      opacity: chLocked ? 0.80 : (chDisabled ? 0.72 : 1.0),
+                                      opacity: chLocked ? 0.82 : (chDisabled ? 0.72 : 1.0),
                                       child: Container(
-                                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                                        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
                                         decoration: BoxDecoration(
                                           color: bgCol,
                                           borderRadius: BorderRadius.circular(9),
@@ -488,43 +458,26 @@ bars = client.bars("XSHG:510300", start="2023-01-01", adjustment="forward")''';
                                                 : StudioDot(color: dotCol, size: 6.5),
                                             const SizedBox(width: 8),
                                             Expanded(
-                                              child: Column(
-                                                mainAxisAlignment: MainAxisAlignment.center,
-                                                crossAxisAlignment: CrossAxisAlignment.start,
-                                                children: [
-                                                  Text(
-                                                    '${m['name'] ?? ''}',
-                                                    maxLines: 1,
-                                                    overflow: TextOverflow.ellipsis,
-                                                    style: TextStyle(fontSize: 11.8, fontWeight: FontWeight.w700, color: p.textPrimary),
-                                                  ),
-                                                  const SizedBox(height: 1),
-                                                  Text(
-                                                    subText,
-                                                    maxLines: 1,
-                                                    overflow: TextOverflow.ellipsis,
-                                                    style: TextStyle(
-                                                      fontSize: 9.9,
-                                                      color: chFault ? p.coral : (chLocked ? (p.isDark ? const Color(0xFFFDE68A) : p.gold) : p.textSecondary),
-                                                    ),
-                                                  ),
-                                                ],
+                                              child: Text(
+                                                '${m['name'] ?? ''}',
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: p.textPrimary),
                                               ),
                                             ),
                                             const SizedBox(width: 6),
-                                            Column(
-                                              mainAxisAlignment: MainAxisAlignment.center,
-                                              crossAxisAlignment: CrossAxisAlignment.end,
-                                              children: [
-                                                Text(
-                                                  stateLabel,
-                                                  style: TextStyle(fontSize: 10.4, fontWeight: FontWeight.w800, color: dotCol),
-                                                ),
-                                                Text(
-                                                  '${m['ops'] ?? 0} 接口',
-                                                  style: TextStyle(fontSize: 9.6, color: p.textMuted, fontFeatures: const [FontFeature.tabularFigures()]),
-                                                ),
-                                              ],
+                                            Text(
+                                              stateLabel,
+                                              style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: dotCol),
+                                            ),
+                                            const SizedBox(width: 6),
+                                            Text(
+                                              '${m['ops'] ?? 0}',
+                                              style: TextStyle(
+                                                fontSize: 11.5,
+                                                color: p.textMuted,
+                                                fontFeatures: const [FontFeature.tabularFigures()],
+                                              ),
                                             ),
                                           ],
                                         ),
@@ -536,7 +489,6 @@ bars = client.bars("XSHG:510300", start="2023-01-01", adjustment="forward")''';
                             ),
                           ),
 
-                          // 列 2+3+4：8 路 5 态透明玻璃导管 + 3D 透视三齿轮 + 底部极简状态 HUD
                           Expanded(
                             child: Stack(
                               clipBehavior: Clip.none,
@@ -554,7 +506,7 @@ bars = client.bars("XSHG:510300", start="2023-01-01", adjustment="forward")''';
                                   child: Container(
                                     width: 266,
                                     margin: const EdgeInsets.only(bottom: 8),
-                                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                                    padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
                                     decoration: BoxDecoration(
                                       color: p.elevated.withValues(alpha: 0.96),
                                       borderRadius: BorderRadius.circular(11),
@@ -575,14 +527,14 @@ bars = client.bars("XSHG:510300", start="2023-01-01", adjustment="forward")''';
                                             Flexible(
                                               child: Text(
                                                 isFault
-                                                    ? '故障 · 传输受阻（快照保护）'
+                                                    ? '故障 · 快照保护'
                                                     : (isRunning
-                                                        ? '运行 · 数据实时采集传输中'
-                                                        : (isCruise ? '盘中巡航 · 零额度按频待命' : '休市静默 · 链路健康待命')),
+                                                        ? '实时采集传输中'
+                                                        : (isCruise ? '盘中巡航 · 待命' : '休市静默 · 正常')),
                                                 maxLines: 1,
                                                 overflow: TextOverflow.ellipsis,
                                                 style: TextStyle(
-                                                  fontSize: 11.6,
+                                                  fontSize: 12,
                                                   fontWeight: FontWeight.w700,
                                                   color: statusColor,
                                                 ),
@@ -590,17 +542,12 @@ bars = client.bars("XSHG:510300", start="2023-01-01", adjustment="forward")''';
                                             ),
                                           ],
                                         ),
-                                        const SizedBox(height: 2),
-                                        Text('AI-Ready 数据加工枢纽', style: TextStyle(fontSize: 12.6, fontWeight: FontWeight.w700, color: p.textPrimary)),
-                                        const SizedBox(height: 5),
-                                        Wrap(
-                                          spacing: 5,
-                                          alignment: WrapAlignment.center,
-                                          children: [
-                                            MiniTag.tone(p, '规范 Schema', 'muted'),
-                                            MiniTag.tone(p, '双轨复权', 'muted'),
-                                            MiniTag.tone(p, 'PIT 对齐', 'muted'),
-                                          ],
+                                        const SizedBox(height: 3),
+                                        Text('AI-Ready 数据加工枢纽', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: p.textPrimary)),
+                                        const SizedBox(height: 3),
+                                        Text(
+                                          '规范 Schema · 双轨复权 · PIT',
+                                          style: TextStyle(fontSize: 11.5, color: p.textMuted),
                                         ),
                                       ],
                                     ),
@@ -610,7 +557,6 @@ bars = client.bars("XSHG:510300", start="2023-01-01", adjustment="forward")''';
                             ),
                           ),
 
-                          // 列 5：受三态真实控制的双落盘舱
                           SizedBox(
                             width: 248,
                             child: Column(
@@ -621,13 +567,13 @@ bars = client.bars("XSHG:510300", start="2023-01-01", adjustment="forward")''';
                                     hubState: hubState,
                                     title: '本机黄金库',
                                     kind: 'SQLite · WAL',
-                                    badgeText: isFault ? '快照保护' : (isRunning ? '灌入写入' : (isCruise ? '盘中就绪' : '静默就绪')),
+                                    badgeText: isFault ? '快照保护' : (isRunning ? '写入中' : '就绪'),
                                     badgeTone: isFault ? 'amber' : 'green',
                                     bigNum: rowsCached,
-                                    bigUnit: '条本地缓存与记录',
+                                    bigUnit: '条本地缓存',
                                     rightMeta: dbSizeLabel,
-                                    footLeft: '本地回测直读',
-                                    footRight: '0 额度重复扣费',
+                                    footLeft: '回测直读',
+                                    footRight: '0 重复扣费',
                                     accent: isFault ? p.amber : p.emerald,
                                     softBg: isFault ? p.amberSoft : p.emeraldSoft,
                                     border: isFault ? p.amberLine : p.emeraldLine,
@@ -641,13 +587,13 @@ bars = client.bars("XSHG:510300", start="2023-01-01", adjustment="forward")''';
                                     hubState: hubState,
                                     title: 'AI 摘要切片',
                                     kind: 'Intake Packet',
-                                    badgeText: isFault ? '沿用快照' : (isRunning ? '切片生成中' : (isCruise ? '盘中待命' : '静默待命')),
+                                    badgeText: isFault ? '快照' : (isRunning ? '生成中' : '待命'),
                                     badgeTone: isFault ? 'amber' : 'violet',
                                     bigNum: intakeSchemaKb,
                                     bigUnit: 'KB Schema',
                                     rightMeta: '',
                                     footLeft: '零原始 K 线入模',
-                                    footRight: '直供 AI 研究室',
+                                    footRight: '直供投研与工坊',
                                     accent: isFault ? p.amber : (p.isDark ? const Color(0xFFA78BFA) : p.brandAccent),
                                     softBg: isFault ? p.amberSoft : (p.isDark ? p.violetSoft : p.cyanSoft),
                                     border: isFault ? p.amberLine : (p.isDark ? p.violetLine : p.cyanLine),
@@ -663,9 +609,9 @@ bars = client.bars("XSHG:510300", start="2023-01-01", adjustment="forward")''';
                   ],
                 ),
               ),
-              const SizedBox(height: 14),
+              const SizedBox(height: 16),
 
-              // ==================== 第 3 段：左 64% SparkData 数据原料卡（唯一操作控制面）｜ 右 36% Python SDK ====================
+              // ==================== 第 3 段：左 64% SparkData 数据原料卡 ｜ 右 36% Python SDK ====================
               Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -673,38 +619,22 @@ bars = client.bars("XSHG:510300", start="2023-01-01", adjustment="forward")''';
                     flex: 156,
                     child: StudioPanel(
                       p: p,
-                      padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+                      padding: const EdgeInsets.all(18),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Wrap(
-                            spacing: 8,
-                            runSpacing: 6,
-                            alignment: WrapAlignment.spaceBetween,
-                            crossAxisAlignment: WrapCrossAlignment.center,
-                            children: [
-                              Wrap(
-                                spacing: 8,
-                                runSpacing: 4,
-                                crossAxisAlignment: WrapCrossAlignment.center,
-                                children: [
-                                  Text('SparkData 数据原料卡', style: TextStyle(fontSize: 14.2, fontWeight: FontWeight.w800, color: p.textPrimary)),
-                                  MiniTag.tone(p, '现网已上线 $totalMod 大模块 / $totalOps 在售接口', 'cyan'),
-                                ],
-                              ),
-                              MiniTag.tone(
-                                p,
-                                '$enabledCount/$totalMod 已点亮接入左侧光缆',
-                                enabledCount == totalMod ? 'green' : 'amber',
+                          StudioSectionHeader(
+                            p: p,
+                            title: 'SparkData 数据原料卡',
+                            infoTip: '与 SparkData $totalMod 模块同步，点击切换',
+                            badges: [
+                              Text(
+                                '$enabledCount/$totalMod 已点亮 · $totalOps 接口',
+                                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: enabledCount == totalMod ? p.emerald : p.amber),
                               ),
                             ],
                           ),
-                          const SizedBox(height: 5),
-                          Text(
-                            '与 SparkData 现网产品模块 1:1 实时同步；点击下方原料卡即可点亮或停用上方光缆（未开通付费模块点击后可一键登录或直达官网按需订阅，买完切回自动点亮）。',
-                            style: TextStyle(fontSize: 11.4, color: p.textSecondary),
-                          ),
-                          const SizedBox(height: 12),
+                          const SizedBox(height: 14),
                           LayoutBuilder(
                             builder: (ctx, box) {
                               final cols = box.maxWidth < 480 ? 2 : (box.maxWidth < 700 ? 3 : 4);
@@ -714,166 +644,149 @@ bars = client.bars("XSHG:510300", start="2023-01-01", adjustment="forward")''';
                                 itemCount: matrixItems.length,
                                 gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                                   crossAxisCount: cols,
-                                  crossAxisSpacing: 10,
-                                  mainAxisSpacing: 10,
-                                  mainAxisExtent: 142,
+                                  crossAxisSpacing: 11,
+                                  mainAxisSpacing: 11,
+                                  mainAxisExtent: 146,
                                 ),
                                 itemBuilder: (context, idx) {
                                   final m = matrixItems[idx];
                                   final code = '${m['code'] ?? ''}';
                                   final name = '${m['name'] ?? ''}';
                                   final ops = '${m['ops'] ?? 0}';
-                                  final tier = '${m['tier_label'] ?? (m['free_included'] == true ? '免费版含' : '标准模块')}';
                                   final unlocked = m['unlocked'] == true;
                                   final enabled = m['enabled'] == true;
                                   final desc = '${m['desc'] ?? ''}';
 
-                                  return Container(
-                                    padding: const EdgeInsets.fromLTRB(11, 10, 11, 9),
-                                    decoration: BoxDecoration(
-                                      color: enabled ? p.emeraldSoft.withValues(alpha: p.isDark ? 0.55 : 0.72) : p.elevated,
-                                      borderRadius: BorderRadius.circular(11),
-                                      border: Border.all(
-                                        color: enabled
-                                            ? p.emeraldLine
-                                            : (unlocked ? p.cyanLine : p.borderSubtle),
-                                        width: enabled ? 1.25 : 1.0,
+                                  return Tooltip(
+                                    message: desc.isNotEmpty ? '$name（$ops 接口）：$desc' : '$name（$ops 接口）',
+                                    waitDuration: const Duration(milliseconds: 350),
+                                    child: Container(
+                                      padding: const EdgeInsets.fromLTRB(13, 12, 13, 11),
+                                      decoration: BoxDecoration(
+                                        color: enabled ? p.emeraldSoft.withValues(alpha: p.isDark ? 0.55 : 0.72) : p.elevated,
+                                        borderRadius: BorderRadius.circular(11),
+                                        border: Border.all(
+                                          color: enabled
+                                              ? p.emeraldLine
+                                              : (unlocked ? p.cyanLine : p.borderSubtle),
+                                          width: enabled ? 1.25 : 1.0,
+                                        ),
                                       ),
-                                    ),
-                                    child: Column(
-                                      crossAxisAlignment: CrossAxisAlignment.start,
-                                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                      children: [
-                                        Row(
-                                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                          children: [
-                                            Flexible(
-                                              child: Text(
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                        children: [
+                                          Row(
+                                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                            children: [
+                                              Text(
                                                 '$ops 接口',
-                                                overflow: TextOverflow.ellipsis,
                                                 style: TextStyle(
-                                                  fontSize: 10.6,
-                                                  fontWeight: FontWeight.w800,
-                                                  color: p.textSecondary,
+                                                  fontSize: 11.5,
+                                                  fontWeight: FontWeight.w700,
+                                                  color: p.textMuted,
                                                   fontFeatures: const [FontFeature.tabularFigures()],
                                                 ),
                                               ),
-                                            ),
-                                            const SizedBox(width: 4),
-                                            MiniTag.tone(
-                                              p,
-                                              enabled ? '✓ 采集中' : (unlocked ? '可点亮' : '🔒 未开通'),
-                                              enabled ? 'green' : (unlocked ? 'cyan' : 'amber'),
-                                            ),
-                                          ],
-                                        ),
-                                    Column(
-                                      crossAxisAlignment: CrossAxisAlignment.start,
-                                      children: [
-                                        Row(
-                                          children: [
-                                            Expanded(
-                                              child: Text(
+                                              MiniTag.tone(
+                                                p,
+                                                enabled ? '✓ 采集中' : (unlocked ? '可点亮' : '未开通'),
+                                                enabled ? 'green' : (unlocked ? 'cyan' : 'amber'),
+                                              ),
+                                            ],
+                                          ),
+                                          Column(
+                                            crossAxisAlignment: CrossAxisAlignment.start,
+                                            children: [
+                                              Text(
                                                 name,
                                                 maxLines: 1,
                                                 overflow: TextOverflow.ellipsis,
-                                                style: TextStyle(fontSize: 12.6, fontWeight: FontWeight.w800, color: p.textPrimary),
+                                                style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800, color: p.textPrimary),
+                                              ),
+                                              const SizedBox(height: 3),
+                                              Text(
+                                                desc,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: TextStyle(fontSize: 12, color: p.textSecondary),
+                                              ),
+                                            ],
+                                          ),
+                                          InkWell(
+                                            onTap: s.busy
+                                                ? null
+                                                : () {
+                                                    if (unlocked) {
+                                                      s.toggleDataHubModule(code, !enabled);
+                                                    } else {
+                                                      s.toggleDataHubModule(code, true, moduleNameFallback: name);
+                                                    }
+                                                  },
+                                            borderRadius: BorderRadius.circular(7),
+                                            child: Container(
+                                              width: double.infinity,
+                                              padding: const EdgeInsets.symmetric(vertical: 6),
+                                              alignment: Alignment.center,
+                                              decoration: BoxDecoration(
+                                                color: enabled
+                                                    ? p.surface
+                                                    : (unlocked ? p.ctaBg : p.amberSoft),
+                                                borderRadius: BorderRadius.circular(7),
+                                                border: Border.all(
+                                                  color: enabled
+                                                      ? p.emeraldLine
+                                                      : (unlocked ? Colors.transparent : p.amberLine),
+                                                ),
+                                              ),
+                                              child: Text(
+                                                enabled
+                                                    ? '停用采集'
+                                                    : (unlocked
+                                                        ? '＋ 点亮采集'
+                                                        : (s.isMarketAuthenticated ? '去订阅解锁' : '登录 / 解锁')),
+                                                style: TextStyle(
+                                                  fontSize: 12,
+                                                  fontWeight: FontWeight.w700,
+                                                  color: enabled
+                                                      ? p.emerald
+                                                      : (unlocked ? p.ctaText : (p.isDark ? const Color(0xFFFDE68A) : p.gold)),
+                                                ),
                                               ),
                                             ),
-                                            const SizedBox(width: 4),
-                                            Text(
-                                              m['free_included'] == true ? '免费' : (tier.contains('进阶') ? '进阶' : '标准'),
-                                              style: TextStyle(fontSize: 9.8, fontWeight: FontWeight.w600, color: p.textMuted),
-                                            ),
-                                          ],
-                                        ),
-                                        const SizedBox(height: 3),
-                                        Text(
-                                          desc,
-                                          maxLines: 2,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(fontSize: 10.4, color: p.textSecondary, height: 1.32),
-                                        ),
-                                      ],
-                                    ),
-                                    InkWell(
-                                      onTap: s.busy
-                                          ? null
-                                          : () {
-                                              if (unlocked) {
-                                                s.toggleDataHubModule(code, !enabled);
-                                              } else {
-                                                s.toggleDataHubModule(code, true, moduleNameFallback: name);
-                                              }
-                                            },
-                                      borderRadius: BorderRadius.circular(7),
-                                      child: Container(
-                                        width: double.infinity,
-                                        padding: const EdgeInsets.symmetric(vertical: 5),
-                                        alignment: Alignment.center,
-                                        decoration: BoxDecoration(
-                                          color: enabled
-                                              ? p.surface
-                                              : (unlocked ? p.ctaBg : p.amberSoft),
-                                          borderRadius: BorderRadius.circular(7),
-                                          border: Border.all(
-                                            color: enabled
-                                                ? p.emeraldLine
-                                                : (unlocked ? Colors.transparent : p.amberLine),
                                           ),
-                                        ),
-                                        child: Text(
-                                          enabled
-                                              ? '停用左侧采集'
-                                              : (unlocked
-                                                  ? '＋ 点亮并加入采集'
-                                                  : (s.isMarketAuthenticated ? '🔒 去订阅解锁' : '🔑 登录 / 解锁')),
-                                          style: TextStyle(
-                                            fontSize: 10.8,
-                                            fontWeight: FontWeight.w700,
-                                            color: enabled
-                                                ? p.emerald
-                                                : (unlocked ? p.ctaText : (p.isDark ? const Color(0xFFFDE68A) : p.gold)),
-                                          ),
-                                        ),
+                                        ],
                                       ),
                                     ),
-                                  ],
-                                ),
+                                  );
+                                },
                               );
                             },
-                          );
-                        },
-                      ),
+                          ),
                         ],
                       ),
                     ),
                   ),
                   const SizedBox(width: 14),
 
-                  // 右栏：同源标准 Python SDK（带走不锁死）
+                  // 右栏：同源标准 Python SDK
                   Expanded(
                     flex: 88,
                     child: StudioPanel(
                       p: p,
-                      padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+                      padding: const EdgeInsets.all(18),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          SizedBox(
-                            width: double.infinity,
-                            child: Wrap(
-                              spacing: 6,
-                              runSpacing: 6,
-                              alignment: WrapAlignment.spaceBetween,
-                              crossAxisAlignment: WrapCrossAlignment.center,
-                              children: [
-                                Text('同源标准 Python SDK（带走不锁死）', style: TextStyle(fontSize: 13.6, fontWeight: FontWeight.w700, color: p.textPrimary)),
-                                MiniTag.tone(p, 'pip install sparkdata>=0.3.0', 'green'),
-                              ],
-                            ),
+                          StudioSectionHeader(
+                            p: p,
+                            title: '同源 Python SDK',
+                            infoTip: '零核心依赖 SDK，原生复权与 PIT 对齐',
+                            badges: [
+                              MiniTag.tone(p, 'pip install sparkdata>=0.3.0', 'green'),
+                            ],
                           ),
-                          const SizedBox(height: 11),
+                          const SizedBox(height: 12),
                           Container(
                             decoration: BoxDecoration(
                               color: p.codeBg,
@@ -885,17 +798,17 @@ bars = client.bars("XSHG:510300", start="2023-01-01", adjustment="forward")''';
                               crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: [
                                 Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+                                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
                                   color: p.codeHeader,
                                   child: Row(
                                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                                     children: [
                                       const Expanded(
                                         child: Text(
-                                          'fetch_bars.py · sparkdata 0.3.0',
+                                          'fetch_bars.py',
                                           maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(fontSize: 11, color: Color(0xFF94A3B8)),
+                                          style: TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
                                         ),
                                       ),
                                       const SizedBox(width: 8),
@@ -904,16 +817,16 @@ bars = client.bars("XSHG:510300", start="2023-01-01", adjustment="forward")''';
                                           Clipboard.setData(const ClipboardData(text: _sdkSnippet));
                                           s.showToast('✓ 已复制 SparkData Python SDK 示例代码');
                                         },
-                                        child: const Text('零核心依赖 · 📋 复制', style: TextStyle(fontSize: 11, color: Color(0xFF34D399), fontWeight: FontWeight.w600)),
+                                        child: const Text('📋 复制代码', style: TextStyle(fontSize: 12, color: Color(0xFF34D399), fontWeight: FontWeight.w600)),
                                       ),
                                     ],
                                   ),
                                 ),
                                 Padding(
-                                  padding: const EdgeInsets.fromLTRB(12, 10, 12, 11),
+                                  padding: const EdgeInsets.fromLTRB(13, 11, 13, 12),
                                   child: SelectableText.rich(
                                     const TextSpan(
-                                      style: TextStyle(fontFamily: 'Consolas', fontSize: 11.4, height: 1.56, color: Color(0xFFE4E4E7)),
+                                      style: TextStyle(fontFamily: 'Consolas', fontSize: 12, height: 1.58, color: Color(0xFFE4E4E7)),
                                       children: [
                                         TextSpan(text: 'from ', style: TextStyle(color: Color(0xFFC084FC))),
                                         TextSpan(text: 'sparkdata '),
@@ -938,36 +851,17 @@ bars = client.bars("XSHG:510300", start="2023-01-01", adjustment="forward")''';
                               ],
                             ),
                           ),
-                          const SizedBox(height: 11),
-                            Row(
-                              children: [
-                                Expanded(child: _trustBox(p, '免维护', '告别多源爬虫断链拼接')),
-                                const SizedBox(width: 7),
-                                Expanded(child: _trustBox(p, '防穿帮', '原生复权与 PIT 公告日')),
-                                const SizedBox(width: 7),
-                                Expanded(child: _trustBox(p, '零绑定', '兼容 CSV 与自定义源')),
-                              ],
-                            ),
-                            const SizedBox(height: 8),
-                            Wrap(
-                              spacing: 6,
-                              runSpacing: 5,
-                              children: [
-                                ConceptTooltip(p: p, term: 'PIT', tone: 'cyan'),
-                                ConceptTooltip(p: p, term: '证据等级', tone: 'muted'),
-                              ],
-                            ),
-                          ],
-                        ),
+                        ],
                       ),
                     ),
-                  ],
-                ),
-                const SizedBox(height: 14),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 16),
 
-                // ==================== 第 4 段：📂 本地自有行情挂载（BYOD · CSV / Parquet 开放数据适配器） ====================
-                _buildByodPanel(context, p, s),
-                ComplianceDisclaimerBar(p: p),
+              // ==================== 第 4 段：📂 本地自有行情挂载（BYOD · CSV / Parquet） ====================
+              _buildByodPanel(context, p, s),
+              ComplianceDisclaimerBar(p: p),
             ],
           ),
         ),
@@ -981,9 +875,9 @@ bars = client.bars("XSHG:510300", start="2023-01-01", adjustment="forward")''';
       children: [
         StudioDot(color: col, size: 7),
         const SizedBox(width: 5),
-        Text(count, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: p.textPrimary)),
+        Text(count, style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: p.textPrimary)),
         const SizedBox(width: 3),
-        Text(label, style: TextStyle(fontSize: 11.6, color: p.textSecondary)),
+        Text(label, style: TextStyle(fontSize: 12, color: p.textSecondary)),
       ],
     );
   }
@@ -1001,38 +895,27 @@ bars = client.bars("XSHG:510300", start="2023-01-01", adjustment="forward")''';
     return StudioPanel(
       p: p,
       borderColor: hasByod ? p.emeraldLine : p.borderStrong,
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 15),
+      padding: const EdgeInsets.all(18),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Wrap(
-            spacing: 10,
-            runSpacing: 8,
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              Wrap(
-                spacing: 8,
-                runSpacing: 5,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  Text(
-                    '📂 本地自有行情挂载（BYOD · CSV / Parquet）',
-                    style: TextStyle(fontSize: 13.8, fontWeight: FontWeight.w800, color: p.textPrimary),
-                  ),
-                  MiniTag.tone(
-                    p,
-                    hasByod ? '✓ local_byod 已启用 · $symCount 只标的' : '零账号绑定 · 纯本地开放适配器',
-                    hasByod ? 'green' : 'cyan',
-                  ),
-                ],
+          StudioSectionHeader(
+            p: p,
+            title: '📂 本地自有行情挂载（BYOD · CSV / Parquet）',
+            infoTip: '本地 CSV/Parquet 适配器，用于回测与复盘',
+            badges: [
+              Text(
+                hasByod ? '● 已启用 · $symCount 只' : '未挂载',
+                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: hasByod ? p.emerald : p.textMuted),
               ),
+            ],
+            actions: [
               if (hasByod)
                 StudioBtn(
                   p: p,
-                  label: '卸载 / 清空 BYOD',
+                  label: '清空 BYOD',
                   variant: 'coral',
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5.5),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                   onTap: _byodBusy
                       ? null
                       : () async {
@@ -1048,44 +931,25 @@ bars = client.bars("XSHG:510300", start="2023-01-01", adjustment="forward")''';
                 ),
             ],
           ),
-          const SizedBox(height: 6),
-          Text(
-            '支持不绑定任何云端账号直接挂载本机标准行情文件（列要求：date, open, high, low, close, volume[, amount, suspended]），完整使用交易宪法、Python 沙箱回测、证据验印与交割单复盘。',
-            style: TextStyle(fontSize: 11.4, color: p.textSecondary, height: 1.45),
-          ),
-          const SizedBox(height: 11),
+          const SizedBox(height: 12),
 
-          // 已挂载指标概览条
           Row(
             children: [
               Expanded(
-                child: _trustBox(
-                  p,
-                  '已挂载标的数',
-                  hasByod ? '$symCount 只（来源：local_byod）' : '0 只（待挂载或导入 CSV）',
-                ),
+                child: _trustBox(p, '已挂载标的', hasByod ? '$symCount 只' : '0 只'),
               ),
-              const SizedBox(width: 8),
+              const SizedBox(width: 10),
               Expanded(
-                child: _trustBox(
-                  p,
-                  '本地 K 线总根数',
-                  hasByod ? '$totalBars 根标准日线' : '0 根',
-                ),
+                child: _trustBox(p, '本地 K 线', hasByod ? '$totalBars 根' : '0 根'),
               ),
-              const SizedBox(width: 8),
+              const SizedBox(width: 10),
               Expanded(
-                child: _trustBox(
-                  p,
-                  '覆盖日期跨度',
-                  hasByod ? dateRange : '—',
-                ),
+                child: _trustBox(p, '日期跨度', hasByod ? dateRange : '—'),
               ),
             ],
           ),
-          const SizedBox(height: 11),
+          const SizedBox(height: 12),
 
-          // 双通道挂载输入栏：左 目录挂载 ｜ 右 本地 .csv 单文件上传导入
           LayoutBuilder(
             builder: (ctx, box) {
               final dirRow = Row(
@@ -1093,14 +957,14 @@ bars = client.bars("XSHG:510300", start="2023-01-01", adjustment="forward")''';
                   Expanded(
                     child: TextField(
                       controller: _byodDirCtrl,
-                      style: TextStyle(fontSize: 11.8, color: p.textPrimary),
+                      style: TextStyle(fontSize: 12.5, color: p.textPrimary),
                       decoration: InputDecoration(
-                        labelText: '本地行情目录路径（含 .csv / .parquet）',
+                        labelText: '本地行情目录（CSV / Parquet）',
                         hintText: './my_market_bars',
                         isDense: true,
                         filled: true,
                         fillColor: p.input,
-                        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8.5),
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
                         border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
                       ),
                     ),
@@ -1108,7 +972,7 @@ bars = client.bars("XSHG:510300", start="2023-01-01", adjustment="forward")''';
                   const SizedBox(width: 8),
                   StudioBtn(
                     p: p,
-                    label: _byodBusy ? '挂载中…' : '挂载本地目录',
+                    label: _byodBusy ? '挂载中…' : '挂载目录',
                     variant: 'cta',
                     padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                     onTap: _byodBusy
@@ -1128,31 +992,31 @@ bars = client.bars("XSHG:510300", start="2023-01-01", adjustment="forward")''';
                     flex: 4,
                     child: TextField(
                       controller: _byodSymCtrl,
-                      style: TextStyle(fontSize: 11.8, color: p.textPrimary),
+                      style: TextStyle(fontSize: 12.5, color: p.textPrimary),
                       decoration: InputDecoration(
                         labelText: '标的代码',
-                        hintText: '600519 / XSHG:600519',
+                        hintText: '600519',
                         isDense: true,
                         filled: true,
                         fillColor: p.input,
-                        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8.5),
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
                         border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
                       ),
                     ),
                   ),
-                  const SizedBox(width: 7),
+                  const SizedBox(width: 8),
                   Expanded(
                     flex: 4,
                     child: TextField(
                       controller: _byodNameCtrl,
-                      style: TextStyle(fontSize: 11.8, color: p.textPrimary),
+                      style: TextStyle(fontSize: 12.5, color: p.textPrimary),
                       decoration: InputDecoration(
                         labelText: '标的简称',
                         hintText: '贵州茅台',
                         isDense: true,
                         filled: true,
                         fillColor: p.input,
-                        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8.5),
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
                         border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
                       ),
                     ),
@@ -1160,7 +1024,7 @@ bars = client.bars("XSHG:510300", start="2023-01-01", adjustment="forward")''';
                   const SizedBox(width: 8),
                   StudioBtn(
                     p: p,
-                    label: '📂 选择本地 .csv 导入',
+                    label: '📂 导入 CSV',
                     variant: 'emerald',
                     padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                     onTap: _byodBusy
@@ -1197,7 +1061,7 @@ bars = client.bars("XSHG:510300", start="2023-01-01", adjustment="forward")''';
               return Column(
                 children: [
                   dirRow,
-                  const SizedBox(height: 9),
+                  const SizedBox(height: 10),
                   csvRow,
                 ],
               );
@@ -1228,7 +1092,7 @@ bars = client.bars("XSHG:510300", start="2023-01-01", adjustment="forward")''';
 
   Widget _trustBox(StudioPalette p, String title, String sub) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(
         color: p.elevated,
         borderRadius: BorderRadius.circular(8),
@@ -1237,9 +1101,9 @@ bars = client.bars("XSHG:510300", start="2023-01-01", adjustment="forward")''';
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(title, style: TextStyle(fontSize: 11.4, fontWeight: FontWeight.w700, color: p.textPrimary)),
-          const SizedBox(height: 2),
-          Text(sub, style: TextStyle(fontSize: 10.6, color: p.textSecondary, height: 1.35)),
+          Text(title, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.textMuted)),
+          const SizedBox(height: 3),
+          Text(sub, style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: p.textPrimary)),
         ],
       ),
     );

@@ -5,7 +5,7 @@ extension _AiLabWorkshops on _AiLabPageState {
     if (_hcRunning) return;
     final code = _hcCodeCtrl.text.trim();
     if (code.isEmpty) {
-      _update(() => _hcError = '请先粘贴或上传您的 Python 策略脚本，或点击「📋 标准模板」体验。');
+      _update(() => _hcError = '请先粘贴/上传脚本或点击标准模板。');
       return;
     }
     _update(() {
@@ -164,7 +164,7 @@ extension _AiLabWorkshops on _AiLabPageState {
               borderRadius: BorderRadius.circular(8),
               border: Border.all(color: p.violetLine),
             ),
-            child: Text(_hcAdaptNote!, style: TextStyle(fontSize: 11.2, fontWeight: FontWeight.w600, color: p.textPrimary)),
+            child: Text(_hcAdaptNote!, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.textPrimary)),
           ),
         ],
         const SizedBox(height: 10),
@@ -190,11 +190,11 @@ extension _AiLabWorkshops on _AiLabPageState {
                         'handcraft_strategy.py  (def generate_signals(bars, params):)',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontFamily: 'Consolas', fontSize: 10.6, color: Color(0xFF94A3B8)),
+                        style: TextStyle(fontFamily: 'Consolas', fontSize: 11.5, color: Color(0xFF94A3B8)),
                       ),
                     ),
                     const SizedBox(width: 8),
-                    Text('$lineCount 行 · $kbText KB / 16KB', style: const TextStyle(fontFamily: 'Consolas', fontSize: 10.4, color: Color(0xFF6EE7B7))),
+                    Text('$lineCount 行 · $kbText KB / 16KB', style: const TextStyle(fontFamily: 'Consolas', fontSize: 11.5, color: Color(0xFF6EE7B7))),
                   ],
                 ),
               ),
@@ -206,12 +206,12 @@ extension _AiLabWorkshops on _AiLabPageState {
                   maxLines: 11,
                   minLines: 9,
                   onChanged: (_) => _update(() {}),
-                  style: const TextStyle(fontFamily: 'Consolas', fontSize: 11.6, color: Color(0xFFE4E4E7), height: 1.48),
+                  style: const TextStyle(fontFamily: 'Consolas', fontSize: 12, color: Color(0xFFE4E4E7), height: 1.48),
                   decoration: const InputDecoration(
                     border: InputBorder.none,
                     isDense: true,
-                    hintText: '粘贴您的 Python 策略源码（或点击上方「📂 上传 .py」「📋 标准模板」）…',
-                    hintStyle: TextStyle(color: Color(0xFF64748B), fontSize: 11.4),
+                    hintText: '粘贴 Python 策略源码或点击上方按钮载入…',
+                    hintStyle: TextStyle(color: Color(0xFF64748B), fontSize: 12),
                   ),
                 ),
               ),
@@ -231,7 +231,7 @@ extension _AiLabWorkshops on _AiLabPageState {
                 decoration: InputDecoration(
                   isDense: true,
                   labelText: '手搓策略卡名称',
-                  labelStyle: TextStyle(fontSize: 11, color: p.textMuted),
+                  labelStyle: TextStyle(fontSize: 12, color: p.textMuted),
                   filled: true,
                   fillColor: p.input,
                   contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
@@ -248,13 +248,13 @@ extension _AiLabWorkshops on _AiLabPageState {
                 isDense: true,
                 decoration: InputDecoration(
                   labelText: '验真标的',
-                  labelStyle: TextStyle(fontSize: 11, color: p.textMuted),
+                  labelStyle: TextStyle(fontSize: 12, color: p.textMuted),
                   contentPadding: const EdgeInsets.symmetric(horizontal: 9, vertical: 7),
                   filled: true,
                   fillColor: p.input,
                   border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
                 ),
-                style: TextStyle(fontSize: 11.8, fontWeight: FontWeight.w600, color: p.textPrimary),
+                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.textPrimary),
                 items: symbolOptions.entries
                     .map((e) => DropdownMenuItem(value: e.key, child: Text(e.value, overflow: TextOverflow.ellipsis)))
                     .toList(),
@@ -292,7 +292,7 @@ extension _AiLabWorkshops on _AiLabPageState {
                           '过审自动铸卡',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: p.textPrimary),
+                          style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: p.textPrimary),
                         ),
                       ),
                     ],
@@ -304,25 +304,19 @@ extension _AiLabWorkshops on _AiLabPageState {
         ),
         const SizedBox(height: 8),
         Wrap(
-          spacing: 5,
-          runSpacing: 5,
+          spacing: 6,
+          runSpacing: 6,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            Text('参数：回看', style: TextStyle(fontSize: 11.2, color: p.textMuted)),
+            Text('回看', style: TextStyle(fontSize: 12, color: p.textMuted)),
             for (final lb in const [10, 20, 40, 60])
-              InkWell(
-                onTap: _hcRunning ? null : () => _update(() => _hcLookback = lb),
-                borderRadius: BorderRadius.circular(99),
-                child: MiniTag.tone(p, '${lb}d', _hcLookback == lb ? 'cyan' : 'muted'),
-              ),
+              _choiceChip(p, '${lb}d', _hcLookback == lb, p.cyan, _hcRunning ? null : () => _update(() => _hcLookback = lb)),
             const SizedBox(width: 4),
-            Text('止损', style: TextStyle(fontSize: 11.2, color: p.textMuted)),
+            Text('止损', style: TextStyle(fontSize: 12, color: p.textMuted)),
             for (final sl in const [0.06, 0.08, 0.10, 0.12])
-              InkWell(
-                onTap: _hcRunning ? null : () => _update(() => _hcStopLoss = sl),
-                borderRadius: BorderRadius.circular(99),
-                child: MiniTag.tone(p, '${(sl * 100).round()}%', (_hcStopLoss - sl).abs() < 0.005 ? 'violet' : 'muted'),
-              ),
+              _choiceChip(p, '${(sl * 100).round()}%', (_hcStopLoss - sl).abs() < 0.005, p.violet, _hcRunning ? null : () => _update(() => _hcStopLoss = sl)),
+            const SizedBox(width: 4),
+            Text('AST 强隔离 · 入库默认 0% 配额', style: TextStyle(fontSize: 11.5, color: p.textMuted)),
           ],
         ),
         const SizedBox(height: 11),
@@ -378,14 +372,15 @@ extension _AiLabWorkshops on _AiLabPageState {
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               Wrap(
-                spacing: 8,
+                spacing: 6,
                 runSpacing: 5,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   Text('🏅 手搓策略鉴定单 & 策略证据验印台', style: TextStyle(fontSize: 14.6, fontWeight: FontWeight.w800, color: p.textPrimary)),
-                  MiniTag.tone(p, 'AST · 无未来函数 · 证据定级', 'gold'),
-                  ConceptTooltip(p: p, term: '证据等级'),
-                  ConceptTooltip(p: p, term: 'PIT'),
+                  StudioInfoTip(
+                    p: p,
+                    message: '本机隔离执行：AST 白名单 + 无未来函数因果复算 + 6 重闸门客观定级；铸卡默认待启动 0% 配额。开通估值/财务卡时按 PIT 注入 pe_ttm/roe_pit。',
+                  ),
                 ],
               ),
               if (res != null && canMint)
@@ -404,10 +399,10 @@ extension _AiLabWorkshops on _AiLabPageState {
               accentStart: p.violet,
               accentEnd: p.emerald,
               stages: const [
-                '① AST 静态白名单扫描（拦截越权模块与反射逃逸）',
-                '② bars[:-10] 因果差分检测（严防未来函数穿帮）',
-                '③ A 股 T+1 / 涨跌停 / 停牌 / 滑点 / 印花税撮合',
-                '④ 6 重硬闸门 + DSR 防过拟合定级与策略证据验印',
+                '① AST 静态白名单安全扫描',
+                '② bars[:-10] 因果无未来函数检测',
+                '③ A 股 T+1 / 涨跌停 / 滑点撮合',
+                '④ 6 重闸门 + DSR 客观定级验印',
               ],
             ),
             const SizedBox(height: 14),
@@ -419,8 +414,8 @@ extension _AiLabWorkshops on _AiLabPageState {
                 border: Border.all(color: p.violetLine),
               ),
               child: Text(
-                '正在隔离 Python 子进程中真实跑通您的手搓脚本（零环境变量密钥透传 · 15s 超时保护），鉴定完成后将立即呈现证据链指标与策略证据验印结果…',
-                style: TextStyle(fontSize: 12, color: p.textSecondary, height: 1.5),
+                '正在本机隔离沙箱运行脚本（零密钥 · 15s）…',
+                style: TextStyle(fontSize: 12.5, color: p.textSecondary, height: 1.5),
               ),
             ),
           ] else if (_hcError != null || (res != null && !canMint)) ...[
@@ -510,9 +505,9 @@ extension _AiLabWorkshops on _AiLabPageState {
                   Expanded(
                     child: Text(
                       committedId.isNotEmpty
-                          ? '手搓鉴定通过 · 评定「${StrategyTierSpec.fullLabel('${res['suggested_tier'] ?? 'B'}')}」并已自动铸卡入库！（默认待启动 · 0% 配额）'
-                          : '手搓鉴定通过 · 客观评定为「${StrategyTierSpec.fullLabel('${res['suggested_tier'] ?? 'B'}')}」（未勾选自动铸卡）',
-                      style: TextStyle(fontSize: 12.2, fontWeight: FontWeight.w800, color: p.textPrimary),
+                          ? '鉴定通过 · ${StrategyTierSpec.fullLabel('${res['suggested_tier'] ?? 'B'}')} 已入库（0% 配额）'
+                          : '鉴定通过 · 评定 ${StrategyTierSpec.fullLabel('${res['suggested_tier'] ?? 'B'}')}',
+                      style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: p.textPrimary),
                     ),
                   ),
                 ],
@@ -542,23 +537,23 @@ extension _AiLabWorkshops on _AiLabPageState {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       Wrap(
-                        spacing: 6,
-                        runSpacing: 5,
+                        spacing: 12,
+                        runSpacing: 6,
                         children: [
-                          MiniTag.tone(p, '年化 ${((out['cagr_pct'] as num? ?? 0) >= 0 ? '+' : '')}${(out['cagr_pct'] as num? ?? 0).toStringAsFixed(1)}%', (out['cagr_pct'] as num? ?? 0) >= 0 ? 'green' : 'red'),
-                          MiniTag.tone(p, 'OOS 夏普 ${(out['oos_sharpe'] as num? ?? 0).toStringAsFixed(2)}', 'cyan'),
-                          MiniTag.tone(p, '最大回撤 ${(out['max_drawdown_pct'] as num? ?? 0).toStringAsFixed(1)}%', 'amber'),
-                          MiniTag.tone(p, 'DSR ${(out['dsr_prob'] as num? ?? 0).toStringAsFixed(2)}', 'violet'),
+                          _inlineKv(p, '年化', '${((out['cagr_pct'] as num? ?? 0) >= 0 ? '+' : '')}${(out['cagr_pct'] as num? ?? 0).toStringAsFixed(1)}%', (out['cagr_pct'] as num? ?? 0) >= 0 ? p.emerald : p.coral),
+                          _inlineKv(p, '夏普', (out['oos_sharpe'] as num? ?? 0).toStringAsFixed(2), p.cyan),
+                          _inlineKv(p, '回撤', '${(out['max_drawdown_pct'] as num? ?? 0).toStringAsFixed(1)}%', p.amber),
+                          _inlineKv(p, 'DSR', (out['dsr_prob'] as num? ?? 0).toStringAsFixed(2), p.violet),
                         ],
                       ),
                       const SizedBox(height: 9),
-                      Text('6 重硬闸门逐关体检单：', style: TextStyle(fontSize: 11.4, fontWeight: FontWeight.w700, color: p.textSecondary)),
+                      Text('6 重硬闸门体检单', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.textSecondary)),
                       const SizedBox(height: 6),
                       ...gates.map((g) {
                         final ok = g['passed'] == true;
                         return Container(
                           margin: const EdgeInsets.only(bottom: 5),
-                          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5.5),
                           decoration: BoxDecoration(
                             color: ok ? p.emeraldSoft.withValues(alpha: 0.45) : p.amberSoft.withValues(alpha: 0.45),
                             borderRadius: BorderRadius.circular(7),
@@ -571,12 +566,12 @@ extension _AiLabWorkshops on _AiLabPageState {
                                 child: Text(
                                   '${ok ? '✓' : '△'} ${g['name'] ?? ''}',
                                   overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: ok ? p.emerald : p.amber),
+                                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: ok ? p.emerald : p.amber),
                                 ),
                               ),
                               Text(
                                 '${g['actual_label'] ?? ''} (${g['rule_label'] ?? ''})',
-                                style: TextStyle(fontSize: 10.4, color: p.textSecondary, fontFeatures: const [FontFeature.tabularFigures()]),
+                                style: TextStyle(fontSize: 11.5, color: p.textSecondary, fontFeatures: const [FontFeature.tabularFigures()]),
                               ),
                             ],
                           ),
@@ -665,29 +660,16 @@ extension _AiLabWorkshops on _AiLabPageState {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('手搓原创脚本 → 鉴定铸卡 4 步流程', style: TextStyle(fontSize: 12.6, fontWeight: FontWeight.w800, color: p.textPrimary)),
+                  Text('鉴定铸卡 4 步流程', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: p.textPrimary)),
                   const SizedBox(height: 10),
-                  _traceRow(p, '① 写入或上传 .py 脚本（入口 def generate_signals(bars, params):）', '支持 AI 转译', p.cyan),
+                  _traceRow(p, '① 写入或上传 .py 策略脚本', '支持 AI 转译', p.cyan),
                   const SizedBox(height: 8),
-                  _traceRow(p, '② 本机隔离沙箱执行 AST 白名单安审 + 截断复算严查未来函数', '硬红线必检', p.emerald),
+                  _traceRow(p, '② 本机 AST 安审 + 无未来函数复算', '硬红线必检', p.emerald),
                   const SizedBox(height: 8),
-                  _traceRow(p, '③ 真实 A 股 T+1 / 涨跌停 / 停牌 / 滑点与佣金印花税撮合', '0 额度消耗', p.emerald),
+                  _traceRow(p, '③ 真实 A 股 T+1 / 涨跌停 / 滑点撮合', '0 额度消耗', p.emerald),
                   const SizedBox(height: 8),
-                  _traceRow(p, '④ 6 重硬闸门 + DSR 客观证据定级（B / A / S / SS / SSS）并执行策略证据验印入库', '🛠 手搓原创', p.gold),
+                  _traceRow(p, '④ 6 闸门定级验印入库（初始 0% 配额）', '🛠 手搓原创', p.gold),
                 ],
-              ),
-            ),
-            const SizedBox(height: 12),
-            Container(
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: p.cyanSoft.withValues(alpha: p.isDark ? 0.35 : 0.55),
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: p.cyanLine),
-              ),
-              child: Text(
-                '💡 小贴士：已开通「估值与因子 / 财务与基本面」原料卡时，个股日线 bars[i] 会按披露日 PIT 严格因果注入 pe_ttm / pb / roe_pit / rev_yoy_pit 真实字段，手搓脚本可直接通过 bars[i].get("pe_ttm") 调用。',
-                style: TextStyle(fontSize: 11.4, color: p.textSecondary, height: 1.5),
               ),
             ),
           ],
@@ -711,12 +693,12 @@ extension _AiLabWorkshops on _AiLabPageState {
   Future<void> _runPortfolioBacktest(StudioStore s) async {
     if (_pfRunning) return;
     if (_pfSelectedSymbols.length < 2 || _pfSelectedSymbols.length > 30) {
-      _update(() => _pfError = '请至少勾选 2 只、最多 30 只标的参与横截面轮动回测');
+      _update(() => _pfError = '请勾选 2~30 只标的参与轮动回测');
       return;
     }
     final code = _pfCodeCtrl.text.trim();
     if (code.isEmpty) {
-      _update(() => _pfError = '请先编写或填入标准 def generate_weights(universe_bars, params) 轮动代码');
+      _update(() => _pfError = '请先填入标准轮动策略代码');
       return;
     }
     _update(() {
@@ -784,40 +766,28 @@ extension _AiLabWorkshops on _AiLabPageState {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
-          decoration: BoxDecoration(
-            color: p.cyanSoft.withValues(alpha: p.isDark ? 0.35 : 0.6),
-            borderRadius: BorderRadius.circular(9),
-            border: Border.all(color: p.cyanLine),
-          ),
-          child: Row(
-            children: [
-              Icon(Icons.hub_rounded, size: 15, color: p.cyan),
-              const SizedBox(width: 7),
-              Expanded(
-                child: Text(
-                  '多标的横截面轮动引擎 · 公共交易日自动交集对齐 · ETF 免印花税 + 100 股整手撮合 + 无未来函数差分校验',
-                  style: TextStyle(fontSize: 11.2, fontWeight: FontWeight.w700, color: p.textPrimary),
-                ),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 10),
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
             Expanded(
-              child: Text(
-                '选择横截面轮动标的池（已选 ${_pfSelectedSymbols.length} 只，支持 2~30 只）：',
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 11.4, fontWeight: FontWeight.w700, color: p.textSecondary),
+              child: Row(
+                children: [
+                  Text(
+                    '轮动标的池（${_pfSelectedSymbols.length}/30）',
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: p.textPrimary),
+                  ),
+                  const SizedBox(width: 5),
+                  StudioInfoTip(
+                    p: p,
+                    message: '支持 2~30 只标的公共交易日交集对齐、ETF 免印花税、100 股整手撮合与无未来函数差分校验。',
+                  ),
+                ],
               ),
             ),
             const SizedBox(width: 8),
             Wrap(
-              spacing: 6,
+              spacing: 8,
               runSpacing: 4,
               children: [
                 InkWell(
@@ -829,7 +799,7 @@ extension _AiLabWorkshops on _AiLabPageState {
                               ..addAll(const ['XSHG:600519', 'XSHG:600036', 'XSHG:600900']);
                             _pfTopK = 2;
                           }),
-                  child: Text('免Key白名单3篮', style: TextStyle(fontSize: 10.8, fontWeight: FontWeight.w700, color: p.emerald)),
+                  child: Text('免Key白名单3篮', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.emerald)),
                 ),
                 InkWell(
                   onTap: _pfRunning
@@ -840,7 +810,7 @@ extension _AiLabWorkshops on _AiLabPageState {
                               ..addAll(const ['XSHG:510300', 'XSHG:510500', 'XSHG:510880', 'XSHG:518880']);
                             _pfTopK = 2;
                           }),
-                  child: Text('宽基4篮', style: TextStyle(fontSize: 10.8, fontWeight: FontWeight.w700, color: p.cyan)),
+                  child: Text('宽基4篮', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.cyan)),
                 ),
                 InkWell(
                   onTap: _pfRunning
@@ -851,7 +821,7 @@ extension _AiLabWorkshops on _AiLabPageState {
                               ..addAll(allSyms.keys.take(12));
                             _pfTopK = 3;
                           }),
-                  child: Text('全维12篮', style: TextStyle(fontSize: 10.8, fontWeight: FontWeight.w700, color: p.violet)),
+                  child: Text('全维12篮', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.violet)),
                 ),
                 InkWell(
                   onTap: _pfRunning
@@ -860,20 +830,20 @@ extension _AiLabWorkshops on _AiLabPageState {
                             _pfCodeCtrl.text = _AiLabPageState._portfolioTemplate;
                             _pfError = null;
                           }),
-                  child: Text('📋 恢复动量低波模板', style: TextStyle(fontSize: 11.2, fontWeight: FontWeight.w700, color: p.brandAccent)),
+                  child: Text('📋 恢复模板', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.brandAccent)),
                 ),
               ],
             ),
           ],
         ),
-        const SizedBox(height: 7),
+        const SizedBox(height: 8),
         Row(
           children: [
             Expanded(
               child: TextField(
                 controller: _pfSearchCtrl,
                 enabled: !_pfRunning,
-                style: TextStyle(fontSize: 11.6, color: p.textPrimary),
+                style: TextStyle(fontSize: 12, color: p.textPrimary),
                 onSubmitted: (q) async {
                   final trimmed = q.trim();
                   if (trimmed.isEmpty) return;
@@ -887,8 +857,8 @@ extension _AiLabWorkshops on _AiLabPageState {
                   }
                 },
                 decoration: InputDecoration(
-                  hintText: '搜索任意 A 股或 ETF 加入多标的轮动篮子（最多 30 只，如 600519 / 银行）…',
-                  hintStyle: TextStyle(fontSize: 11.2, color: p.textMuted),
+                  hintText: '搜索 A 股或 ETF 加入篮子（如 600519）…',
+                  hintStyle: TextStyle(fontSize: 12, color: p.textMuted),
                   isDense: true,
                   filled: true,
                   fillColor: p.input,
@@ -983,7 +953,7 @@ extension _AiLabWorkshops on _AiLabPageState {
                 child: Text(
                   '${on ? '✓ ' : ''}${e.value}',
                   style: TextStyle(
-                    fontSize: 11.2,
+                    fontSize: 12,
                     fontWeight: FontWeight.w700,
                     color: on ? p.ctaText : p.textSecondary,
                   ),
@@ -1016,11 +986,11 @@ extension _AiLabWorkshops on _AiLabPageState {
                         'def generate_weights(universe_bars, params) -> list[dict[str, float]]',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontFamily: 'Consolas', fontSize: 11, color: Color(0xFF93C5FD), fontWeight: FontWeight.w700),
+                        style: TextStyle(fontFamily: 'Consolas', fontSize: 11.5, color: Color(0xFF93C5FD), fontWeight: FontWeight.w700),
                       ),
                     ),
                     SizedBox(width: 8),
-                    Text('多标的沙箱契约', style: TextStyle(fontSize: 10.4, color: Color(0xFF94A3B8))),
+                    Text('多标的沙箱契约', style: TextStyle(fontSize: 11.5, color: Color(0xFF94A3B8))),
                   ],
                 ),
               ),
@@ -1028,7 +998,7 @@ extension _AiLabWorkshops on _AiLabPageState {
                 controller: _pfCodeCtrl,
                 enabled: !_pfRunning,
                 maxLines: 9,
-                style: const TextStyle(fontFamily: 'Consolas', fontSize: 11.4, color: Color(0xFFE4E4E7), height: 1.45),
+                style: const TextStyle(fontFamily: 'Consolas', fontSize: 12, color: Color(0xFFE4E4E7), height: 1.45),
                 decoration: const InputDecoration(
                   contentPadding: EdgeInsets.all(11),
                   border: InputBorder.none,
@@ -1046,11 +1016,11 @@ extension _AiLabWorkshops on _AiLabPageState {
               child: TextField(
                 controller: _pfNameCtrl,
                 enabled: !_pfRunning,
-                style: TextStyle(fontSize: 12, color: p.textPrimary),
+                style: TextStyle(fontSize: 12.5, color: p.textPrimary),
                 decoration: InputDecoration(
                   isDense: true,
                   labelText: '多标的轮动卡名称',
-                  labelStyle: TextStyle(fontSize: 11, color: p.textMuted),
+                  labelStyle: TextStyle(fontSize: 12, color: p.textMuted),
                   filled: true,
                   fillColor: p.input,
                   contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
@@ -1085,7 +1055,7 @@ extension _AiLabWorkshops on _AiLabPageState {
                           '过审自动铸卡',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: p.textPrimary),
+                          style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: p.textPrimary),
                         ),
                       ),
                     ],
@@ -1097,34 +1067,22 @@ extension _AiLabWorkshops on _AiLabPageState {
         ),
         const SizedBox(height: 8),
         Wrap(
-          spacing: 5,
-          runSpacing: 5,
+          spacing: 6,
+          runSpacing: 6,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            Text('持仓 Top', style: TextStyle(fontSize: 11.2, color: p.textMuted)),
+            Text('持仓 Top', style: TextStyle(fontSize: 12, color: p.textMuted)),
             for (final k in const [1, 2, 3, 5, 8, 10])
               if (k <= _pfSelectedSymbols.length)
-                InkWell(
-                  onTap: _pfRunning ? null : () => _update(() => _pfTopK = k),
-                  borderRadius: BorderRadius.circular(99),
-                  child: MiniTag.tone(p, 'Top-$k', _pfTopK == k ? 'cyan' : 'muted'),
-                ),
+                _choiceChip(p, 'Top-$k', _pfTopK == k, p.cyan, _pfRunning ? null : () => _update(() => _pfTopK = k)),
             const SizedBox(width: 4),
-            Text('动量回看', style: TextStyle(fontSize: 11.2, color: p.textMuted)),
+            Text('动量回看', style: TextStyle(fontSize: 12, color: p.textMuted)),
             for (final lb in const [10, 20, 40])
-              InkWell(
-                onTap: _pfRunning ? null : () => _update(() => _pfLookback = lb),
-                borderRadius: BorderRadius.circular(99),
-                child: MiniTag.tone(p, '${lb}d', _pfLookback == lb ? 'violet' : 'muted'),
-              ),
+              _choiceChip(p, '${lb}d', _pfLookback == lb, p.violet, _pfRunning ? null : () => _update(() => _pfLookback = lb)),
             const SizedBox(width: 4),
-            Text('调仓频率', style: TextStyle(fontSize: 11.2, color: p.textMuted)),
+            Text('调仓', style: TextStyle(fontSize: 12, color: p.textMuted)),
             for (final rb in const [5, 10, 20])
-              InkWell(
-                onTap: _pfRunning ? null : () => _update(() => _pfRebalDays = rb),
-                borderRadius: BorderRadius.circular(99),
-                child: MiniTag.tone(p, '每${rb}日', _pfRebalDays == rb ? 'green' : 'muted'),
-              ),
+              _choiceChip(p, '每${rb}日', _pfRebalDays == rb, p.emerald, _pfRunning ? null : () => _update(() => _pfRebalDays = rb)),
           ],
         ),
         const SizedBox(height: 11),
@@ -1185,7 +1143,7 @@ extension _AiLabWorkshops on _AiLabPageState {
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     Text('🌐 多标的横截面轮动实测台', style: TextStyle(fontSize: 14.6, fontWeight: FontWeight.w800, color: p.textPrimary)),
-                    MiniTag.tone(p, '等权基准对照 · 单标贡献归因', 'cyan'),
+                    StudioInfoTip(p: p, message: '以等权持有为基准，输出组合净值曲线与各标的收益贡献归因。'),
                   ],
                 ),
               ),
@@ -1204,10 +1162,10 @@ extension _AiLabWorkshops on _AiLabPageState {
               accentStart: p.cyan,
               accentEnd: p.emerald,
               stages: const [
-                '① 并发拉取多标的日线并按公共交易日交集对齐',
-                '② AST 白名单审查 + 末尾 10 日截断复算严查未来函数',
-                '③ rust_decimal 多标的先卖后买整手撮合与 ETF 免印花税精算',
-                '④ 计算等权基准超额收益、各标的贡献度与策略证据验印入库',
+                '① 并发拉取多标的并公共日对齐',
+                '② AST 白名单与无未来函数校验',
+                '③ 多标的整手撮合与 ETF 免税',
+                '④ 计算超额归因并验印入库',
               ],
             ),
           ] else if (_pfError != null || (res != null && !canMint)) ...[
@@ -1255,14 +1213,14 @@ extension _AiLabWorkshops on _AiLabPageState {
             _buildEvidenceChainStrip(p, out, outerRes: res),
             const SizedBox(height: 10),
             Wrap(
-              spacing: 6,
-              runSpacing: 5,
+              spacing: 12,
+              runSpacing: 6,
               children: [
-                MiniTag.tone(p, '轮动年化 ${((out['cagr_pct'] as num? ?? 0) >= 0 ? '+' : '')}${(out['cagr_pct'] as num? ?? 0).toStringAsFixed(1)}%', (out['cagr_pct'] as num? ?? 0) >= 0 ? 'green' : 'red'),
-                MiniTag.tone(p, '等权基准 ${((out['benchmark_cagr_pct'] as num? ?? 0) >= 0 ? '+' : '')}${(out['benchmark_cagr_pct'] as num? ?? 0).toStringAsFixed(1)}%', 'muted'),
-                MiniTag.tone(p, 'OOS 夏普 ${(out['oos_sharpe'] as num? ?? 0).toStringAsFixed(2)}', 'cyan'),
-                MiniTag.tone(p, '最大回撤 ${(out['max_drawdown_pct'] as num? ?? 0).toStringAsFixed(1)}%', 'amber'),
-                MiniTag.tone(p, '调仓 ${out['trades_count'] ?? 0} 次', 'violet'),
+                _inlineKv(p, '轮动年化', '${((out['cagr_pct'] as num? ?? 0) >= 0 ? '+' : '')}${(out['cagr_pct'] as num? ?? 0).toStringAsFixed(1)}%', (out['cagr_pct'] as num? ?? 0) >= 0 ? p.emerald : p.coral),
+                _inlineKv(p, '等权基准', '${((out['benchmark_cagr_pct'] as num? ?? 0) >= 0 ? '+' : '')}${(out['benchmark_cagr_pct'] as num? ?? 0).toStringAsFixed(1)}%', p.textSecondary),
+                _inlineKv(p, '夏普', (out['oos_sharpe'] as num? ?? 0).toStringAsFixed(2), p.cyan),
+                _inlineKv(p, '回撤', '${(out['max_drawdown_pct'] as num? ?? 0).toStringAsFixed(1)}%', p.amber),
+                _inlineKv(p, '调仓', '${out['trades_count'] ?? 0} 次', p.violet),
               ],
             ),
             const SizedBox(height: 11),
@@ -1297,7 +1255,7 @@ extension _AiLabWorkshops on _AiLabPageState {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      Text('各标的收益贡献与平均仓位：', style: TextStyle(fontSize: 11.4, fontWeight: FontWeight.w700, color: p.textSecondary)),
+                      Text('各标的收益贡献与均仓', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.textSecondary)),
                       const SizedBox(height: 6),
                       ...contribs.map((c) {
                         final pct = (c['contrib_pct'] as num? ?? 0).toDouble();
@@ -1318,18 +1276,18 @@ extension _AiLabWorkshops on _AiLabPageState {
                                 child: Text(
                                   '${c['name'] ?? c['symbol']}',
                                   overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(fontSize: 11.2, fontWeight: FontWeight.w700, color: p.textPrimary),
+                                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.textPrimary),
                                 ),
                               ),
                               Text(
                                 '均仓 ${avgW.toStringAsFixed(0)}% · $tr笔',
-                                style: TextStyle(fontSize: 10.2, color: p.textMuted),
+                                style: TextStyle(fontSize: 11.5, color: p.textMuted),
                               ),
                               const SizedBox(width: 8),
                               Text(
                                 '${pos ? '+' : ''}${pct.toStringAsFixed(1)}%',
                                 style: TextStyle(
-                                  fontSize: 11.4,
+                                  fontSize: 12,
                                   fontWeight: FontWeight.w800,
                                   color: pos ? p.emerald : p.coral,
                                   fontFeatures: const [FontFeature.tabularFigures()],
@@ -1377,15 +1335,15 @@ extension _AiLabWorkshops on _AiLabPageState {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('多标的 ETF / 股票横截面轮动 4 步闭环', style: TextStyle(fontSize: 12.6, fontWeight: FontWeight.w800, color: p.textPrimary)),
+                  Text('多标的轮动 4 步流程', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: p.textPrimary)),
                   const SizedBox(height: 10),
-                  _traceRow(p, '① 勾选或搜索 2~30 只低相关标的（支持 ETF 与 A 股跨风格轮动）', '公共交易日对齐', p.cyan),
+                  _traceRow(p, '① 勾选 2~30 只标的', '公共日对齐', p.cyan),
                   const SizedBox(height: 8),
-                  _traceRow(p, '② 编写横截面打分选股逻辑（动量 / 低波 / 风格轮动 Top-K）', '无未来函数差分检测', p.emerald),
+                  _traceRow(p, '② 编写横截面选股权重逻辑', '无未来函数', p.emerald),
                   const SizedBox(height: 8),
-                  _traceRow(p, '③ Rust Decimal 统一资金池先卖后买整手换仓、ETF 免印花税精算', '等权基准对照', p.emerald),
+                  _traceRow(p, '③ 统一资金池整手撮合与 ETF 免税', '等权对照', p.emerald),
                   const SizedBox(height: 8),
-                  _traceRow(p, '④ 输出各标的收益贡献归因，过审后自动执行策略证据验印入库', '🌐 多标的轮动', p.gold),
+                  _traceRow(p, '④ 输出归因贡献并验印入库', '🌐 多标的轮动', p.gold),
                 ],
               ),
             ),
@@ -1464,15 +1422,12 @@ extension _AiLabWorkshops on _AiLabPageState {
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               Wrap(
-                spacing: 7,
+                spacing: 6,
                 runSpacing: 5,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  MiniTag.tone(p, '⚗ 同标的 A/B 真实消融', 'gold'),
-                  Text(
-                    '对比「仅基础行情」vs「叠加扩展原料」在同一隔离沙箱的客观差异（0 LLM 消耗）',
-                    style: TextStyle(fontSize: 11.4, color: p.textSecondary),
-                  ),
+                  Text('⚗ 同标的 A/B 真实消融', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: p.textPrimary)),
+                  StudioInfoTip(p: p, message: '对比「仅基础行情」与「叠加扩展原料」在同一隔离沙箱下的客观差异（0 LLM 消耗）。'),
                 ],
               ),
               Wrap(
@@ -1481,12 +1436,7 @@ extension _AiLabWorkshops on _AiLabPageState {
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   ...compareChoices.map((pair) {
-                    final on = _ablationModule == pair.$1;
-                    return InkWell(
-                      onTap: () => _update(() => _ablationModule = pair.$1),
-                      borderRadius: BorderRadius.circular(99),
-                      child: MiniTag.tone(p, pair.$2, on ? 'violet' : 'muted'),
-                    );
+                    return _choiceChip(p, pair.$2, _ablationModule == pair.$1, p.violet, () => _update(() => _ablationModule = pair.$1));
                   }),
                   StudioBtn(
                     p: p,
@@ -1532,19 +1482,19 @@ extension _AiLabWorkshops on _AiLabPageState {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            '🔒 需解锁对应数据模块并具备真实历史 PIT 因子覆盖后方可运行客观消融对比',
-                            style: TextStyle(fontSize: 12.4, fontWeight: FontWeight.w800, color: p.amber),
+                            '🔒 需解锁对应模块且具备真实 PIT 数据',
+                            style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: p.amber),
                           ),
                           const SizedBox(height: 5),
                           Text(
-                            '${res['reason'] ?? res['honest_verdict'] ?? res['feature_summary'] ?? '当前账户尚未解锁该模块或标的缺少真实历史 PIT 因子覆盖，系统拒绝使用合成增量伪造 A/B 差异。'}',
-                            style: TextStyle(fontSize: 11.4, color: p.textSecondary, height: 1.45),
+                            '${res['reason'] ?? res['honest_verdict'] ?? res['feature_summary'] ?? '当前未解锁该模块，拒绝合成伪造差异。'}',
+                            style: TextStyle(fontSize: 12, color: p.textSecondary, height: 1.45),
                           ),
                           if (baseObj != null) ...[
                             const SizedBox(height: 5),
                             Text(
-                              'A 组基础行情基线实测：年化 ${((baseObj['cagr_pct'] as num?) ?? 0).toStringAsFixed(1)}% · OOS 夏普 ${((baseObj['oos_sharpe'] as num?) ?? 0).toStringAsFixed(2)} · 回撤 ${((baseObj['max_drawdown_pct'] as num?) ?? 0).toStringAsFixed(1)}%',
-                              style: TextStyle(fontSize: 11, color: p.textMuted),
+                              'A 组基线：年化 ${((baseObj['cagr_pct'] as num?) ?? 0).toStringAsFixed(1)}% · 夏普 ${((baseObj['oos_sharpe'] as num?) ?? 0).toStringAsFixed(2)} · 回撤 ${((baseObj['max_drawdown_pct'] as num?) ?? 0).toStringAsFixed(1)}%',
+                              style: TextStyle(fontSize: 11.5, color: p.textMuted),
                             ),
                           ],
                         ],
@@ -1620,18 +1570,18 @@ extension _AiLabWorkshops on _AiLabPageState {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            '🔒 需解锁对应数据模块并具备真实历史 PIT 因子覆盖后方可运行客观消融对比',
-                            style: TextStyle(fontSize: 12.2, fontWeight: FontWeight.w800, color: p.amber),
+                            '🔒 需解锁对应模块且具备真实 PIT 数据',
+                            style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: p.amber),
                           ),
                           const SizedBox(height: 4),
                           Text(
                             '${res['feature_summary'] ?? ''}',
-                            style: TextStyle(fontSize: 11.4, color: p.textSecondary),
+                            style: TextStyle(fontSize: 12, color: p.textSecondary),
                           ),
                           const SizedBox(height: 4),
                           Text(
-                            'A 组基础行情基线实测：年化 ${((baseObj['cagr_pct'] as num?) ?? 0).toStringAsFixed(1)}% · OOS 夏普 ${((baseObj['oos_sharpe'] as num?) ?? 0).toStringAsFixed(2)} · 回撤 ${((baseObj['max_drawdown_pct'] as num?) ?? 0).toStringAsFixed(1)}%',
-                            style: TextStyle(fontSize: 11, color: p.textMuted),
+                            'A 组基线：年化 ${((baseObj['cagr_pct'] as num?) ?? 0).toStringAsFixed(1)}% · 夏普 ${((baseObj['oos_sharpe'] as num?) ?? 0).toStringAsFixed(2)} · 回撤 ${((baseObj['max_drawdown_pct'] as num?) ?? 0).toStringAsFixed(1)}%',
+                            style: TextStyle(fontSize: 11.5, color: p.textMuted),
                           ),
                         ],
                       ),
@@ -1650,7 +1600,7 @@ extension _AiLabWorkshops on _AiLabPageState {
             const SizedBox(height: 8),
             Text(
               '${res['honest_verdict'] ?? ''}',
-              style: TextStyle(fontSize: 11.4, color: p.textSecondary, height: 1.45),
+              style: TextStyle(fontSize: 12, color: p.textSecondary, height: 1.45),
             ),
           ],
         ],
@@ -1678,7 +1628,7 @@ extension _AiLabWorkshops on _AiLabPageState {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(title, style: TextStyle(fontSize: 11.4, fontWeight: FontWeight.w800, color: accent)),
+          Text(title, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: accent)),
           const SizedBox(height: 7),
           _abRow(p, '年化收益', cagr, p.textPrimary),
           _abRow(p, 'OOS 夏普', sharpe, p.textPrimary),
@@ -1707,10 +1657,10 @@ extension _AiLabWorkshops on _AiLabPageState {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text('Δ 净增益客观评估', style: TextStyle(fontSize: 11.4, fontWeight: FontWeight.w800, color: p.gold)),
+          Text('Δ 净增益评估', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: p.gold)),
           const SizedBox(height: 7),
           _abRow(p, 'Δ OOS 夏普', '${dSharpe >= 0 ? '+' : ''}${dSharpe.toStringAsFixed(2)}', signCol(dSharpe)),
-          _abRow(p, '回撤收窄改善', '${dDd >= 0 ? '+' : ''}${dDd.toStringAsFixed(1)}%', signCol(dDd)),
+          _abRow(p, '回撤改善', '${dDd >= 0 ? '+' : ''}${dDd.toStringAsFixed(1)}%', signCol(dDd)),
           _abRow(p, 'Δ DSR / 过闸', '${dDsr >= 0 ? '+' : ''}${dDsr.toStringAsFixed(2)} · ${dGates >= 0 ? '+' : ''}$dGates道', signCol(dGates)),
           if (enhCode.isNotEmpty) ...[
             const SizedBox(height: 7),
@@ -1741,11 +1691,11 @@ extension _AiLabWorkshops on _AiLabPageState {
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Text(k, style: TextStyle(fontSize: 10.6, color: p.textMuted)),
+          Text(k, style: TextStyle(fontSize: 11.5, color: p.textMuted)),
           Text(
             v,
             style: TextStyle(
-              fontSize: 11.2,
+              fontSize: 12,
               fontWeight: FontWeight.w800,
               color: vc,
               fontFeatures: const [FontFeature.tabularFigures()],
