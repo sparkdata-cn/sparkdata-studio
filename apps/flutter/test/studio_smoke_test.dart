@@ -1157,12 +1157,13 @@ void main() {
     expect(find.text('免费登录 SparkData 账号，解锁全市场 A 股与 ETF'), findsOneWidget);
     expect(find.text('✓ 完成后自动原地续跑'), findsOneWidget);
 
-    // 2) 点击「⚡ 用 SparkData 账号一键登录」，切入 OAuth 设备授权确认浮层并展示 8 位确认码
+    // 2) 点击「⚡ 用 SparkData 账号一键登录」，切入 OAuth 设备授权确认浮层并展示 8 位确认码与倒计时
     await tester.tap(find.text('⚡ 用 SparkData 账号一键登录'));
     await tester.pump(const Duration(milliseconds: 150));
     expect(mockApi.oauthStartCount, 1);
     expect(find.text('使用 SparkData 账号一键登录'), findsOneWidget);
     expect(find.text('ABCD-EFGH'), findsOneWidget);
+    expect(find.textContaining('⏱ 有效 10:00'), findsOneWidget);
     expect(find.text('https://spark-data.cn/oauth/studio?user_code=ABCD-EFGH'), findsOneWidget);
 
     // 3) 模拟官网用户点「确认授权」，单次轮询通过后关闭弹窗、更新顶栏并自动原地续跑投研
@@ -1175,6 +1176,23 @@ void main() {
     expect(store.isOAuthAuthenticated, isTrue);
     expect(mockApi.researchCalls, 2); // 首次被拦截 + 登录后自动续跑 1 次
     expect(find.textContaining('SparkData · 1/2', findRichText: true), findsOneWidget);
+
+    // 4) 验证打开无续跑闭包的新弹窗与取消 OAuth 均清理旧续跑回调（防止串扰）
+    store.presentUpgradePrompt(
+      const {'kind': 'login_required', 'title': '有续跑', 'detail': 'd'},
+      onResume: () async {},
+    );
+    expect(store.hasPendingUpgradeResume, isTrue);
+    store.presentUpgradePrompt(
+      const {'kind': 'login_required', 'title': '无续跑', 'detail': 'd'},
+    );
+    expect(store.hasPendingUpgradeResume, isFalse);
+    store.presentUpgradePrompt(
+      const {'kind': 'login_required', 'title': '有续跑2', 'detail': 'd'},
+      onResume: () async {},
+    );
+    await store.cancelOAuthLogin();
+    expect(store.hasPendingUpgradeResume, isFalse);
   });
 
   testWidgets('Locked module subscribe loop opens /plans deep link, refreshes entitlements, auto-resumes, and handles 429 countdown', (tester) async {

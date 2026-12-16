@@ -1386,7 +1386,13 @@ pub(super) async fn post_research_sync(
         .filter_map(|e| e["name"].as_str().map(str::to_owned))
         .collect();
 
-    let (bars_opt, data_source) = fetch_symbol_daily_bars(&state, &sym, 380, 20).await;
+    let (bars_opt, data_source, bar_upgrade_err) =
+        fetch_symbol_daily_bars_checked(&state, &sym, 380, 20).await;
+    if let Some(ref err) = bar_upgrade_err
+        && err.is_blocking_auth_or_quota_error()
+    {
+        return Err(err.clone());
+    }
     let mut metrics = match bars_opt.as_deref() {
         Some(real_bars) => compute_bar_metrics(real_bars),
         None => Value::Null,
@@ -2452,7 +2458,9 @@ pub(super) async fn post_research_sync(
     );
     progress_guard.completed = true;
 
-    let upgrade_prompt = if !market_cfg && bars_opt.is_none() {
+    let upgrade_prompt = if let Some(up) = bar_upgrade_err.and_then(|e| e.upgrade_prompt) {
+        Some(up)
+    } else if !market_cfg && bars_opt.is_none() {
         Some(crate::market_auth::build_upgrade_prompt(
             "not_in_free_pool",
             &state.config.market_base,

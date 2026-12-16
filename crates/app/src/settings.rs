@@ -249,6 +249,12 @@ async fn save(
             || (base_changed
                 && switching_to_local
                 && patch.model_key.as_ref().is_none_or(|v| v.trim().is_empty()));
+        // 仅当本次请求显式传入或清除了 market_key 时才切换手动 API Key 优先级，防止保存无关配置覆盖 OAuth 登录态。
+        let explicit_market_update = patch.clear_market_key
+            || patch
+                .market_key
+                .as_ref()
+                .is_some_and(|v| !v.trim().is_empty());
         for (value, clear, target) in [
             (patch.model_key, clear_model, &mut saved.model_key),
             (
@@ -272,7 +278,7 @@ async fn save(
                 "未检测到所选本机工具，请安装后重新检测",
             ));
         }
-        let market_changed = saved.market_key != prev_market_key;
+        let market_changed = saved.market_key != prev_market_key || explicit_market_update;
         let mut disk_saved = saved.clone();
         disk_saved.market_key =
             crate::secret_vault::seal_opt_secret(&saved.market_key).map_err(|_| invalid())?;
@@ -283,9 +289,11 @@ async fn save(
             &config.config_dir.join("settings.json"),
             &serde_json::to_value(&disk_saved).map_err(|_| invalid())?,
         )?;
-        config
-            .market_auth
-            .set_manual_api_key(saved.market_key.clone());
+        if explicit_market_update {
+            config
+                .market_auth
+                .set_manual_api_key(saved.market_key.clone());
+        }
         config.apply(saved);
         let has_market = config.has_market_auth();
         let response = public(&config);
@@ -373,4 +381,73 @@ pub(crate) fn routes() -> Router<ServerState> {
         .route("/api/v1/settings", get(read).put(save))
         .route("/api/v1/settings/detect", get(detect))
         .route("/api/v1/settings/test", post(test))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn unrelated_settings_save_never_overwrites_active_oauth_mode() {
+        let dir = std::env::temp_dir().join(format!(
+            "sd-settings-oauth-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let state = AppState::new_for_test(&dir);
+
+        // 1) 先在设置页显式保存一个手动 API Key -> 切入 api_key 模式
+        let patch_key: SettingsPatch = serde_json::from_value(json!({
+            "market_key": "manual_demo_key_save"
+        }))
+        .unwrap();
+        let Json(r1) = save(State(state.clone()), Ok(Json(patch_key)))
+            .await
+            .unwrap();
+        assert_eq!(r1["auth"]["mode"], "api_key");
+
+        // 2) 用户完成 OAuth 登录 -> 切入 oauth 模式
+        let current_auth = state.runtime.read().unwrap().config.market_auth.clone();
+        current_auth
+            .store_oauth_for_test(crate::market_auth::OAuthCredentials {
+                access_token: "sda_settings_tok".into(),
+                refresh_token: "sdr_settings_tok".into(),
+                expires_at: chrono::Utc::now() + chrono::Duration::minutes(15),
+                tenant_id: Some("tenant-settings-1234".into()),
+                account_user_id: None,
+                client_id: crate::market_auth::STUDIO_OAUTH_CLIENT_ID.into(),
+            })
+            .unwrap();
+        assert_eq!(current_auth.active_mode(), "oauth");
+
+        // 3) 保存无关配置（仅改 refresh_seconds / theme）-> 绝不可覆盖为旧手动 Key，必须保持 oauth
+        let patch_unrelated: SettingsPatch = serde_json::from_value(json!({
+            "refresh_seconds": 60,
+            "theme": "dark"
+        }))
+        .unwrap();
+        let Json(r2) = save(State(state.clone()), Ok(Json(patch_unrelated)))
+            .await
+            .unwrap();
+        assert_eq!(r2["auth"]["mode"], "oauth");
+        assert_eq!(
+            state
+                .runtime
+                .read()
+                .unwrap()
+                .config
+                .market_auth
+                .active_mode(),
+            "oauth"
+        );
+
+        // 4) 显式清除手动 Key -> 仍保持 oauth 模式
+        let patch_clear: SettingsPatch = serde_json::from_value(json!({
+            "clear_market_key": true
+        }))
+        .unwrap();
+        let Json(r3) = save(State(state), Ok(Json(patch_clear))).await.unwrap();
+        assert_eq!(r3["auth"]["mode"], "oauth");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -505,46 +505,50 @@ pub(super) async fn refresh_symbol_pool_quotes_core(state: &AppState) -> Result<
     let mut summary_basis = default_basis.to_owned();
     let mut summary_as_of = String::new();
 
-    if let Ok(payload) = quote_res {
-        if let Some(ms) = payload["market_session"].as_str()
-            && !ms.is_empty()
-        {
-            summary_session = ms.to_owned();
-        }
-        if let Some(arr) = payload["data"].as_array() {
-            for row in arr {
-                let Some(sym) = row["symbol"].as_str() else {
-                    continue;
-                };
-                let Some(px) = row["last_price"].as_f64() else {
-                    continue;
-                };
-                if px <= 0.0 || !px.is_finite() {
-                    continue;
+    match quote_res {
+        Ok(payload) => {
+            if let Some(ms) = payload["market_session"].as_str()
+                && !ms.is_empty()
+            {
+                summary_session = ms.to_owned();
+            }
+            if let Some(arr) = payload["data"].as_array() {
+                for row in arr {
+                    let Some(sym) = row["symbol"].as_str() else {
+                        continue;
+                    };
+                    let Some(px) = row["last_price"].as_f64() else {
+                        continue;
+                    };
+                    if px <= 0.0 || !px.is_finite() {
+                        continue;
+                    }
+                    let chg_pct = row["change_pct"].as_f64().unwrap_or(0.0);
+                    let basis = row["price_basis"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(default_basis)
+                        .to_owned();
+                    let as_of = row["price_as_of"].as_str().unwrap_or("").to_owned();
+                    if summary_as_of.is_empty() && !as_of.is_empty() {
+                        summary_basis = basis.clone();
+                        summary_as_of = as_of.clone();
+                    }
+                    let price_str = format_pool_price(sym, px);
+                    let (chg_str, is_neg) = format_pool_chg(chg_pct);
+                    updates.push((
+                        sym.to_owned(),
+                        price_str,
+                        chg_str,
+                        if is_neg { 1 } else { 0 },
+                        basis,
+                        as_of,
+                    ));
                 }
-                let chg_pct = row["change_pct"].as_f64().unwrap_or(0.0);
-                let basis = row["price_basis"]
-                    .as_str()
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(default_basis)
-                    .to_owned();
-                let as_of = row["price_as_of"].as_str().unwrap_or("").to_owned();
-                if summary_as_of.is_empty() && !as_of.is_empty() {
-                    summary_basis = basis.clone();
-                    summary_as_of = as_of.clone();
-                }
-                let price_str = format_pool_price(sym, px);
-                let (chg_str, is_neg) = format_pool_chg(chg_pct);
-                updates.push((
-                    sym.to_owned(),
-                    price_str,
-                    chg_str,
-                    if is_neg { 1 } else { 0 },
-                    basis,
-                    as_of,
-                ));
             }
         }
+        Err(err) if err.upgrade_prompt.is_some() => return Err(err),
+        Err(_) => {}
     }
 
     let updated_count = updates.len();
@@ -969,13 +973,13 @@ pub(super) async fn sync_data_hub(State(state): State<AppState>) -> Result<Json<
     Ok(Json(full_hub))
 }
 
-/// 四层透明取数链（可选 BYOD 本地优先 → 已鉴权 SparkData 日线 → 未配 Key/白名单外 BYOD 本地行情 → 免 Key 公开预览日线 → 教学演示基准序列）。
-pub(super) async fn fetch_symbol_daily_bars(
+/// 四层透明取数链（带结构化鉴权/配额/订阅错误透传，供交互式回测、投研等入口向前端返回 `upgrade_prompt`）。
+pub(super) async fn fetch_symbol_daily_bars_checked(
     state: &AppState,
     sym: &str,
     days: i64,
     min_bars: usize,
-) -> (Option<Vec<DailyBar>>, &'static str) {
+) -> (Option<Vec<DailyBar>>, &'static str, Option<AppError>) {
     let sec_rule = crate::ashare_rules::classify_ashare_security(sym, "");
     let is_etf_or_idx = sec_rule.is_etf
         || sym.contains(":000001")
@@ -1001,69 +1005,77 @@ pub(super) async fn fetch_symbol_daily_bars(
             let start = bars.len().saturating_sub(days as usize);
             bars = bars[start..].to_vec();
         }
-        return (Some(bars), "local_byod");
+        return (Some(bars), "local_byod", None);
     }
+
+    let mut upgrade_err: Option<AppError> = None;
 
     // 1. 若已登录 SparkData 账号或已配置 API Key，优先经 data_gateway 拉取鉴权历史日线（自动命中 SQLite 缓存）
     if state.config.has_market_auth() {
         let adj = if is_etf_or_idx { "raw" } else { "forward" };
-        if let Ok(input) = crate::market::input_window(&state.config, sym, adj, days).await {
-            let parsed: Vec<DailyBar> = input
-                .bars
-                .into_iter()
-                .filter_map(|b| {
-                    let close: f64 = b.close.parse().ok()?;
-                    let open: f64 = b.open.parse().unwrap_or(close);
-                    let high: f64 = b.high.parse().unwrap_or(close);
-                    let low: f64 = b.low.parse().unwrap_or(close);
-                    let volume: f64 = b.volume.parse().unwrap_or(1_000_000.0);
-                    let date = b.event_time.get(0..10).unwrap_or(&b.event_time).to_owned();
-                    Some(DailyBar {
-                        date,
-                        open,
-                        high,
-                        low,
-                        close,
-                        volume,
-                        suspended: b.suspended || volume <= 0.0,
-                        pe_ttm: None,
-                        pb: None,
-                        roe_pit: None,
-                        rev_yoy_pit: None,
-                    })
-                })
-                .collect();
-            if parsed.len() >= min_bars {
-                if parsed.len() >= 10 {
-                    let start = parsed.len().saturating_sub(90);
-                    let dates: Vec<String> =
-                        parsed[start..].iter().map(|b| b.date.clone()).collect();
-                    let closes: Vec<f64> = parsed[start..].iter().map(|b| b.close).collect();
-                    let sym_owned = sym.to_owned();
-                    let _ = store_of(state)
-                        .run(move |db| {
-                            let existing = get_kv(db, "overview_benchmark_bars", Value::Null)?;
-                            if existing.is_null()
-                                || sym_owned == "XSHG:510300"
-                                || sym_owned == "XSHG:600519"
-                            {
-                                let _ = set_kv(
-                                    db,
-                                    "overview_benchmark_bars",
-                                    &json!({
-                                        "symbol": sym_owned,
-                                        "dates": dates,
-                                        "closes": closes,
-                                        "updated_at": now_iso()
-                                    }),
-                                );
-                            }
-                            Ok(())
+        match crate::market::input_window(&state.config, sym, adj, days).await {
+            Ok(input) => {
+                let parsed: Vec<DailyBar> = input
+                    .bars
+                    .into_iter()
+                    .filter_map(|b| {
+                        let close: f64 = b.close.parse().ok()?;
+                        let open: f64 = b.open.parse().unwrap_or(close);
+                        let high: f64 = b.high.parse().unwrap_or(close);
+                        let low: f64 = b.low.parse().unwrap_or(close);
+                        let volume: f64 = b.volume.parse().unwrap_or(1_000_000.0);
+                        let date = b.event_time.get(0..10).unwrap_or(&b.event_time).to_owned();
+                        Some(DailyBar {
+                            date,
+                            open,
+                            high,
+                            low,
+                            close,
+                            volume,
+                            suspended: b.suspended || volume <= 0.0,
+                            pe_ttm: None,
+                            pb: None,
+                            roe_pit: None,
+                            rev_yoy_pit: None,
                         })
-                        .await;
+                    })
+                    .collect();
+                if parsed.len() >= min_bars {
+                    if parsed.len() >= 10 {
+                        let start = parsed.len().saturating_sub(90);
+                        let dates: Vec<String> =
+                            parsed[start..].iter().map(|b| b.date.clone()).collect();
+                        let closes: Vec<f64> = parsed[start..].iter().map(|b| b.close).collect();
+                        let sym_owned = sym.to_owned();
+                        let _ = store_of(state)
+                            .run(move |db| {
+                                let existing = get_kv(db, "overview_benchmark_bars", Value::Null)?;
+                                if existing.is_null()
+                                    || sym_owned == "XSHG:510300"
+                                    || sym_owned == "XSHG:600519"
+                                {
+                                    let _ = set_kv(
+                                        db,
+                                        "overview_benchmark_bars",
+                                        &json!({
+                                            "symbol": sym_owned,
+                                            "dates": dates,
+                                            "closes": closes,
+                                            "updated_at": now_iso()
+                                        }),
+                                    );
+                                }
+                                Ok(())
+                            })
+                            .await;
+                    }
+                    return (Some(parsed), "sparkdata_authenticated", None);
                 }
-                return (Some(parsed), "sparkdata_authenticated");
             }
+            Err(err) if err.upgrade_prompt.is_some() => {
+                upgrade_err = Some(err);
+            }
+            Err(_) => {}
         }
     }
 
@@ -1080,7 +1092,12 @@ pub(super) async fn fetch_symbol_daily_bars(
             let start = bars.len().saturating_sub(days as usize);
             bars = bars[start..].to_vec();
         }
-        return (Some(bars), "local_byod");
+        return (Some(bars), "local_byod", None);
+    }
+
+    // 若已登录态已收到明确的 401 重登 / 429 频控 / 403 订阅拦截，不再误退回匿名公开预览而丢失错误上下文
+    if upgrade_err.is_some() {
+        return (None, "synthetic_demo", upgrade_err);
     }
 
     // 3. 免 Key 公开预览日线
@@ -1095,89 +1112,123 @@ pub(super) async fn fetch_symbol_daily_bars(
             .send(),
     )
     .await
-        && resp.status().is_success()
-        && let Ok(val) = resp.json::<Value>().await
-        && let Some(arr) = val["data"]["snapshot"]["bars"]
-            .as_array()
-            .or_else(|| val["data"]["bars"].as_array())
-            .or_else(|| val["data"].as_array())
     {
-        let parsed: Vec<DailyBar> = arr
-            .iter()
-            .filter_map(|row| {
-                let date = row["trading_date"]
-                    .as_str()
-                    .or_else(|| row["trade_date"].as_str())
-                    .or_else(|| row["date"].as_str())?
-                    .to_owned();
-                let close = row["close"]
-                    .as_f64()
-                    .or_else(|| row["close"].as_str()?.parse().ok())?;
-                let open = row["open"]
-                    .as_f64()
-                    .or_else(|| row["open"].as_str().and_then(|s| s.parse().ok()))
-                    .unwrap_or(close);
-                let high = row["high"]
-                    .as_f64()
-                    .or_else(|| row["high"].as_str().and_then(|s| s.parse().ok()))
-                    .unwrap_or(close);
-                let low = row["low"]
-                    .as_f64()
-                    .or_else(|| row["low"].as_str().and_then(|s| s.parse().ok()))
-                    .unwrap_or(close);
-                let volume = row["volume"]
-                    .as_f64()
-                    .or_else(|| row["volume"].as_str().and_then(|s| s.parse().ok()))
-                    .unwrap_or(1_000_000.0);
-                Some(DailyBar {
-                    date,
-                    open,
-                    high,
-                    low,
-                    close,
-                    volume,
-                    suspended: volume <= 0.0,
-                    pe_ttm: None,
-                    pb: None,
-                    roe_pit: None,
-                    rev_yoy_pit: None,
-                })
-            })
-            .collect();
-        if parsed.len() >= min_bars {
-            if parsed.len() >= 10 {
-                let start = parsed.len().saturating_sub(90);
-                let dates: Vec<String> = parsed[start..].iter().map(|b| b.date.clone()).collect();
-                let closes: Vec<f64> = parsed[start..].iter().map(|b| b.close).collect();
-                let sym_owned = sym.to_owned();
-                let _ = store_of(state)
-                    .run(move |db| {
-                        let existing = get_kv(db, "overview_benchmark_bars", Value::Null)?;
-                        if existing.is_null()
-                            || sym_owned == "XSHG:510300"
-                            || sym_owned == "XSHG:600519"
-                        {
-                            let _ = set_kv(
-                                db,
-                                "overview_benchmark_bars",
-                                &json!({
-                                    "symbol": sym_owned,
-                                    "dates": dates,
-                                    "closes": closes,
-                                    "updated_at": now_iso()
-                                }),
-                            );
-                        }
-                        Ok(())
+        let status = resp.status();
+        let retry_after = resp
+            .headers()
+            .get("retry-after")
+            .and_then(|s| s.to_str().ok())
+            .and_then(|s| s.parse::<i64>().ok())
+            .unwrap_or(30);
+        if status.is_success() {
+            if let Ok(val) = resp.json::<Value>().await
+                && let Some(arr) = val["data"]["snapshot"]["bars"]
+                    .as_array()
+                    .or_else(|| val["data"]["bars"].as_array())
+                    .or_else(|| val["data"].as_array())
+            {
+                let parsed: Vec<DailyBar> = arr
+                    .iter()
+                    .filter_map(|row| {
+                        let date = row["trading_date"]
+                            .as_str()
+                            .or_else(|| row["trade_date"].as_str())
+                            .or_else(|| row["date"].as_str())?
+                            .to_owned();
+                        let close = row["close"]
+                            .as_f64()
+                            .or_else(|| row["close"].as_str()?.parse().ok())?;
+                        let open = row["open"]
+                            .as_f64()
+                            .or_else(|| row["open"].as_str().and_then(|s| s.parse().ok()))
+                            .unwrap_or(close);
+                        let high = row["high"]
+                            .as_f64()
+                            .or_else(|| row["high"].as_str().and_then(|s| s.parse().ok()))
+                            .unwrap_or(close);
+                        let low = row["low"]
+                            .as_f64()
+                            .or_else(|| row["low"].as_str().and_then(|s| s.parse().ok()))
+                            .unwrap_or(close);
+                        let volume = row["volume"]
+                            .as_f64()
+                            .or_else(|| row["volume"].as_str().and_then(|s| s.parse().ok()))
+                            .unwrap_or(1_000_000.0);
+                        Some(DailyBar {
+                            date,
+                            open,
+                            high,
+                            low,
+                            close,
+                            volume,
+                            suspended: volume <= 0.0,
+                            pe_ttm: None,
+                            pb: None,
+                            roe_pit: None,
+                            rev_yoy_pit: None,
+                        })
                     })
-                    .await;
+                    .collect();
+                if parsed.len() >= min_bars {
+                    if parsed.len() >= 10 {
+                        let start = parsed.len().saturating_sub(90);
+                        let dates: Vec<String> =
+                            parsed[start..].iter().map(|b| b.date.clone()).collect();
+                        let closes: Vec<f64> = parsed[start..].iter().map(|b| b.close).collect();
+                        let sym_owned = sym.to_owned();
+                        let _ = store_of(state)
+                            .run(move |db| {
+                                let existing = get_kv(db, "overview_benchmark_bars", Value::Null)?;
+                                if existing.is_null()
+                                    || sym_owned == "XSHG:510300"
+                                    || sym_owned == "XSHG:600519"
+                                {
+                                    let _ = set_kv(
+                                        db,
+                                        "overview_benchmark_bars",
+                                        &json!({
+                                            "symbol": sym_owned,
+                                            "dates": dates,
+                                            "closes": closes,
+                                            "updated_at": now_iso()
+                                        }),
+                                    );
+                                }
+                                Ok(())
+                            })
+                            .await;
+                    }
+                    return (Some(parsed), "sparkdata_public_preview", None);
+                }
             }
-            return (Some(parsed), "sparkdata_public_preview");
+        } else {
+            let raw = resp.json::<Value>().await.unwrap_or(Value::Null);
+            let mapped = crate::data_gateway::classify_market_http_error(
+                status,
+                &raw,
+                retry_after,
+                &state.config.market_base,
+                false,
+            );
+            if mapped.upgrade_prompt.is_some() {
+                upgrade_err = Some(mapped);
+            }
         }
     }
 
-    // 3. 标的不在公开白名单或离线时，透明标注使用确定性教学演示基准序列
-    (None, "synthetic_demo")
+    // 4. 标的不在公开白名单或离线时，透明标注使用确定性教学演示基准序列
+    (None, "synthetic_demo", upgrade_err)
+}
+
+/// 四层透明取数链（兼容旧调用签名，供后台定时孵化与非交互式模块调用）。
+pub(super) async fn fetch_symbol_daily_bars(
+    state: &AppState,
+    sym: &str,
+    days: i64,
+    min_bars: usize,
+) -> (Option<Vec<DailyBar>>, &'static str) {
+    let (bars, src, _) = fetch_symbol_daily_bars_checked(state, sym, days, min_bars).await;
+    (bars, src)
 }
 
 /// 通用递归提取 SparkData `/v1/data/operations/*` 返回载荷中的记录数组（不依赖任何内部嵌套路径名）。
@@ -1400,14 +1451,15 @@ pub(crate) fn apply_causal_valuation_and_pit_rows(
 }
 
 /// 当用户已配置 API Key 且启用估值/财务模块、且标的为个股（非 ETF/指数）时，经本地缓存 data_gateway 实采并按 PIT 因果对齐注入 DailyBar。
-pub(super) async fn enrich_bars_with_live_pit_factors(
+/// 为真实历史日线注入因果 PIT 财务与估值因子；当遇到 401 重登、403 未订阅模块或 429 频控时透传结构化 `AppError`。
+pub(super) async fn enrich_bars_with_live_pit_factors_checked(
     state: &AppState,
     sym: &str,
     bars: &mut [DailyBar],
     modules: &[String],
-) -> (usize, usize) {
+) -> Result<(usize, usize), AppError> {
     if !state.config.has_market_auth() || bars.is_empty() {
-        return (0, 0);
+        return Ok((0, 0));
     }
     let sec_rule = crate::ashare_rules::classify_ashare_security(sym, "");
     let is_etf_or_idx = sec_rule.is_etf
@@ -1415,7 +1467,7 @@ pub(super) async fn enrich_bars_with_live_pit_factors(
         || sym.contains(":000300")
         || sym.contains(":399");
     if is_etf_or_idx {
-        return (0, 0);
+        return Ok((0, 0));
     }
     let mut val_rows = Vec::new();
     let mut fin_rows = Vec::new();
@@ -1424,7 +1476,7 @@ pub(super) async fn enrich_bars_with_live_pit_factors(
     if modules.iter().any(|m| m == "valuation") {
         let body =
             crate::sparkdata_v1_wire::equity_operation_body(std::slice::from_ref(&dot_sym), &[]);
-        if let Ok(resp) = crate::data_gateway::request(
+        match crate::data_gateway::request(
             &state.config,
             "/v1/data/operations/StockValueAnalysis",
             &[],
@@ -1432,12 +1484,14 @@ pub(super) async fn enrich_bars_with_live_pit_factors(
         )
         .await
         {
-            val_rows = extract_operation_rows(&resp);
+            Ok(resp) => val_rows = extract_operation_rows(&resp),
+            Err(err) if err.upgrade_prompt.is_some() => return Err(err),
+            Err(_) => {}
         }
     }
     if modules.iter().any(|m| m == "financial") {
         let body = crate::sparkdata_v1_wire::equity_operation_body(&[dot_sym], &[]);
-        if let Ok(resp) = crate::data_gateway::request(
+        match crate::data_gateway::request(
             &state.config,
             "/v1/data/operations/FinancialStatement",
             &[],
@@ -1445,10 +1499,25 @@ pub(super) async fn enrich_bars_with_live_pit_factors(
         )
         .await
         {
-            fin_rows = extract_operation_rows(&resp);
+            Ok(resp) => fin_rows = extract_operation_rows(&resp),
+            Err(err) if err.upgrade_prompt.is_some() => return Err(err),
+            Err(_) => {}
         }
     }
-    apply_causal_valuation_and_pit_rows(bars, &val_rows, &fin_rows)
+    Ok(apply_causal_valuation_and_pit_rows(
+        bars, &val_rows, &fin_rows,
+    ))
+}
+
+pub(super) async fn enrich_bars_with_live_pit_factors(
+    state: &AppState,
+    sym: &str,
+    bars: &mut [DailyBar],
+    modules: &[String],
+) -> (usize, usize) {
+    enrich_bars_with_live_pit_factors_checked(state, sym, bars, modules)
+        .await
+        .unwrap_or((0, 0))
 }
 
 // ── BYOD 本地 CSV / Parquet 开放数据适配器接口 ──

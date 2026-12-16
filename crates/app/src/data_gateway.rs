@@ -61,9 +61,11 @@ pub fn scope(config: &Config) -> String {
     data_store::hash(format!("{}:{}", config.market_base, auth_scope).as_bytes())
 }
 
-/// 清理当前认证作用域下的全部本地市场缓存（用于订阅生效、OAuth 登录或退出后立即刷新权限视图）。
+/// 清理当前认证作用域（及匿名预览作用域）下的全部本地市场缓存与失败冷却表，
+/// 确保用户登录、401 重登、买完订阅或升级配额后立即续跑不被旧缓存或 15s~60s failures 冷却阻断。
 pub async fn clear_scope_cache(config: &Config) {
     let sc = scope(config);
+    let anon_sc = data_store::hash(format!("{}:", config.market_base).as_bytes());
     if let Ok(mut guard) = config.data_runtime.etags.lock() {
         guard.clear();
     }
@@ -71,7 +73,11 @@ pub async fn clear_scope_cache(config: &Config) {
         .data_runtime
         .store
         .run(move |db| {
-            let _ = db.execute("DELETE FROM cache WHERE scope=?1", [sc]);
+            let _ = db.execute("DELETE FROM cache WHERE scope=?1", [&sc]);
+            let _ = db.execute("DELETE FROM failures WHERE scope=?1", [&sc]);
+            if anon_sc != sc {
+                let _ = db.execute("DELETE FROM failures WHERE scope=?1", [&anon_sc]);
+            }
             Ok(())
         })
         .await;
@@ -317,6 +323,7 @@ where
     let _gate = gate.lock().await;
     let min_created = config.refresh_after;
     let (s, k, d) = (scope.clone(), key.clone(), dataset.clone());
+    let market_base_for_err = config.market_base.clone();
     let cached=config.data_runtime.store.run(move|db|{
         let row:Option<(String,String,i64,i64)>=db.query_row("SELECT body,digest,created,expires FROM cache WHERE scope=?1 AND key=?2 AND expires>?3 AND created>=?4",params![s,k,Utc::now().timestamp_millis(),min_created],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional().map_err(|_|data_store::failure())?;
         if let Some((body,digest,created,expires))=row{
@@ -325,8 +332,23 @@ where
             db.execute("INSERT INTO observations(scope,dataset,cache_hits) VALUES(?1,?2,1) ON CONFLICT(scope,dataset) DO UPDATE SET cache_hits=cache_hits+1",params![s,d]).map_err(|_|data_store::failure())?;
             return Ok(Some((value,created,expires)));
         }
-        let failed:Option<(String,u16)>=db.query_row("SELECT code,status FROM failures WHERE scope=?1 AND key IN (?2,'*') AND until>?3 ORDER BY until DESC LIMIT 1",params![s,k,Utc::now().timestamp_millis()],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|_|data_store::failure())?;
-        if let Some((code,status))=failed{return Err(AppError::new(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY),&code,"数据源刚才未完成或正在限流，请稍后再试；已有资料保留"));}
+        let now_ms = Utc::now().timestamp_millis();
+        let failed:Option<(String,u16,i64)>=db.query_row("SELECT code,status,until FROM failures WHERE scope=?1 AND key IN (?2,'*') AND until>?3 ORDER BY until DESC LIMIT 1",params![s,k,now_ms],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|_|data_store::failure())?;
+        if let Some((code,status,until))=failed{
+            let mut err = AppError::new(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY),&code,"数据源刚才未完成或正在限流，请稍后再试；已有资料保留");
+            if status == 429 && matches!(code.as_str(), "market_http_429" | "rate_limited" | "free_quota_exceeded" | "free_pool_suspended") {
+                let remain_secs = ((until - now_ms) / 1000).max(1);
+                let reason = if code == "market_http_429" { "rate_limited" } else { code.as_str() };
+                err = err.with_upgrade_prompt(crate::market_auth::build_upgrade_prompt(
+                    reason,
+                    &market_base_for_err,
+                    None,
+                    Some(remain_secs),
+                    None,
+                ));
+            }
+            return Err(err);
+        }
         Ok(None)
     }).await?;
     if let Some((value, created, expires)) = cached {
@@ -378,6 +400,9 @@ where
             let (s, k, d) = (scope, key, dataset);
             let code = failure.error.code.clone();
             let status = failure.error.status.as_u16();
+            // 需引导用户交互处理的非 429 权益/鉴权提示（401 重登、403 未订阅/白名单外、400 批量上限）
+            // 不写入 failures 冷却表，确保用户买完或重登后秒级续跑零阻塞。
+            let skip_failure_cooldown = failure.error.upgrade_prompt.is_some() && status != 429;
             let delay = if status == 429 {
                 failure.retry_after.clamp(1, 31_536_000)
             } else {
@@ -386,7 +411,9 @@ where
             let rid = failure.request_id;
             config.data_runtime.store.run(move|db|{
                 let tx=db.transaction().map_err(|_|data_store::failure())?;
-                tx.execute("INSERT OR REPLACE INTO failures(scope,key,until,code,status) VALUES(?1,?2,?3,?4,?5)",params![s,if status==429{"*"}else{&k},Utc::now().timestamp_millis()+delay*1000,code,status]).map_err(|_|data_store::failure())?;
+                if !skip_failure_cooldown {
+                    tx.execute("INSERT OR REPLACE INTO failures(scope,key,until,code,status) VALUES(?1,?2,?3,?4,?5)",params![s,if status==429{"*"}else{&k},Utc::now().timestamp_millis()+delay*1000,code,status]).map_err(|_|data_store::failure())?;
+                }
                 tx.execute("INSERT INTO observations(scope,dataset,network_calls,errors,last_status,last_error,request_id) VALUES(?1,?2,1,1,'error',?3,?4) ON CONFLICT(scope,dataset) DO UPDATE SET network_calls=network_calls+1,errors=errors+1,last_status='error',last_error=excluded.last_error,request_id=excluded.request_id",params![s,d,code,rid]).map_err(|_|data_store::failure())?;
                 tx.commit().map_err(|_|data_store::failure())?;Ok(())
             }).await?;
@@ -615,7 +642,7 @@ async fn request_inner(
 pub async fn overview(config: &Config) -> Result<Value, AppError> {
     let scope = scope(config);
     let catalog = contracts();
-    let configured = config.market_key.is_some();
+    let configured = config.has_market_auth();
     config.data_runtime.store.run(move|db|{
         let mut items=vec![];
         for mut item in catalog{
@@ -692,7 +719,21 @@ pub async fn probe(config: Config, input: Value) -> Result<Value, AppError> {
 
 async fn clear_cache(State(state): State<AppState>) -> Result<Json<Value>, AppError> {
     let scope = scope(&state.config);
-    let result=state.config.data_runtime.store.run(move|db|{let removed=db.execute("DELETE FROM cache WHERE scope=?1",[scope]).map_err(|_|data_store::failure())?;Ok(Json(json!({"removed":removed,"notice":"已清理本机市场缓存，报告、凭证和账本保持不变。"})))}).await?;
+    let result = state
+        .config
+        .data_runtime
+        .store
+        .run(move |db| {
+            let removed = db
+                .execute("DELETE FROM cache WHERE scope=?1", [&scope])
+                .map_err(|_| data_store::failure())?;
+            let _ = db.execute("DELETE FROM failures WHERE scope=?1", [&scope]);
+            Ok(Json(json!({
+                "removed": removed,
+                "notice": "已清理本机市场缓存与冷却记录，报告、凭证和账本保持不变。"
+            })))
+        })
+        .await?;
     state.invalidate_shared_caches();
     Ok(result)
 }
@@ -716,7 +757,7 @@ async fn backup(State(state): State<AppState>) -> Result<Json<Value>, AppError> 
     state.config.data_runtime.store.run(move|db|{db.execute("VACUUM INTO ?1",[path.to_string_lossy().into_owned()]).map_err(|_|data_store::failure())?;Ok(Json(json!({"path":format!("runtime-backups/{file_name}"),"scope":"cache_jobs_watch_and_agent","notice":"已备份本机缓存、研究任务、盯盘记录、助手对话和本机记忆。API 密钥与 Webhook 凭据不在此备份中；报告、资料凭证和私人账本需另行备份。"})))}).await
 }
 
-fn classify_market_http_error(
+pub(crate) fn classify_market_http_error(
     status: StatusCode,
     raw: &Value,
     retry_after: i64,

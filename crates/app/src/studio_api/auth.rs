@@ -179,7 +179,12 @@ pub(super) async fn post_refresh_entitlements(
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty());
 
-    // 先清本机缓存确保不读旧错误/旧快照
+    // 补采偶发缺失的 tenant_id，并先清本机缓存与失败冷却表确保不读旧错误/旧快照
+    state
+        .config
+        .market_auth
+        .ensure_oauth_identity(&state.config.market_client, &state.config.market_base)
+        .await;
     crate::data_gateway::clear_scope_cache(&state.config).await;
     state.invalidate_shared_caches();
 

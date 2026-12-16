@@ -125,6 +125,7 @@ pub(super) async fn post_backtest(
     let sym = resolve_lab_symbol(&req.symbol);
     let code_trim = req.code.trim().to_owned();
     let scope_key = build_trial_scope_key(std::slice::from_ref(&sym), &req.timeframe);
+    let market_cfg = state.config.has_market_auth();
     let (
         profile,
         constitution,
@@ -132,6 +133,7 @@ pub(super) async fn post_backtest(
         server_trial_count,
         library_curves,
         identical_code_in_library,
+        unlocked_mods,
     ) = store_of(&state)
         .run({
             let sym_q = sym.clone();
@@ -142,6 +144,7 @@ pub(super) async fn post_backtest(
                 let constitution = load_constitution_in_db(db)?;
                 let sym_name = lookup_symbol_name_in_db(db, &sym_q);
                 let trial_cnt = increment_trial_count_in_db(db, &scope_key)?;
+                let unlocked = load_unlocked_hub_modules(db, market_cfg)?;
                 if !code_kv.is_empty() {
                     let _ = set_kv(db, &format!("last_bt_code:{scope_key}"), &json!(code_kv));
                 }
@@ -159,7 +162,15 @@ pub(super) async fn post_backtest(
                         curves.push(c.spark_points);
                     }
                 }
-                Ok((prof, constitution, sym_name, trial_cnt, curves, identical))
+                Ok((
+                    prof,
+                    constitution,
+                    sym_name,
+                    trial_cnt,
+                    curves,
+                    identical,
+                    unlocked,
+                ))
             }
         })
         .await?;
@@ -188,7 +199,13 @@ pub(super) async fn post_backtest(
         ));
     }
 
-    let (real_bars, data_source) = fetch_symbol_daily_bars(&state, &sym, 900, 60).await;
+    let (real_bars, data_source, bar_upgrade_err) =
+        fetch_symbol_daily_bars_checked(&state, &sym, 900, 60).await;
+    if let Some(ref err) = bar_upgrade_err
+        && err.is_blocking_auth_or_quota_error()
+    {
+        return Err(err.clone());
+    }
     let raw_daily = real_bars
         .clone()
         .unwrap_or_else(|| studio_backtest::synthetic_bars_for_symbol(&sym));
@@ -218,7 +235,47 @@ pub(super) async fn post_backtest(
         req.data_modules
     };
     let (val_pit_bars, fin_pit_bars) =
-        enrich_bars_with_live_pit_factors(&state, &sym, &mut bars_for_exec, &modules_used).await;
+        enrich_bars_with_live_pit_factors_checked(&state, &sym, &mut bars_for_exec, &modules_used)
+            .await?;
+    // 检查是否显式勾选了未开通的付费数据模块，或免登试查命中非白名单标的（保留 200 诚实结果并附带结构化引导弹窗）
+    let locked_paid_mod = modules_used.iter().find(|m| {
+        crate::market_auth::PAID_MODULE_WHITELIST.contains(&m.as_str())
+            && (!market_cfg
+                || unlocked_mods
+                    .as_ref()
+                    .is_some_and(|u| !u.iter().any(|x| x == *m)))
+    });
+    let backtest_upgrade_prompt = if let Some(mod_code) = locked_paid_mod {
+        let mod_zh = crate::catalog_sync::module_name_zh(mod_code).unwrap_or(mod_code);
+        if market_cfg {
+            Some(crate::market_auth::build_upgrade_prompt(
+                "module_not_subscribed",
+                &state.config.market_base,
+                Some(mod_code),
+                None,
+                None,
+            ))
+        } else {
+            let mut up = crate::market_auth::build_upgrade_prompt(
+                "not_in_free_pool",
+                &state.config.market_base,
+                None,
+                None,
+                Some(&format!(
+                    "当前策略勾选了付费数据模块「{mod_zh}」。请先免费一键登录 SparkData 账号同步已订阅模块，或在官网按需开通后切回继续回测。"
+                )),
+            );
+            up["missing_module"] = json!(mod_code);
+            up["missing_module_name"] = json!(mod_zh);
+            up["upgrade_url"] = json!(crate::market_auth::build_plans_url_for_module(
+                &state.config.market_base,
+                Some(mod_code),
+            ));
+            Some(up)
+        }
+    } else {
+        bar_upgrade_err.and_then(|e| e.upgrade_prompt)
+    };
     let bars_json = serde_json::to_value(&bars_for_exec).unwrap_or(Value::Array(vec![]));
     let params_json = json!({
         "lookback": req.lookback,
@@ -288,7 +345,10 @@ pub(super) async fn post_backtest(
     });
     out.window_label = window_label;
     out.timeframe_label = tf_label;
-    let val = serde_json::to_value(&out).map_err(|_| failure())?;
+    let mut val = serde_json::to_value(&out).map_err(|_| failure())?;
+    if let Some(up) = backtest_upgrade_prompt {
+        val["upgrade_prompt"] = up;
+    }
     let val_save = val.clone();
     let run_id = format!("bt_{}", &Uuid::new_v4().simple().to_string()[..8]);
     store_of(&state)
@@ -1601,7 +1661,13 @@ pub(super) async fn post_lab_ablation(
     let mod_name = official_module_name(&mod_code);
     let gates = default_custom_gates();
 
-    let (bars_opt, data_source) = fetch_symbol_daily_bars(&state, &sym, 360, 60).await;
+    let (bars_opt, data_source, bar_upgrade_err) =
+        fetch_symbol_daily_bars_checked(&state, &sym, 360, 60).await;
+    if let Some(ref err) = bar_upgrade_err
+        && err.is_blocking_auth_or_quota_error()
+    {
+        return Err(err.clone());
+    }
     let baseline = evaluate_strategy_in_sandbox(
         &state,
         &sym,
@@ -1628,6 +1694,38 @@ pub(super) async fn post_lab_ablation(
     };
 
     if !module_unlocked || bars_opt.is_none() || data_source == "synthetic_demo" {
+        let ablation_upgrade_prompt = if !module_unlocked
+            && crate::market_auth::PAID_MODULE_WHITELIST.contains(&mod_code.as_str())
+        {
+            if market_cfg {
+                Some(crate::market_auth::build_upgrade_prompt(
+                    "module_not_subscribed",
+                    &state.config.market_base,
+                    Some(&mod_code),
+                    None,
+                    None,
+                ))
+            } else {
+                let mut up = crate::market_auth::build_upgrade_prompt(
+                    "not_in_free_pool",
+                    &state.config.market_base,
+                    None,
+                    None,
+                    Some(&format!(
+                        "消融对比所需模块「{mod_name}」尚未在当前模式解锁。免费一键登录 SparkData 账号同步已订阅模块，或在官网按需开通后切回继续。"
+                    )),
+                );
+                up["missing_module"] = json!(&mod_code);
+                up["missing_module_name"] = json!(mod_name);
+                up["upgrade_url"] = json!(crate::market_auth::build_plans_url_for_module(
+                    &state.config.market_base,
+                    Some(&mod_code),
+                ));
+                Some(up)
+            }
+        } else {
+            bar_upgrade_err.and_then(|e| e.upgrade_prompt)
+        };
         return Ok(Json(json!({
             "status": "insufficient_real_factor_data",
             "can_compare": false,
@@ -1654,19 +1752,20 @@ pub(super) async fn post_lab_ablation(
             "enhanced": Value::Null,
             "delta": Value::Null,
             "enhanced_code": "",
-            "honest_verdict": honest_refusal_msg
+            "honest_verdict": honest_refusal_msg,
+            "upgrade_prompt": ablation_upgrade_prompt
         })));
     }
 
     let mut enhanced_bars = bars_opt.unwrap_or_default();
     let pit_injected_bars = if mod_code == "financial" || mod_code == "valuation" {
-        let (v_hits, f_hits) = enrich_bars_with_live_pit_factors(
+        let (v_hits, f_hits) = enrich_bars_with_live_pit_factors_checked(
             &state,
             &sym,
             &mut enhanced_bars,
             std::slice::from_ref(&mod_code),
         )
-        .await;
+        .await?;
         if mod_code == "valuation" {
             v_hits
         } else {
@@ -1886,12 +1985,23 @@ pub(super) async fn post_handcraft_evaluate(
             .await?;
 
     let gates = default_custom_gates();
-    let (bars_opt, data_source) = fetch_symbol_daily_bars(&state, &sym, 360, 60).await;
+    let (bars_opt, data_source, bar_upgrade_err) =
+        fetch_symbol_daily_bars_checked(&state, &sym, 360, 60).await;
+    if let Some(ref err) = bar_upgrade_err
+        && err.is_blocking_auth_or_quota_error()
+    {
+        return Err(err.clone());
+    }
     let mut bars_for_eval = bars_opt
         .clone()
         .unwrap_or_else(|| studio_backtest::synthetic_bars_for_symbol(&sym));
-    let _ = enrich_bars_with_live_pit_factors(&state, &sym, &mut bars_for_eval, &enabled_hub_mods)
-        .await;
+    let _ = enrich_bars_with_live_pit_factors_checked(
+        &state,
+        &sym,
+        &mut bars_for_eval,
+        &enabled_hub_mods,
+    )
+    .await?;
     let outcome = evaluate_strategy_in_sandbox_with_context(
         &state,
         &sym,
@@ -2037,6 +2147,7 @@ pub(super) async fn post_handcraft_evaluate(
     }
 
     let tier_report = outcome.tier_report.clone();
+    let handcraft_upgrade_prompt = bar_upgrade_err.and_then(|e| e.upgrade_prompt);
     Ok(Json(json!({
         "can_mint": can_mint,
         "reject_reason": reject_reason,
@@ -2049,6 +2160,7 @@ pub(super) async fn post_handcraft_evaluate(
         "minted_card": minted_card_val,
         "outcome": outcome,
         "strategies": updated_strategies,
+        "upgrade_prompt": handcraft_upgrade_prompt,
     })))
 }
 

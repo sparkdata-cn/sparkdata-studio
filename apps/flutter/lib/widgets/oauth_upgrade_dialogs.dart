@@ -5,10 +5,10 @@ import '../state/studio_store.dart';
 import '../theme/studio_theme.dart';
 
 /// 官网 OAuth 设备授权确认浮层：
-/// - 展示 8 位确认码（`XXXX-XXXX`）与已自动拉起的官网同意页链接；
+/// - 展示 8 位确认码（`XXXX-XXXX`）、剩余有效倒计时与已自动拉起的官网同意页链接；
 /// - 后台自动轮询授权结果，授权完成后自动关闭并续跑原操作；
 /// - 明确提示凭据落盘保护方式与只读权限范围（`market-data:read`）。
-class OAuthLoginModalOverlay extends StatelessWidget {
+class OAuthLoginModalOverlay extends StatefulWidget {
   final StudioStore store;
   final StudioPalette p;
 
@@ -19,7 +19,77 @@ class OAuthLoginModalOverlay extends StatelessWidget {
   });
 
   @override
+  State<OAuthLoginModalOverlay> createState() => _OAuthLoginModalOverlayState();
+}
+
+class _OAuthLoginModalOverlayState extends State<OAuthLoginModalOverlay> {
+  Timer? _expireTimer;
+  int _remainSecs = 0;
+  String _trackedSession = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _syncExpireCountdown();
+  }
+
+  @override
+  void didUpdateWidget(covariant OAuthLoginModalOverlay oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _syncExpireCountdown();
+  }
+
+  void _syncExpireCountdown() {
+    final s = widget.store;
+    if (!s.oauthDialogOpen || s.oauthStatus != 'pending' || s.oauthStarting) {
+      _expireTimer?.cancel();
+      _expireTimer = null;
+      _trackedSession = '';
+      return;
+    }
+    final sig = '${s.oauthSessionId}|${s.oauthUserCode}';
+    if (sig != _trackedSession) {
+      _trackedSession = sig;
+      _remainSecs = s.oauthExpiresIn.clamp(0, 3600);
+      _expireTimer?.cancel();
+      if (_remainSecs > 0) {
+        _expireTimer = Timer.periodic(const Duration(seconds: 1), (t) {
+          if (!mounted) {
+            t.cancel();
+            return;
+          }
+          setState(() {
+            if (_remainSecs > 0) {
+              _remainSecs -= 1;
+            }
+            if (_remainSecs <= 0) {
+              t.cancel();
+              _expireTimer = null;
+            }
+          });
+        });
+      }
+    } else if (s.oauthExpiresIn > 0 && (_remainSecs - s.oauthExpiresIn).abs() > 10) {
+      _remainSecs = s.oauthExpiresIn.clamp(0, 3600);
+    }
+  }
+
+  String _formatCountdown(int secs) {
+    final m = (secs ~/ 60).toString().padLeft(2, '0');
+    final s = (secs % 60).toString().padLeft(2, '0');
+    return '$m:$s';
+  }
+
+  @override
+  void dispose() {
+    _expireTimer?.cancel();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final store = widget.store;
+    final p = widget.p;
     if (!store.oauthDialogOpen) return const SizedBox.shrink();
     final isPending = store.oauthStatus == 'pending';
     final isError = store.oauthStatus == 'error' ||
@@ -78,13 +148,26 @@ class OAuthLoginModalOverlay extends StatelessWidget {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text(
-                              '使用 SparkData 账号一键登录',
-                              style: TextStyle(
-                                fontSize: 15.5,
-                                fontWeight: FontWeight.w800,
-                                color: p.textPrimary,
-                              ),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 4,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                Text(
+                                  '使用 SparkData 账号一键登录',
+                                  style: TextStyle(
+                                    fontSize: 15.5,
+                                    fontWeight: FontWeight.w800,
+                                    color: p.textPrimary,
+                                  ),
+                                ),
+                                if (isPending && !store.oauthStarting && _remainSecs > 0)
+                                  MiniTag.tone(
+                                    p,
+                                    '⏱ 有效 ${_formatCountdown(_remainSecs)}',
+                                    _remainSecs <= 60 ? 'amber' : 'cyan',
+                                  ),
+                              ],
                             ),
                             Text(
                               '系统浏览器安全授权 · 自动同步全部已开通模块权限',

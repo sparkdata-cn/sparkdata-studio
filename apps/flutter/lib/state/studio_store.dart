@@ -1674,7 +1674,28 @@ class StudioStore extends ChangeNotifier {
         'end_date': endDate,
       });
       lastBacktest = res;
-      if (!silentToast) {
+      if (res['upgrade_prompt'] is JsonMap) {
+        presentUpgradePrompt(
+          Map<String, dynamic>.from(res['upgrade_prompt'] as JsonMap),
+          onResume: () async {
+            await runBacktest(
+              symbol: symbol,
+              strategyKind: strategyKind,
+              code: code,
+              lookback: lookback,
+              stopLoss: stopLoss,
+              slippageBps: slippageBps,
+              trialCount: trialCount,
+              dataModules: dataModules,
+              timeframe: timeframe,
+              stressPreset: stressPreset,
+              startDate: startDate,
+              endDate: endDate,
+              silentToast: silentToast,
+            );
+          },
+        );
+      } else if (!silentToast) {
         final passed = res['all_gates_passed'] == true;
         showToast(passed
             ? '✓ 全闸通过！评级 ${res['suggested_tier']}（年化 ${res['cagr_pct']}% · 回撤 ${res['max_drawdown_pct']}%）'
@@ -1849,6 +1870,21 @@ class StudioStore extends ChangeNotifier {
         'stop_loss': stopLoss,
         'compare_module': compareModule,
       });
+      if (res['upgrade_prompt'] is JsonMap) {
+        presentUpgradePrompt(
+          Map<String, dynamic>.from(res['upgrade_prompt'] as JsonMap),
+          onResume: () async {
+            await runLabAblation(
+              symbol: symbol,
+              code: code,
+              strategyKind: strategyKind,
+              lookback: lookback,
+              stopLoss: stopLoss,
+              compareModule: compareModule,
+            );
+          },
+        );
+      }
       return res;
     } catch (e) {
       if (!tryInterceptUpgradeError(e)) {
@@ -2066,6 +2102,23 @@ class StudioStore extends ChangeNotifier {
       strategies = objects(res['strategies']);
       await _refreshBootstrapSoft();
       showToast('🛠 手搓新卡「${res['evaluated_name'] ?? name}」已通过沙箱鉴定并自动铸卡入库');
+    }
+    if (res['upgrade_prompt'] is JsonMap) {
+      presentUpgradePrompt(
+        Map<String, dynamic>.from(res['upgrade_prompt'] as JsonMap),
+        onResume: () async {
+          await evaluateHandcraftStrict(
+            name: name,
+            symbol: symbol,
+            code: code,
+            lookback: lookback,
+            stopLoss: stopLoss,
+            slippageBps: slippageBps,
+            dataModules: dataModules,
+            commit: commit,
+          );
+        },
+      );
     }
     notifyListeners();
     return res;
@@ -3101,11 +3154,17 @@ class StudioStore extends ChangeNotifier {
       await syncAllStatePreservingUi();
       final unlockedCount = objects(dataHub['modules']).where((m) => m['unlocked'] == true).length;
       final totalCount = objects(dataHub['modules']).length;
-      showToast(
-        (clearKey || trimmed.isEmpty)
-            ? '已切回免 Key 公开预览模式（局部开通 1/8）'
-            : '✓ SparkData API Key 已核验保存（$secretStorageLabel · 已开通 $unlockedCount/$totalCount 个模块）',
-      );
+      if (clearKey || trimmed.isEmpty) {
+        if (isOAuthAuthenticated) {
+          showToast('已清除手动 API Key，当前已切回 SparkData 官网 OAuth 授权模式（已开通 $unlockedCount/$totalCount 个模块）');
+        } else if (isMarketAuthenticated) {
+          showToast('已清除手动 API Key，当前回退至环境变量 SPARKDATA_API_KEY（已开通 $unlockedCount/$totalCount 个模块）');
+        } else {
+          showToast('已切回免 Key 公开预览模式（局部开通 1/8）');
+        }
+      } else {
+        showToast('✓ SparkData API Key 已核验保存（$secretStorageLabel · 已开通 $unlockedCount/$totalCount 个模块）');
+      }
     } catch (e) {
       showToast('$e');
     }
@@ -3355,15 +3414,13 @@ class StudioStore extends ChangeNotifier {
 
   // ==================== SparkData 官网 OAuth 一键登录与订阅续跑闭环 ====================
 
-  /// 打开全局「登录 / 开通模块 / 升级配额」统一弹窗，并登记原地续跑闭包。
+  /// 打开全局「登录 / 开通模块 / 升级配额」统一弹窗，并登记原地续跑闭包（无闭包时清空旧回调防串扰）。
   void presentUpgradePrompt(
     JsonMap prompt, {
     Future<void> Function()? onResume,
   }) {
     activeUpgradePrompt = Map<String, dynamic>.from(prompt);
-    if (onResume != null) {
-      _pendingResumeAction = onResume;
-    }
+    _pendingResumeAction = onResume;
     waitingForSubscription = false;
     upgradeStatusHint = '';
     notifyListeners();
@@ -3588,7 +3645,7 @@ class StudioStore extends ChangeNotifier {
     }
   }
 
-  /// 取消当前进行中的 OAuth 设备授权流程。
+  /// 取消当前进行中的 OAuth 设备授权流程，同时清理旧待续跑回调防止后续串扰。
   Future<void> cancelOAuthLogin() async {
     _stopOAuthPoller();
     oauthDialogOpen = false;
@@ -3598,6 +3655,7 @@ class StudioStore extends ChangeNotifier {
     oauthUserCode = '';
     oauthVerifyUrl = '';
     oauthMessage = '';
+    _pendingResumeAction = null;
     notifyListeners();
     try {
       await api.request('/api/v2/auth/oauth/cancel', method: 'POST');

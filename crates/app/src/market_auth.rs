@@ -45,6 +45,14 @@ struct DiskOAuthRecord {
     client_id: String,
 }
 
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct DiskMarketAuthFile {
+    #[serde(default)]
+    oauth: Option<DiskOAuthRecord>,
+    #[serde(default)]
+    prefer_manual_key: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct OAuthCredentials {
     pub access_token: String,
@@ -111,8 +119,9 @@ impl MarketAuthRuntime {
         saved_manual_key: Option<String>,
         env_api_key: Option<String>,
     ) -> Arc<Self> {
-        let oauth = load_persisted_oauth(config_dir);
-        let prefer_manual_key = oauth.is_none() && saved_manual_key.is_some();
+        let (oauth, saved_prefer_manual) = load_persisted_auth(config_dir);
+        let prefer_manual_key =
+            saved_manual_key.is_some() && (saved_prefer_manual || oauth.is_none());
         Arc::new(Self {
             config_dir: config_dir.to_path_buf(),
             inner: RwLock::new(AuthInner {
@@ -236,18 +245,22 @@ impl MarketAuthRuntime {
         })
     }
 
-    /// 当用户在设置页显式保存或清除手动 API Key 时同步运行态优先级。
+    /// 当用户在设置页显式保存或清除手动 API Key 时同步运行态优先级并持久化落盘（重启后不回退）。
     pub fn set_manual_api_key(&self, key: Option<String>) {
         let cleaned = key.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
-        let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
-        guard.prefer_manual_key = cleaned.is_some();
-        guard.manual_api_key = cleaned;
+        let (oauth_snapshot, prefer_manual) = {
+            let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+            guard.prefer_manual_key = cleaned.is_some();
+            guard.manual_api_key = cleaned;
+            (guard.oauth.clone(), guard.prefer_manual_key)
+        };
+        let _ = persist_auth_file(&self.config_dir, oauth_snapshot.as_ref(), prefer_manual);
     }
 
     /// 测试或初始化场景显式写入 OAuth 凭据并持久化落盘。
     #[cfg(test)]
     pub fn store_oauth_for_test(&self, creds: OAuthCredentials) -> Result<(), AppError> {
-        persist_oauth(&self.config_dir, &creds)?;
+        persist_auth_file(&self.config_dir, Some(&creds), false)?;
         let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
         guard.oauth = Some(creds);
         guard.prefer_manual_key = false;
@@ -388,21 +401,81 @@ impl MarketAuthRuntime {
             ));
         };
         let expires_in = body["expires_in"].as_i64().unwrap_or(900).clamp(60, 86_400);
+        // 若首次登录时 tenant_id 因网络抖动未采集到，则在令牌刷新时自动补采一次以稳定租户缓存隔离
+        let (tenant_id, account_user_id) = if creds.tenant_id.is_none() {
+            let (tid, uid) = fetch_oauth_identity(client, market_base, new_access).await;
+            (
+                tid.or(creds.tenant_id.clone()),
+                uid.or(creds.account_user_id.clone()),
+            )
+        } else {
+            (creds.tenant_id.clone(), creds.account_user_id.clone())
+        };
         let updated = OAuthCredentials {
             access_token: new_access.to_owned(),
             refresh_token: new_refresh.to_owned(),
             expires_at: Utc::now() + ChronoDuration::seconds(expires_in),
-            tenant_id: creds.tenant_id.clone(),
-            account_user_id: creds.account_user_id.clone(),
+            tenant_id,
+            account_user_id,
             client_id: creds.client_id.clone(),
         };
-        persist_oauth(&self.config_dir, &updated)?;
+        // 写盘前二次核验：确保未被登出清空后再落盘写回，杜绝凭据复活竞态
+        let (still_present, prefer_manual) = {
+            let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+            (guard.oauth.is_some(), guard.prefer_manual_key)
+        };
+        if !still_present {
+            return Err(oauth_reauth_error(market_base, None));
+        }
+        persist_auth_file(&self.config_dir, Some(&updated), prefer_manual)?;
         {
             let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+            if guard.oauth.is_none() {
+                let keep_prefer = guard.manual_api_key.is_some() && guard.prefer_manual_key;
+                drop(guard);
+                let _ = persist_auth_file(&self.config_dir, None, keep_prefer);
+                return Err(oauth_reauth_error(market_base, None));
+            }
             guard.oauth = Some(updated.clone());
-            guard.prefer_manual_key = false;
         }
         Ok(updated.access_token)
+    }
+
+    /// 若当前处于 OAuth 模式且缺少 `tenant_id`（首次登录网络偶发超时场景），尝试零计费补采并持久化。
+    pub async fn ensure_oauth_identity(&self, client: &reqwest::Client, market_base: &str) {
+        let _lock = self.refresh_lock.lock().await;
+        let maybe_token = {
+            let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+            guard
+                .oauth
+                .as_ref()
+                .filter(|o| o.tenant_id.is_none())
+                .map(|o| o.access_token.clone())
+        };
+        let Some(access_token) = maybe_token else {
+            return;
+        };
+        let (tid, uid) = fetch_oauth_identity(client, market_base, &access_token).await;
+        if tid.is_none() && uid.is_none() {
+            return;
+        }
+        let updated_pair = {
+            let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+            if let Some(ref mut o) = guard.oauth {
+                if o.tenant_id.is_none() {
+                    o.tenant_id = tid;
+                }
+                if o.account_user_id.is_none() {
+                    o.account_user_id = uid;
+                }
+                Some((o.clone(), guard.prefer_manual_key))
+            } else {
+                None
+            }
+        };
+        if let Some((creds, prefer_manual)) = updated_pair {
+            let _ = persist_auth_file(&self.config_dir, Some(&creds), prefer_manual);
+        }
     }
 
     /// 启动 RFC 8628 设备授权流程，返回确认码与经严格同源校验的官网授权链接（不暴露 `device_code`）。
@@ -511,45 +584,39 @@ impl MarketAuthRuntime {
         market_base: &str,
         session_id: &str,
     ) -> Result<DevicePollResult, AppError> {
-        let snapshot = {
-            let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
-            guard.pending.clone()
-        };
-        let Some(sess) = snapshot else {
-            return Ok(DevicePollResult::NoSession);
-        };
-        if !session_id.is_empty() && sess.session_id != session_id {
-            return Ok(DevicePollResult::NoSession);
-        }
-        let now = Utc::now();
-        if sess.expires_at <= now {
-            self.cancel_device_login();
-            return Ok(DevicePollResult::Expired {
-                message: "本次授权确认码已过期，请重新点击登录获取新确认码".into(),
-            });
-        }
-        let remain_secs = (sess.expires_at - now).num_seconds().max(0);
-        if let Some(last) = sess.last_poll_at
-            && last.elapsed() < Duration::from_secs(sess.interval_secs)
-        {
-            return Ok(DevicePollResult::Pending {
-                session_id: sess.session_id,
-                user_code: sess.user_code,
-                verification_uri_complete: sess.verification_uri_complete,
-                expires_in: remain_secs,
-                interval_secs: sess.interval_secs,
-                message: "等待你在系统浏览器中确认授权…".into(),
-            });
-        }
-
-        {
+        // 单写锁原子临界区：合并会话校验、过期判断、节流间隔检查与 last_poll_at 更新，杜绝并发双发
+        let sess = {
             let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
-            if let Some(ref mut p) = guard.pending
-                && p.session_id == sess.session_id
-            {
-                p.last_poll_at = Some(Instant::now());
+            let Some(p) = guard.pending.as_mut() else {
+                return Ok(DevicePollResult::NoSession);
+            };
+            if !session_id.is_empty() && p.session_id != session_id {
+                return Ok(DevicePollResult::NoSession);
             }
-        }
+            let now = Utc::now();
+            if p.expires_at <= now {
+                guard.pending = None;
+                return Ok(DevicePollResult::Expired {
+                    message: "本次授权确认码已过期，请重新点击登录获取新确认码".into(),
+                });
+            }
+            let remain_secs = (p.expires_at - now).num_seconds().max(0);
+            if let Some(last) = p.last_poll_at
+                && last.elapsed() < Duration::from_secs(p.interval_secs)
+            {
+                return Ok(DevicePollResult::Pending {
+                    session_id: p.session_id.clone(),
+                    user_code: p.user_code.clone(),
+                    verification_uri_complete: p.verification_uri_complete.clone(),
+                    expires_in: remain_secs,
+                    interval_secs: p.interval_secs,
+                    message: "等待你在系统浏览器中确认授权…".into(),
+                });
+            }
+            p.last_poll_at = Some(Instant::now());
+            p.clone()
+        };
+        let remain_secs = (sess.expires_at - Utc::now()).num_seconds().max(0);
 
         let token_url = format!("{}/v1/oauth/token", market_base.trim_end_matches('/'));
         let resp = client
@@ -646,7 +713,7 @@ impl MarketAuthRuntime {
             account_user_id,
             client_id: STUDIO_OAUTH_CLIENT_ID.to_owned(),
         };
-        persist_oauth(&self.config_dir, &creds)?;
+        persist_auth_file(&self.config_dir, Some(&creds), false)?;
         {
             let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
             guard.oauth = Some(creds);
@@ -664,17 +731,19 @@ impl MarketAuthRuntime {
     }
 
     fn clear_local_oauth_only(&self) {
-        {
+        let keep_prefer = {
             let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
             guard.oauth = None;
             guard.pending = None;
-        }
-        let path = self.config_dir.join(AUTH_FILE_NAME);
-        let _ = fs::remove_file(path);
+            guard.prefer_manual_key = guard.manual_api_key.is_some();
+            guard.prefer_manual_key
+        };
+        let _ = persist_auth_file(&self.config_dir, None, keep_prefer);
     }
 
-    /// 退出 OAuth 登录：尽力调用主站 `/v1/oauth/revoke` 撤销云端授权，并无条件清除本机密文凭据。
+    /// 退出 OAuth 登录：持单飞刷新互斥锁串行化，杜绝与后台并发令牌刷新产生“登出复活”竞态。
     pub async fn logout_oauth(&self, client: &reqwest::Client, market_base: &str) -> (bool, Value) {
+        let _lock = self.refresh_lock.lock().await;
         let existing = {
             let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
             guard.oauth.clone()
@@ -734,13 +803,7 @@ async fn fetch_oauth_identity(
     (tenant_id, account_user_id)
 }
 
-fn load_persisted_oauth(config_dir: &Path) -> Option<OAuthCredentials> {
-    let path = config_dir.join(AUTH_FILE_NAME);
-    if !path.is_file() {
-        return None;
-    }
-    let val = storage::read_json(&path).ok()?;
-    let rec: DiskOAuthRecord = serde_json::from_value(val).ok()?;
+fn decode_disk_oauth_record(rec: DiskOAuthRecord) -> Option<OAuthCredentials> {
     let access_token = secret_vault::open_secret(&rec.access_token).ok()?;
     let refresh_token = secret_vault::open_secret(&rec.refresh_token).ok()?;
     if access_token.trim().is_empty() || refresh_token.trim().is_empty() {
@@ -765,24 +828,64 @@ fn load_persisted_oauth(config_dir: &Path) -> Option<OAuthCredentials> {
     })
 }
 
-fn persist_oauth(config_dir: &Path, creds: &OAuthCredentials) -> Result<(), AppError> {
+fn load_persisted_auth(config_dir: &Path) -> (Option<OAuthCredentials>, bool) {
+    let path = config_dir.join(AUTH_FILE_NAME);
+    if !path.is_file() {
+        return (None, false);
+    }
+    let Ok(val) = storage::read_json(&path) else {
+        return (None, false);
+    };
+    // 兼容旧版平铺结构，同时支持新版包装结构（含持久化 prefer_manual_key 标志）
+    if val.get("access_token").is_some() {
+        let oauth = serde_json::from_value::<DiskOAuthRecord>(val)
+            .ok()
+            .and_then(decode_disk_oauth_record);
+        return (oauth, false);
+    }
+    let Ok(file) = serde_json::from_value::<DiskMarketAuthFile>(val) else {
+        return (None, false);
+    };
+    let oauth = file.oauth.and_then(decode_disk_oauth_record);
+    (oauth, file.prefer_manual_key)
+}
+
+fn persist_auth_file(
+    config_dir: &Path,
+    creds: Option<&OAuthCredentials>,
+    prefer_manual_key: bool,
+) -> Result<(), AppError> {
+    let path = config_dir.join(AUTH_FILE_NAME);
+    if creds.is_none() && !prefer_manual_key {
+        let _ = fs::remove_file(path);
+        return Ok(());
+    }
     config::private_dir(config_dir)
         .map_err(|_| AppError::unavailable("storage_failed", "无法初始化本机授权配置目录"))?;
-    let sealed_access = secret_vault::seal_secret(&creds.access_token)
-        .map_err(|_| AppError::unavailable("storage_failed", "无法安全封装访问令牌"))?;
-    let sealed_refresh = secret_vault::seal_secret(&creds.refresh_token)
-        .map_err(|_| AppError::unavailable("storage_failed", "无法安全封装刷新令牌"))?;
-    let disk = DiskOAuthRecord {
-        access_token: sealed_access,
-        refresh_token: sealed_refresh,
-        expires_at: creds.expires_at.to_rfc3339(),
-        tenant_id: creds.tenant_id.clone(),
-        account_user_id: creds.account_user_id.clone(),
-        client_id: creds.client_id.clone(),
+    let oauth = match creds {
+        Some(c) => {
+            let sealed_access = secret_vault::seal_secret(&c.access_token)
+                .map_err(|_| AppError::unavailable("storage_failed", "无法安全封装访问令牌"))?;
+            let sealed_refresh = secret_vault::seal_secret(&c.refresh_token)
+                .map_err(|_| AppError::unavailable("storage_failed", "无法安全封装刷新令牌"))?;
+            Some(DiskOAuthRecord {
+                access_token: sealed_access,
+                refresh_token: sealed_refresh,
+                expires_at: c.expires_at.to_rfc3339(),
+                tenant_id: c.tenant_id.clone(),
+                account_user_id: c.account_user_id.clone(),
+                client_id: c.client_id.clone(),
+            })
+        }
+        None => None,
+    };
+    let disk = DiskMarketAuthFile {
+        oauth,
+        prefer_manual_key,
     };
     let val = serde_json::to_value(&disk)
         .map_err(|_| AppError::unavailable("storage_failed", "无法序列化本机授权凭据"))?;
-    storage::write_json(&config_dir.join(AUTH_FILE_NAME), &val)
+    storage::write_json(&path, &val)
 }
 
 /// 严格校验目标 URL 与期望官方基址同源（scheme + host + port 一致，且无控制字符或内嵌 userinfo）。
@@ -1154,6 +1257,144 @@ mod tests {
         assert_eq!(prompt["primary_action"], "oauth_login");
         assert_eq!(auth.active_mode(), "public_preview");
         assert!(!root.join(AUTH_FILE_NAME).exists());
+
+        server_task.abort();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn manual_key_preference_persists_across_reload_and_clears_on_oauth() {
+        let root = std::env::temp_dir().join(format!("sd-oauth-pref-{}", uuid::Uuid::new_v4()));
+        let auth = MarketAuthRuntime::open(&root, Some("manual_demo_key_1".into()), None);
+        // 1) 初始仅有手动 Key -> api_key
+        assert_eq!(auth.active_mode(), "api_key");
+
+        // 2) 完成 OAuth 登录 -> 切换为 oauth 且重启保持 oauth
+        auth.store_oauth_for_test(OAuthCredentials {
+            access_token: "sda_pref_tok".into(),
+            refresh_token: "sdr_pref_tok".into(),
+            expires_at: Utc::now() + ChronoDuration::minutes(15),
+            tenant_id: Some("tenant-pref-1234".into()),
+            account_user_id: None,
+            client_id: STUDIO_OAUTH_CLIENT_ID.into(),
+        })
+        .unwrap();
+        assert_eq!(auth.active_mode(), "oauth");
+        let reloaded_oauth = MarketAuthRuntime::open(&root, Some("manual_demo_key_1".into()), None);
+        assert_eq!(reloaded_oauth.active_mode(), "oauth");
+
+        // 3) 显式在设置页保存手动 Key -> 切至 api_key 且持久化，重启后仍保持 api_key（不再静默回退 OAuth）
+        reloaded_oauth.set_manual_api_key(Some("manual_demo_key_2".into()));
+        assert_eq!(reloaded_oauth.active_mode(), "api_key");
+        let reloaded_manual =
+            MarketAuthRuntime::open(&root, Some("manual_demo_key_2".into()), None);
+        assert_eq!(reloaded_manual.active_mode(), "api_key");
+
+        // 4) 清除手动 Key -> 优雅回退至仍在磁盘的 OAuth 登录态
+        reloaded_manual.set_manual_api_key(None);
+        assert_eq!(reloaded_manual.active_mode(), "oauth");
+        let reloaded_after_clear = MarketAuthRuntime::open(&root, None, None);
+        assert_eq!(reloaded_after_clear.active_mode(), "oauth");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn logout_oauth_serializes_with_inflight_refresh_and_never_resurrects_credentials() {
+        let app = Router::new()
+            .route(
+                "/v1/oauth/token",
+                post(|| async {
+                    tokio::time::sleep(Duration::from_millis(120)).await;
+                    axum::Json(json!({
+                        "access_token": "sda_raced_fresh",
+                        "refresh_token": "sdr_raced_fresh",
+                        "expires_in": 900
+                    }))
+                }),
+            )
+            .route(
+                "/v1/oauth/revoke",
+                post(|| async { axum::Json(json!({"ok": true})) }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let root = std::env::temp_dir().join(format!("sd-oauth-race-{}", uuid::Uuid::new_v4()));
+        let auth = MarketAuthRuntime::open(&root, None, None);
+        auth.store_oauth_for_test(OAuthCredentials {
+            access_token: "sda_old_race".into(),
+            refresh_token: "sdr_old_race".into(),
+            expires_at: Utc::now() + ChronoDuration::seconds(10),
+            tenant_id: Some("tenant-race-9999".into()),
+            account_user_id: None,
+            client_id: STUDIO_OAUTH_CLIENT_ID.into(),
+        })
+        .unwrap();
+
+        let client = reqwest::Client::new();
+        let base = format!("http://{addr}");
+        let auth_r = auth.clone();
+        let cl_r = client.clone();
+        let base_r = base.clone();
+        let refresh_task = tokio::spawn(async move { auth_r.resolve_bearer(&cl_r, &base_r).await });
+
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let (revoked, summary) = auth.logout_oauth(&client, &base).await;
+        let _ = refresh_task.await;
+
+        assert!(revoked);
+        assert_eq!(summary["mode"], "public_preview");
+        assert_eq!(auth.active_mode(), "public_preview");
+        assert!(!auth.has_auth());
+        let reloaded = MarketAuthRuntime::open(&root, None, None);
+        assert_eq!(reloaded.active_mode(), "public_preview");
+        assert!(!reloaded.has_auth());
+
+        server_task.abort();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn ensure_oauth_identity_backfills_missing_tenant_id_and_updates_cache_scope() {
+        let app = Router::new().route(
+            "/v1/cli/auth/status",
+            axum::routing::get(|| async {
+                axum::Json(json!({
+                    "data": {
+                        "tenant_id": "tenant_backfilled_7788",
+                        "account_user_id": "usr_backfilled_1"
+                    }
+                }))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let root = std::env::temp_dir().join(format!("sd-oauth-id-{}", uuid::Uuid::new_v4()));
+        let auth = MarketAuthRuntime::open(&root, None, None);
+        auth.store_oauth_for_test(OAuthCredentials {
+            access_token: "sda_noid_tok".into(),
+            refresh_token: "sdr_noid_tok".into(),
+            expires_at: Utc::now() + ChronoDuration::minutes(15),
+            tenant_id: None,
+            account_user_id: None,
+            client_id: STUDIO_OAUTH_CLIENT_ID.into(),
+        })
+        .unwrap();
+        assert_eq!(auth.cache_scope_token(), "oauth:oauth-tenant");
+
+        let client = reqwest::Client::new();
+        let base = format!("http://{addr}");
+        auth.ensure_oauth_identity(&client, &base).await;
+        assert_eq!(auth.cache_scope_token(), "oauth:tenant_backfilled_7788");
+        assert_eq!(auth.public_summary()["tenant_id_short"], "tena…7788");
 
         server_task.abort();
         let _ = fs::remove_dir_all(&root);

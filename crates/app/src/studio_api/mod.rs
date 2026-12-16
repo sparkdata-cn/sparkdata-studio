@@ -5197,4 +5197,141 @@ assert RiskGuard.clamp_weight(-13.0, 0.18, 0.25, '600036.SH') == 0.0\n",
         assert_eq!(cancelled["ok"], true);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[tokio::test]
+    async fn clear_scope_cache_wipes_failures_overview_honors_oauth_and_lab_pool_surface_upgrade_prompts()
+     {
+        let (dir, state) = make_test_state();
+
+        // 1) OAuth 登录态下 data_gateway::overview 必须报告 configured == true（即使 market_key 为 None）
+        state
+            .config
+            .market_auth
+            .store_oauth_for_test(crate::market_auth::OAuthCredentials {
+                access_token: "sda_ov_tok".into(),
+                refresh_token: "sdr_ov_tok".into(),
+                expires_at: chrono::Utc::now() + chrono::Duration::minutes(15),
+                tenant_id: Some("tenant_ov_1234".into()),
+                account_user_id: None,
+                client_id: crate::market_auth::STUDIO_OAUTH_CLIENT_ID.into(),
+            })
+            .unwrap();
+        let ov = crate::data_gateway::overview(&state.config).await.unwrap();
+        assert_eq!(ov["configured"], true);
+
+        // 2) clear_scope_cache 必须同步清除 cache 与 failures 冷却表，防止买完订阅/升级配额后被 429/403 冷却阻断
+        let sc = crate::data_gateway::scope(&state.config);
+        let sc_ins = sc.clone();
+        state
+            .config
+            .data_runtime
+            .store
+            .run(move |db| {
+                db.execute(
+                    "INSERT OR REPLACE INTO failures(scope,key,until,code,status) VALUES(?1,'*',?2,'rate_limited',429)",
+                    params![sc_ins, Utc::now().timestamp_millis() + 60_000],
+                )
+                .map_err(|_| failure())?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        crate::data_gateway::clear_scope_cache(&state.config).await;
+        let sc_chk = sc.clone();
+        let remain: i64 = state
+            .config
+            .data_runtime
+            .store
+            .run(move |db| {
+                db.query_row(
+                    "SELECT COUNT(*) FROM failures WHERE scope=?1",
+                    [sc_chk],
+                    |r| r.get(0),
+                )
+                .map_err(|_| failure())
+            })
+            .await
+            .unwrap();
+        assert_eq!(remain, 0);
+
+        // 3) AI 策略工坊勾选未开通付费模块（financial）时，post_backtest 与 post_lab_ablation 均返回结构化 upgrade_prompt
+        let bt_req: BacktestReq = serde_json::from_value(json!({
+            "symbol": "XSHG:600519",
+            "strategy_kind": "dividend_defense",
+            "code": "",
+            "lookback": 15,
+            "stop_loss": 0.06,
+            "slippage_bps": 5.0,
+            "data_modules": ["basic", "financial"]
+        }))
+        .unwrap();
+        // 先写入仅开通 basic 的数据枢纽已探测模块快照
+        store_of(&state)
+            .run(|db| {
+                ensure_seeded(db)?;
+                set_kv(db, "unlocked_hub_modules", &json!(["basic"]))
+            })
+            .await
+            .unwrap();
+        let Json(bt_val) = post_backtest(State(state.clone()), Json(bt_req))
+            .await
+            .unwrap();
+        assert_eq!(bt_val["upgrade_prompt"]["kind"], "subscribe_module");
+        assert_eq!(bt_val["upgrade_prompt"]["missing_module"], "financial");
+
+        let ab_req: LabAblationReq = serde_json::from_value(json!({
+            "symbol": "XSHG:600519",
+            "code": "def generate_signals(bars, params):\n    return [0.5 for _ in bars]\n",
+            "compare_module": "financial"
+        }))
+        .unwrap();
+        let Json(ab_val) = post_lab_ablation(State(state.clone()), Json(ab_req))
+            .await
+            .unwrap();
+        assert_eq!(ab_val["status"], "insufficient_real_factor_data");
+        assert_eq!(ab_val["upgrade_prompt"]["kind"], "subscribe_module");
+        assert_eq!(ab_val["upgrade_prompt"]["missing_module"], "financial");
+
+        // 4) 已登录态遭遇现网 429 rate_limited 时，标的池刷新与深度投研均透传结构化 upgrade_quota 错误（绝不吞掉）
+        let app_429 = Router::new().fallback(|| async {
+            (
+                StatusCode::TOO_MANY_REQUESTS,
+                [("retry-after", "25")],
+                axum::Json(
+                    json!({"error": {"code": "rate_limited", "message": "too many requests"}}),
+                ),
+            )
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app_429).await;
+        });
+
+        let mut cfg_429 = (*state.config).clone();
+        cfg_429.market_base = format!("http://{addr}");
+        let mut st_429 = state.clone();
+        st_429.config = std::sync::Arc::new(cfg_429);
+
+        let pool_err = refresh_symbol_pool_quotes_core(&st_429)
+            .await
+            .expect_err("429 频控必须透传升级提示");
+        assert_eq!(pool_err.code, "market_http_429");
+        let pool_up = pool_err.upgrade_prompt.expect("429 必带 upgrade_prompt");
+        assert_eq!(pool_up["kind"], "upgrade_quota");
+        assert_eq!(pool_up["reason"], "rate_limited");
+
+        // 清冷却后测试投研采数同样透传 429 upgrade_quota（不写入空白假报告）
+        crate::data_gateway::clear_scope_cache(&st_429.config).await;
+        let res_err = post_research_sync(State(st_429), Path("XSHG:600519".into()))
+            .await
+            .expect_err("投研采数遇到 429 频控必须直接透传 upgrade_prompt");
+        assert_eq!(res_err.code, "market_http_429");
+        let res_up = res_err.upgrade_prompt.expect("投研 429 upgrade_prompt");
+        assert_eq!(res_up["kind"], "upgrade_quota");
+        assert_eq!(res_up["reason"], "rate_limited");
+
+        srv.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

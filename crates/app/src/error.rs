@@ -5,7 +5,7 @@ use axum::{
 };
 use serde_json::{Value, json};
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct AppError {
     pub status: StatusCode,
     pub code: String,
@@ -25,6 +25,15 @@ impl AppError {
     pub fn with_upgrade_prompt(mut self, prompt: Value) -> Self {
         self.upgrade_prompt = Some(prompt);
         self
+    }
+    /// 是否为须立即阻断并引导前端弹窗处理的鉴权失效（401）或频控/配额上限（429 / batch_too_large）错误。
+    pub fn is_blocking_auth_or_quota_error(&self) -> bool {
+        self.code == "free_quota_exceeded"
+            || self
+                .upgrade_prompt
+                .as_ref()
+                .and_then(|u| u["kind"].as_str())
+                .is_some_and(|k| matches!(k, "reauth_required" | "upgrade_quota"))
     }
     pub fn bad(code: &str, message: &str) -> Self {
         Self::new(StatusCode::BAD_REQUEST, code, message)
