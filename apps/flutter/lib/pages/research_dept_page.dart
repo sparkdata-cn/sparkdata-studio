@@ -311,6 +311,7 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
         border: Border.all(color: p.borderSubtle),
       ),
       child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
         children: [
           Text(
             '投资研究工位',
@@ -318,84 +319,62 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
           ),
           const SizedBox(width: 12),
           Expanded(
-            child: SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: experts.map((exp) {
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                Widget buildCard(JsonMap exp) {
                   final roleName = '${exp['name'] ?? '研究员'}';
                   final assigned = '${exp['model'] ?? ''}'.trim();
                   final st = s.resolveExpertStatus(exp);
                   final isPinging = st.providerId.isNotEmpty && s.pingingProviderIds.contains(st.providerId);
-                  final dotCol = assigned.isEmpty
-                      ? p.textMuted
-                      : (isPinging
-                          ? p.brandAccent
-                          : (st.modelStatus == 'passed'
-                              ? p.emerald
-                              : (st.modelStatus == 'failed' ? p.coral : p.amber)));
-                  final borderCol = assigned.isEmpty
-                      ? p.borderSubtle
-                      : (isPinging
-                          ? p.cyanLine
-                          : (st.modelStatus == 'passed'
-                              ? p.emeraldLine
-                              : (st.modelStatus == 'failed' ? p.coralLine : p.amberLine)));
-                  return Container(
-                    margin: const EdgeInsets.only(right: 8),
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                    decoration: BoxDecoration(
-                      color: p.elevated,
-                      borderRadius: BorderRadius.circular(9),
-                      border: Border.all(color: borderCol),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        WorkingRobotAvatar(
-                          statusColor: dotCol,
-                          working: assigned.isNotEmpty && (st.modelStatus == 'passed' || isPinging),
-                          isDark: p.isDark,
-                          size: 26,
-                        ),
-                        const SizedBox(width: 7),
-                        Text(
-                          roleName,
-                          style: TextStyle(fontSize: 12.2, fontWeight: FontWeight.w700, color: p.textPrimary),
-                        ),
-                        if (assigned.isNotEmpty) ...[
-                          const SizedBox(width: 6),
-                          Text(
-                            assigned,
-                            style: TextStyle(
-                              fontSize: 11.8,
-                              fontWeight: FontWeight.w600,
-                              color: p.brandAccent,
-                            ),
-                          ),
-                        ],
-                        const SizedBox(width: 6),
-                        AiStationStatusBadge(
-                          p: p,
-                          assigned: assigned.isNotEmpty,
-                          isPinging: isPinging,
-                          status: st.modelStatus,
-                          latencyMs: st.latencyMs,
-                          message: st.modelErrorHint,
+                  return AiStationCard(
+                    p: p,
+                    roleName: roleName,
+                    assignedModel: assigned,
+                    isPinging: isPinging,
+                    status: st.modelStatus,
+                    latencyMs: st.latencyMs,
+                    message: st.modelErrorHint,
+                  );
+                }
+
+                // <= 5 个工位且单卡可用宽度 >= 145px 时整行均分铺满，彻底消除右侧裁切；更多工位或超窄屏自动平稳横滚
+                final canFitEvenly = experts.isNotEmpty &&
+                    experts.length <= 5 &&
+                    (constraints.maxWidth - (experts.length - 1) * 8) / experts.length >= 145;
+                if (canFitEvenly) {
+                  return Row(
+                    children: [
+                      for (int i = 0; i < experts.length; i++) ...[
+                        if (i > 0) const SizedBox(width: 8),
+                        Expanded(child: buildCard(experts[i])),
+                      ],
+                    ],
+                  );
+                }
+                return SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      for (int i = 0; i < experts.length; i++) ...[
+                        if (i > 0) const SizedBox(width: 8),
+                        ConstrainedBox(
+                          constraints: const BoxConstraints(minWidth: 162, maxWidth: 220),
+                          child: buildCard(experts[i]),
                         ),
                       ],
-                    ),
-                  );
-                }).toList(),
-              ),
+                    ],
+                  ),
+                );
+              },
             ),
           ),
-          const SizedBox(width: 10),
+          const SizedBox(width: 12),
           StudioBtn(
             key: const Key('research_change_staff_btn'),
             p: p,
             label: '更换员工',
             variant: 'cta',
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
             onTap: () => s.reopenJourney(stage: 2),
           ),
         ],

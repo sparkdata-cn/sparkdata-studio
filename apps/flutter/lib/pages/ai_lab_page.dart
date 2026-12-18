@@ -2752,6 +2752,7 @@ def generate_weights(universe_bars, params):
         border: Border.all(color: p.borderSubtle),
       ),
       child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
         children: [
           Text(
             '策略工坊工位',
@@ -2764,81 +2765,42 @@ def generate_weights(universe_bars, params):
             child: SingleChildScrollView(
               scrollDirection: Axis.horizontal,
               child: Row(
-                children: slots.map((slot) {
-                  final assigned = slot.assigned;
-                  final st = assigned.isEmpty ? null : s.resolveModelNameStatus(assigned);
-                  final isPinging =
-                      st != null && st.providerId.isNotEmpty && s.pingingProviderIds.contains(st.providerId);
-                  final dotCol = assigned.isEmpty
-                      ? p.textMuted
-                      : (isPinging
-                          ? p.brandAccent
-                          : (st!.status == 'passed'
-                              ? p.emerald
-                              : (st.status == 'failed' ? p.coral : p.amber)));
-                  final borderCol = assigned.isEmpty
-                      ? p.borderSubtle
-                      : (isPinging
-                          ? p.cyanLine
-                          : (st!.status == 'passed'
-                              ? p.emeraldLine
-                              : (st.status == 'failed' ? p.coralLine : p.amberLine)));
-                  return Container(
-                    margin: const EdgeInsets.only(right: 8),
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                    decoration: BoxDecoration(
-                      color: p.elevated,
-                      borderRadius: BorderRadius.circular(9),
-                      border: Border.all(color: borderCol),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        WorkingRobotAvatar(
-                          statusColor: dotCol,
-                          working: assigned.isNotEmpty && (st?.status == 'passed' || isPinging),
-                          isDark: p.isDark,
-                          size: 26,
-                        ),
-                        const SizedBox(width: 7),
-                        Text(
-                          slot.role,
-                          style: TextStyle(fontSize: 12.2, fontWeight: FontWeight.w700, color: p.textPrimary),
-                        ),
-                        if (assigned.isNotEmpty) ...[
-                          const SizedBox(width: 6),
-                          Text(
-                            assigned,
-                            style: TextStyle(
-                              fontSize: 11.8,
-                              fontWeight: FontWeight.w600,
-                              color: p.brandAccent,
-                            ),
+                children: [
+                  for (int i = 0; i < slots.length; i++) ...[
+                    if (i > 0) const SizedBox(width: 10),
+                    Builder(
+                      builder: (_) {
+                        final slot = slots[i];
+                        final assigned = slot.assigned;
+                        final st = assigned.isEmpty ? null : s.resolveModelNameStatus(assigned);
+                        final isPinging =
+                            st != null && st.providerId.isNotEmpty && s.pingingProviderIds.contains(st.providerId);
+                        return ConstrainedBox(
+                          constraints: const BoxConstraints(minWidth: 210, maxWidth: 280),
+                          child: AiStationCard(
+                            p: p,
+                            roleName: slot.role,
+                            assignedModel: assigned,
+                            isPinging: isPinging,
+                            status: st?.status ?? 'unassigned',
+                            latencyMs: st?.latencyMs ?? 0,
+                            message: st?.message ?? '',
                           ),
-                        ],
-                        const SizedBox(width: 6),
-                        AiStationStatusBadge(
-                          p: p,
-                          assigned: assigned.isNotEmpty,
-                          isPinging: isPinging,
-                          status: st?.status ?? 'unassigned',
-                          latencyMs: st?.latencyMs ?? 0,
-                          message: st?.message ?? '',
-                        ),
-                      ],
+                        );
+                      },
                     ),
-                  );
-                }).toList(),
+                  ],
+                ],
               ),
             ),
           ),
-          const SizedBox(width: 10),
+          const SizedBox(width: 12),
           StudioBtn(
             key: const Key('lab_change_staff_btn'),
             p: p,
             label: '更换员工',
             variant: 'cta',
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
             onTap: () => s.reopenJourney(stage: 2),
           ),
         ],

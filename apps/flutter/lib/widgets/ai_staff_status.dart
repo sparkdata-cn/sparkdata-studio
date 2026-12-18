@@ -3,7 +3,7 @@ import '../state/studio_store.dart';
 import '../theme/studio_theme.dart';
 import 'studio_fx.dart';
 
-/// 顶部工位条共用的 4 态 AI 员工连通性状态标签（与第 2 幕红黄绿灯 100% 拉齐）：
+/// 顶部工位条共用的 5 态 AI 员工连通性状态标签（与第 2 幕红黄绿灯 100% 拉齐）：
 /// - 空位：待安排（灰）
 /// - 探测中：测通中（蓝脉冲）
 /// - 已通过：已通（绿，悬停可看延迟）
@@ -96,6 +96,123 @@ class AiStationStatusBadge extends StatelessWidget {
     );
 
     return Tooltip(message: tip, child: pill);
+  }
+}
+
+/// 投资研究与策略工坊共用的双行等高 AI 员工工位卡：
+/// - 左侧：机器人状态头像（仅已通/测通中运转）
+/// - 右侧第 1 行：工位角色名称（完整展示不挤占）
+/// - 右侧第 2 行：模型名称 + 5 态连通状态标签（空位仅展示「待安排」标签，上下齐平零冗余）
+class AiStationCard extends StatelessWidget {
+  final StudioPalette p;
+  final String roleName;
+  final String assignedModel;
+  final bool isPinging;
+  final String status; // 'passed' | 'failed' | 'untested' | 'unassigned'
+  final int latencyMs;
+  final String message;
+
+  const AiStationCard({
+    super.key,
+    required this.p,
+    required this.roleName,
+    required this.assignedModel,
+    required this.isPinging,
+    required this.status,
+    this.latencyMs = 0,
+    this.message = '',
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final assigned = assignedModel.trim().isNotEmpty;
+    final dotCol = !assigned
+        ? p.textMuted
+        : (isPinging
+            ? p.brandAccent
+            : (status == 'passed'
+                ? p.emerald
+                : (status == 'failed' ? p.coral : p.amber)));
+    final borderCol = !assigned
+        ? p.borderSubtle
+        : (isPinging
+            ? p.cyanLine
+            : (status == 'passed'
+                ? p.emeraldLine
+                : (status == 'failed' ? p.coralLine : p.amberLine)));
+
+    return Container(
+      constraints: const BoxConstraints(minHeight: 54),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+      decoration: BoxDecoration(
+        color: p.elevated,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: borderCol),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          WorkingRobotAvatar(
+            statusColor: dotCol,
+            working: assigned && (status == 'passed' || isPinging),
+            isDark: p.isDark,
+            size: 28,
+          ),
+          const SizedBox(width: 8),
+          Flexible(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  roleName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12.4,
+                    fontWeight: FontWeight.w800,
+                    color: p.textPrimary,
+                    height: 1.2,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    if (assigned) ...[
+                      Flexible(
+                        child: Text(
+                          assignedModel.trim(),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11.3,
+                            fontWeight: FontWeight.w600,
+                            color: p.brandAccent,
+                            height: 1.15,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 5),
+                    ],
+                    AiStationStatusBadge(
+                      p: p,
+                      assigned: assigned,
+                      isPinging: isPinging,
+                      status: status,
+                      latencyMs: latencyMs,
+                      message: message,
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
   }
 }
 

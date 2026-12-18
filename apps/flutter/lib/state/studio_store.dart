@@ -3499,10 +3499,8 @@ class StudioStore extends ChangeNotifier {
         'api_key': keyHint.trim(),
       });
       providers = objects(res['providers']);
-      if (res['experts'] is List) {
-        if (res['experts'] is List && (res['experts'] as List).isNotEmpty) {
+      if (res['experts'] is List && (res['experts'] as List).isNotEmpty) {
         researchExperts = objects(res['experts']);
-      }
       }
       await syncAllStatePreservingUi();
       showToast('已添加模型卡：$cleanName（${providers.length}/8 · 待连通测试）');
@@ -3521,10 +3519,8 @@ class StudioStore extends ChangeNotifier {
       if (res['role_routes'] is JsonMap) {
         roleRoutes = Map<String, dynamic>.from(res['role_routes'] as JsonMap);
       }
-      if (res['experts'] is List) {
-        if (res['experts'] is List && (res['experts'] as List).isNotEmpty) {
+      if (res['experts'] is List && (res['experts'] as List).isNotEmpty) {
         researchExperts = objects(res['experts']);
-      }
       }
       await syncAllStatePreservingUi();
       showToast('已删除模型卡「$name」并同步清空对应工位');
@@ -3569,10 +3565,8 @@ class StudioStore extends ChangeNotifier {
       if (res['role_routes'] is JsonMap) {
         roleRoutes = Map<String, dynamic>.from(res['role_routes'] as JsonMap);
       }
-      if (res['experts'] is List) {
-        if (res['experts'] is List && (res['experts'] as List).isNotEmpty) {
+      if (res['experts'] is List && (res['experts'] as List).isNotEmpty) {
         researchExperts = objects(res['experts']);
-      }
       }
       await syncAllStatePreservingUi();
       showToast(
@@ -3593,6 +3587,7 @@ class StudioStore extends ChangeNotifier {
     bool silentToast = false,
     bool syncAfter = true,
   }) async {
+    final startRev = configRevision;
     pingingProviderIds.add(id);
     notifyListeners();
     try {
@@ -3614,15 +3609,13 @@ class StudioStore extends ChangeNotifier {
           };
         }).toList();
       }
-      if (res['experts'] is List) {
-        if (res['experts'] is List && (res['experts'] as List).isNotEmpty) {
+      if (res['experts'] is List && (res['experts'] as List).isNotEmpty) {
         researchExperts = objects(res['experts']);
-      }
       }
       final matchedAfter = providers.where((pr) => '${pr['id']}' == id).firstOrNull;
       final afterStatus = matchedAfter != null ? resolveProviderStatus(matchedAfter).status : 'failed';
-      if (afterStatus == 'passed') {
-        _providerFreshPass[id] = (passedAt: DateTime.now(), rev: configRevision);
+      if (afterStatus == 'passed' && configRevision == startRev) {
+        _providerFreshPass[id] = (passedAt: DateTime.now(), rev: startRev);
       } else {
         _providerFreshPass.remove(id);
       }
