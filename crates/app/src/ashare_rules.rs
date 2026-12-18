@@ -178,6 +178,64 @@ pub fn check_constitution_entry_ban(
         ));
     }
 
+    if constitution.ban_star && spec.board == "star" {
+        return Some(format!(
+            "个人交易宪法「科创板禁买」拦截：{label} 属于科创板（688 开头），已按你的避雷铁律禁买"
+        ));
+    }
+
+    if constitution.ban_chinext && spec.board == "chinext" {
+        return Some(format!(
+            "个人交易宪法「创业板禁买」拦截：{label} 属于创业板（300 开头），已按你的避雷铁律禁买"
+        ));
+    }
+
+    None
+}
+
+/// 基于真实历史日线校验低价股与冷门小成交额硬避雷开关（均以近 20 个交易日真实行情计算）。
+pub fn check_constitution_bar_filters(
+    symbol: &str,
+    display_name: &str,
+    bars: &[crate::studio_backtest::DailyBar],
+    constitution: &TradingConstitution,
+) -> Option<String> {
+    let last = bars.last()?;
+    let label = if display_name.trim().is_empty() || display_name.trim() == symbol {
+        symbol.to_owned()
+    } else {
+        format!("{}（{}）", display_name.trim(), symbol)
+    };
+    if constitution.ban_penny_stock && last.close > 0.0 && last.close < 2.0 {
+        return Some(format!(
+            "个人交易宪法「2 元以下低价股禁买」拦截：{label} 最新收盘价 {:.2} 元低于 2.00 元，已禁止新开仓",
+            last.close
+        ));
+    }
+    if constitution.ban_low_liquidity && bars.len() >= 5 {
+        let win = &bars[bars.len().saturating_sub(20)..];
+        let valid_amounts: Vec<f64> = win
+            .iter()
+            .filter_map(|b| {
+                let amt = b.volume * b.close;
+                if amt.is_finite() && amt > 0.0 {
+                    Some(amt)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        if !valid_amounts.is_empty() {
+            let avg_amt = valid_amounts.iter().sum::<f64>() / valid_amounts.len() as f64;
+            if avg_amt < 50_000_000.0 {
+                return Some(format!(
+                    "个人交易宪法「冷门低成交股禁买」拦截：{label} 近 {} 日日均成交额约 {:.1} 万元（低于 5000 万元红线），已禁止新开仓",
+                    valid_amounts.len(),
+                    avg_amt / 10_000.0
+                ));
+            }
+        }
+    }
     None
 }
 
@@ -326,6 +384,17 @@ mod tests {
         assert!(bse_res.is_some_and(|r| r.contains("北交所禁买")));
 
         assert!(check_constitution_entry_ban("XSHG:600519", "贵州茅台", &c).is_none());
+
+        c.ban_star = true;
+        c.ban_chinext = true;
+        assert!(
+            check_constitution_entry_ban("XSHG:688981", "中芯国际", &c)
+                .is_some_and(|r| r.contains("科创板禁买"))
+        );
+        assert!(
+            check_constitution_entry_ban("XSHE:300750", "宁德时代", &c)
+                .is_some_and(|r| r.contains("创业板禁买"))
+        );
     }
 
     #[test]

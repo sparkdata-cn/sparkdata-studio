@@ -1,10 +1,17 @@
 part of '../ai_lab_page.dart';
 
+/// 光缆五态动画枚举：
+/// - slowAmber：静默待命（极低速流动的黄色光缆）
+/// - fastGreenFlash：启动运行中（高速流动的绿色闪动光缆）
+/// - greenSolid：两节点已通过（高亮绿色能量光缆）
+/// - redFlash：下游节点被挡住/未通过（闪动红色告警光缆）
+/// - skipped：手动跳过关口（淡灰虚线直通）
+enum _OpticalCableMode { slowAmber, fastGreenFlash, greenSolid, redFlash, skipped }
+
 extension _AiLabArena on _AiLabPageState {
-  /// 蛇形双向折行策略闯关赛道：
-  /// - 偶数行（0, 2...）：从左向右流动（→）
-  /// - 奇数行（1, 3...）：紧贴上一行最右侧垂直 U 型折行弯道，从右向左反向流动（←）
-  /// - 任意新增自创闸门（最高 10 道）绝不横向顶出屏幕，且每张闸门卡均有充裕宽度容纳「大门敞开」与「拆除」按钮。
+  /// 球形蛇形双向折行策略加工与过关检查赛道：
+  /// - 所有节点均为立体球形（起点 AI 球 + 6..10 道检查球 + 终点验收球）
+  /// - 加粗加长的双向蛇形拓扑光缆：静默极低速流黄 → 点击启动即转高速流绿闪动 → 已过节点高亮绿、执行中节点闪黄、被挡节点及入缆双闪红
   Widget _buildSnakePipeline({
     required StudioPalette p,
     required StudioStore s,
@@ -24,89 +31,102 @@ extension _AiLabArena on _AiLabPageState {
     final gateCount = displayGates.length;
     final totalItems = gateCount + 2; // 0=Origin, 1..G=Gates, G+1=Trophy
 
+    ({bool skipped, bool passed, bool failed, bool testing}) gateStateAt(int gateIdx) {
+      final g = displayGates[gateIdx];
+      final locked = g['locked'] == true || g['metric'] == 'ast';
+      final isOpen = !locked && g['enabled'] == false;
+      final gr = gateResults.where((x) => x['id'] == g['id']).firstOrNull;
+      final revealed = _revealedGateCount < 0 || gateIdx < _revealedGateCount;
+      final testing = _boundedRunning && _activeGateIndex == gateIdx;
+      final hasRes = gr != null && revealed;
+      final skipped = isOpen || (hasRes && gr['skipped'] == true);
+      final passed = !skipped && hasRes && gr['passed'] == true;
+      final failed = !skipped && hasRes && gr['passed'] != true;
+      return (skipped: skipped, passed: passed, failed: failed, testing: testing);
+    }
+
     Widget buildLogicalNode(int logicalIdx) {
       if (logicalIdx == 0) {
-        return _originNode(p, compact: true);
+        return _originSphereNode(p, hasRun: hasRun, allPassed: allPassed);
       }
       if (logicalIdx <= gateCount) {
         final gateIdx = logicalIdx - 1;
-        return _gateStageCard(
+        return _gateSphereNode(
           p,
           s,
           gateIdx,
           displayGates[gateIdx],
           gateResults,
           totalGates: gateCount,
-          compact: true,
         );
       }
-      return _finalTrophyForgeNode(
+      return _finalTrophySphereNode(
         p,
         s,
         hasRun: hasRun,
         allPassed: allPassed,
         passedCnt: passedClosedCnt,
         totalCnt: closedTotalCnt,
-        openCnt: openGateCnt,
         sssEligible: sssEligible,
         cagr: cagr,
-        oos: oos,
         maxDd: maxDd,
         tier: tier,
-        compact: true,
       );
     }
 
-    ({Color color, bool flowing, bool glowing, bool skippedBypass}) edgeSpec(int logicalEdgeIdx) {
-      // logicalEdgeIdx = e 表示连接 item[e] -> item[e+1]
-      // e < gateCount 表示馈入 Gate[e]；e == gateCount 表示馈入终点 Trophy
-      if (logicalEdgeIdx >= gateCount) {
-        final isTraveling = _boundedRunning && _activeGateIndex >= gateCount;
-        final doneWin = hasRun && allPassed;
-        final doneFail = hasRun && !allPassed && !_boundedRunning;
-        return (
-          color: doneWin
-              ? const Color(0xFFEAB308)
-              : (isTraveling ? p.cyan : (doneFail ? p.coral.withValues(alpha: 0.72) : p.borderStrong)),
-          flowing: isTraveling || _celebratingPass,
-          glowing: doneWin || isTraveling,
-          skippedBypass: false,
-        );
+    /// 精确对应每条连接光缆（node[edgeIdx] -> node[edgeIdx + 1]）的五态着色：
+    /// - 目标节点 C 失败/被挡住 -> BC 之间光缆闪动红色（redFlash）
+    /// - 源节点与目标节点均已通过 -> AB 之间光缆高亮绿色（running 时高速流绿，完成后稳态高亮绿）
+    /// - 用户点击「启动策略生成」后（_boundedRunning == true）-> 活跃链路立即变为高速流动绿色闪动光缆
+    /// - 静默态（未启动或未触发）-> 极低速流动的黄色光缆（slowAmber）
+    _OpticalCableMode edgeMode(int edgeIdx) {
+      // edgeIdx 连接 node[edgeIdx] -> node[edgeIdx + 1]
+      // 1) 指向终点验收球（edgeIdx == gateCount）
+      if (edgeIdx >= gateCount) {
+        if (hasRun && allPassed) {
+          return _boundedRunning ? _OpticalCableMode.fastGreenFlash : _OpticalCableMode.greenSolid;
+        }
+        if (!_boundedRunning && hasRun && !allPassed) {
+          final lastSt = gateCount > 0 ? gateStateAt(gateCount - 1) : (skipped: false, passed: false, failed: true, testing: false);
+          return lastSt.passed ? _OpticalCableMode.redFlash : _OpticalCableMode.slowAmber;
+        }
+        if (_boundedRunning) {
+          return _OpticalCableMode.fastGreenFlash;
+        }
+        return _OpticalCableMode.slowAmber;
       }
-      final isTraveling = _boundedRunning && _activeGateIndex == logicalEdgeIdx;
-      if (logicalEdgeIdx == 0) {
-        final started = gateResults.isNotEmpty || _boundedRunning;
-        return (
-          color: isTraveling ? p.cyan : (started ? p.emerald : p.borderStrong),
-          flowing: isTraveling,
-          glowing: started || isTraveling,
-          skippedBypass: false,
-        );
-      }
-      final prevGate = displayGates[logicalEdgeIdx - 1];
-      final prevOpen = prevGate['enabled'] == false && prevGate['locked'] != true;
-      final prevGr = gateResults.where((x) => x['id'] == prevGate['id']).firstOrNull;
-      final prevRevealed = _revealedGateCount < 0 || logicalEdgeIdx <= _revealedGateCount;
-      final prevSkipped = prevOpen || (prevGr != null && prevGr['skipped'] == true && prevRevealed);
-      final prevPassed = !prevSkipped && prevGr != null && prevGr['passed'] == true && prevRevealed;
-      final prevFailed = !prevSkipped && prevGr != null && prevGr['passed'] != true && prevRevealed;
 
-      return (
-        color: isTraveling
-            ? p.cyan
-            : (prevFailed
-                ? p.coral
-                : (prevSkipped ? p.textMuted : (prevPassed ? p.emerald : p.borderStrong))),
-        flowing: isTraveling,
-        glowing: prevPassed || isTraveling,
-        skippedBypass: prevSkipped && !isTraveling,
-      );
+      // 2) 指向第 gateIdx 道检查球（target = Gate[edgeIdx]）
+      final targetSt = gateStateAt(edgeIdx);
+      final sourceFailed = edgeIdx > 0 && gateStateAt(edgeIdx - 1).failed;
+      final sourcePassed = edgeIdx == 0 ? (hasRun || _boundedRunning) : (gateStateAt(edgeIdx - 1).passed || gateStateAt(edgeIdx - 1).skipped);
+
+      if (targetSt.skipped) {
+        return _boundedRunning ? _OpticalCableMode.fastGreenFlash : _OpticalCableMode.skipped;
+      }
+      if (targetSt.failed) {
+        // B 节点通过被 C 节点挡住 -> BC 之间光缆与 C 节点双双闪动红色
+        return _OpticalCableMode.redFlash;
+      }
+      if (sourceFailed) {
+        // 上游已经被挡住，后续未触达链路保持低速静默黄
+        return _OpticalCableMode.slowAmber;
+      }
+      if (targetSt.passed && sourcePassed) {
+        return _boundedRunning ? _OpticalCableMode.fastGreenFlash : _OpticalCableMode.greenSolid;
+      }
+      if (_boundedRunning) {
+        // 点击启动后立即转为高速流动的绿色闪动光缆
+        return _OpticalCableMode.fastGreenFlash;
+      }
+      return _OpticalCableMode.slowAmber;
     }
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        final cols = constraints.maxWidth >= 1060 ? 5 : (constraints.maxWidth >= 780 ? 4 : 3);
-        const connW = 28.0;
+        final cols = constraints.maxWidth >= 920 ? 4 : 3;
+        const slotW = 138.0;
+        const turnH = 68.0;
         final rows = (totalItems / cols).ceil();
 
         return Column(
@@ -118,7 +138,7 @@ extension _AiLabArena on _AiLabPageState {
                   final start = r * cols;
                   final end = math.min(start + cols, totalItems);
                   final count = end - start;
-                  final reversedRow = r.isOdd; // 奇数行从右向左反向流动！
+                  final reversedRow = r.isOdd; // 奇数行从右向左反向折行
 
                   int? logicalAtVisualCol(int c) {
                     if (!reversedRow) {
@@ -128,12 +148,13 @@ extension _AiLabArena on _AiLabPageState {
                     return offsetFromRight < count ? start + offsetFromRight : null;
                   }
 
-                  return IntrinsicHeight(
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        for (int c = 0; c < cols; c++) ...[
-                          Expanded(
+                  return Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      for (int c = 0; c < cols; c++) ...[
+                        SizedBox(
+                          width: slotW,
+                          child: Center(
                             child: Builder(
                               builder: (_) {
                                 final li = logicalAtVisualCol(c);
@@ -141,63 +162,60 @@ extension _AiLabArena on _AiLabPageState {
                               },
                             ),
                           ),
-                          if (c < cols - 1)
-                            Builder(
+                        ),
+                        if (c < cols - 1)
+                          Expanded(
+                            child: Builder(
                               builder: (_) {
                                 final leftLogical = logicalAtVisualCol(c);
                                 final rightLogical = logicalAtVisualCol(c + 1);
                                 if (leftLogical == null || rightLogical == null) {
-                                  return const SizedBox(width: connW);
+                                  return const SizedBox.shrink();
                                 }
-                                // 正向行：left -> right，逻辑边为 leftLogical；反向行：right -> left，逻辑边为 rightLogical
                                 final edgeIdx = reversedRow ? rightLogical : leftLogical;
-                                final spec = edgeSpec(edgeIdx);
-                                return _PipelineBeamConnector(
-                                  animation: _beamCtrl,
-                                  color: spec.color,
-                                  trackColor: p.borderSubtle,
-                                  flowing: spec.flowing,
-                                  glowing: spec.glowing,
-                                  reversed: reversedRow,
-                                  skippedBypass: spec.skippedBypass,
-                                  width: connW,
+                                final mode = edgeMode(edgeIdx);
+                                return Padding(
+                                  padding: const EdgeInsets.only(bottom: 24),
+                                  child: _OpticalCableConnector(
+                                    idleAnimation: _idleCableCtrl,
+                                    fastAnimation: _beamCtrl,
+                                    mode: mode,
+                                    reversed: reversedRow,
+                                  ),
                                 );
                               },
                             ),
-                        ],
+                          ),
                       ],
-                    ),
+                    ],
                   );
                 },
               ),
 
-              // 行间垂直 U 型折行流光衔接轨道（严格居中对齐于右侧最后一列或左侧第一列！）
+              // 行间垂直加长加粗 U 型折行光缆（严格居中对齐上一行尾球与下一行首球，撑满全部高度）
               if (r < rows - 1)
                 Builder(
                   builder: (_) {
                     final targetCol = r.isEven ? (cols - 1) : 0;
                     final turnEdgeIdx = (r + 1) * cols - 1;
-                    final spec = edgeSpec(turnEdgeIdx);
+                    final mode = edgeMode(turnEdgeIdx);
                     return SizedBox(
-                      height: 36,
+                      height: turnH,
                       child: Row(
                         children: [
                           for (int c = 0; c < cols; c++) ...[
-                            Expanded(
+                            SizedBox(
+                              width: slotW,
+                              height: turnH,
                               child: c == targetCol
-                                  ? _SnakeTurnConnector(
-                                      animation: _beamCtrl,
-                                      color: spec.color,
-                                      trackColor: p.borderSubtle,
-                                      flowing: spec.flowing,
-                                      glowing: spec.glowing,
-                                      skippedBypass: spec.skippedBypass,
-                                      turnLabel: r.isEven ? '↙ 反向衔接' : '↘ 折行衔接',
-                                      labelColor: p.textMuted,
+                                  ? _OpticalTurnConnector(
+                                      idleAnimation: _idleCableCtrl,
+                                      fastAnimation: _beamCtrl,
+                                      mode: mode,
                                     )
                                   : const SizedBox.shrink(),
                             ),
-                            if (c < cols - 1) const SizedBox(width: connW),
+                            if (c < cols - 1) const Expanded(child: SizedBox.shrink()),
                           ],
                         ],
                       ),
@@ -211,78 +229,143 @@ extension _AiLabArena on _AiLabPageState {
     );
   }
 
-  Widget _originNode(StudioPalette p, {bool compact = false}) {
+  /// 将检查项映射为普通投资者一秒读懂的大白话，悬停保留详细说明。
+  String _plainGateName(JsonMap g) {
+    final id = '${g['id'] ?? ''}';
+    final metric = '${g['metric'] ?? ''}';
+    if (id == 'g_ast' || metric == 'ast') return '安全不作弊';
+    if (id == 'g_sharpe' || metric == 'oos_sharpe') return '新行情稳健';
+    if (id == 'g_dd' || metric == 'max_dd') return '抗跌守底线';
+    if (id == 'g_slip' || metric == 'slippage_cagr') return '扣费仍能赚';
+    if (id == 'g_corr' || metric == 'corr') return '不与老策略撞车';
+    if (id == 'g_dsr' || metric == 'dsr_prob') return '防凑巧蒙对';
+    return '${g['name'] ?? ''}';
+  }
+
+  String _plainGateRule(JsonMap g, bool locked) {
+    if (locked) return '安全·无偷看';
+    final metric = '${g['metric'] ?? ''}';
+    final op = '${g['op'] ?? '>='}';
+    final th = '${g['threshold'] ?? 1.1}';
+    if (metric == 'max_dd' || metric == 'slippage_cagr' || metric == 'win_rate' || metric == 'cagr') {
+      return '$op $th%';
+    }
+    return '$op $th';
+  }
+
+  String _plainGateExplain(JsonMap g) {
+    final metric = '${g['metric'] ?? ''}';
+    return switch (metric) {
+      'ast' => '检查代码安全且不偷看明天行情价格',
+      'oos_sharpe' => '拿没见过的新行情盲考，看赚得稳不稳',
+      'max_dd' => '历史从最高点往下最惨不能亏超过这条底线',
+      'slippage_cagr' => '扣掉 A 股真实手续费、印花税和买卖价差后平均一年还能赚多少',
+      'corr' => '检查是不是和已有策略买法几乎一样',
+      'dsr_prob' => '防止反复调参数凑巧蒙对历史行情',
+      _ => '${g['name'] ?? ''}',
+    };
+  }
+
+  /// 起点球形节点：AI 策略加工起点
+  Widget _originSphereNode(StudioPalette p, {required bool hasRun, required bool allPassed}) {
     final active = _boundedRunning;
-    return Container(
-      width: compact ? null : 158,
-      padding: EdgeInsets.all(compact ? 11 : 13),
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [p.violetSoft.withValues(alpha: active ? 0.85 : 0.45), p.elevated],
-        ),
-        borderRadius: BorderRadius.circular(13),
-        border: Border.all(color: active ? p.violet : p.violetLine, width: active ? 1.6 : 1.15),
-        boxShadow: active ? [BoxShadow(color: p.violet.withValues(alpha: 0.28), blurRadius: 16)] : null,
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text(
-                _orchMode == 'single' ? '单模型' : (_orchMode == 'dual' ? '双模型攻防' : '多模型协作'),
-                style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: p.violet),
+    final passed = hasRun && !active;
+    return AnimatedBuilder(
+      animation: Listenable.merge([_idleCableCtrl, _beamCtrl]),
+      builder: (_, __) {
+        final flash = active ? (0.55 + 0.45 * math.sin(_beamCtrl.value * 2 * math.pi)) : 0.0;
+        final ringCol = active
+            ? Color.lerp(const Color(0xFF10B981), const Color(0xFF6EE7B7), flash)!
+            : (passed ? const Color(0xFF34D399) : const Color(0xFFF59E0B));
+        final grad = active
+            ? const [Color(0xFF1E5B47), Color(0xFF0A2E25), Color(0xFF061B17)]
+            : (passed
+                ? const [Color(0xFF14533C), Color(0xFF08291E), Color(0xFF051812)]
+                : const [Color(0xFF2B2415), Color(0xFF151828), Color(0xFF0B0F1C)]);
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 128,
+              height: 128,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                gradient: RadialGradient(
+                  center: const Alignment(-0.32, -0.36),
+                  radius: 0.92,
+                  colors: grad,
+                ),
+                border: Border.all(color: ringCol, width: active ? 2.8 : 2.0),
+                boxShadow: [
+                  BoxShadow(
+                    color: ringCol.withValues(alpha: active ? (0.45 + flash * 0.35) : (passed ? 0.34 : 0.18)),
+                    blurRadius: active ? (20 + flash * 12) : 14,
+                    spreadRadius: active ? (1.2 + flash * 1.4) : 0.4,
+                  ),
+                ],
               ),
-              active ? PulsingBeacon(color: p.violet, size: 6.5) : StudioDot(color: p.violet, size: 6.5),
-            ],
-          ),
-          const SizedBox(height: 10),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('写：$_effectiveWriter', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: p.textPrimary)),
-              if (_orchMode != 'single') ...[
-                const SizedBox(height: 3),
-                Text('审：$_effectiveAudit', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11.5, color: p.brandAccent, fontWeight: FontWeight.w600)),
-              ],
-            ],
-          ),
-          const SizedBox(height: 10),
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: p.surface.withValues(alpha: 0.85),
-              borderRadius: BorderRadius.circular(7),
-              border: Border.all(color: p.borderSubtle),
+              padding: const EdgeInsets.all(11),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Text(
+                    'AI 加工起点',
+                    style: TextStyle(
+                      fontSize: 12.2,
+                      fontWeight: FontWeight.w900,
+                      color: active ? const Color(0xFFA7F3D0) : (passed ? const Color(0xFF6EE7B7) : const Color(0xFFFDE68A)),
+                    ),
+                  ),
+                  const SizedBox(height: 5),
+                  Text(
+                    _orchMode == 'single' ? '单工位' : (_orchMode == 'dual' ? '红蓝互查' : '三工位'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w900, color: Colors.white),
+                  ),
+                  const SizedBox(height: 5),
+                  Text(
+                    active ? '第 $_currentRound/$_maxRounds 轮' : (passed ? '✓ 已生成' : '待启动'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11.8,
+                      fontWeight: FontWeight.w700,
+                      color: active ? const Color(0xFF6EE7B7) : const Color(0xFFCBD5E1),
+                    ),
+                  ),
+                ],
+              ),
             ),
-            child: Text(
-              active ? 'R$_currentRound/$_maxRounds 冲关中' : (_currentRound > 0 ? 'R$_currentRound/$_maxRounds 完成' : '待命 · $_maxRounds 轮'),
-              style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: active ? p.violet : p.textSecondary),
+            const SizedBox(height: 6),
+            SizedBox(
+              height: 20,
+              child: Text(
+                '策略起点',
+                style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: p.textSecondary),
+              ),
             ),
-          ),
-        ],
-      ),
+          ],
+        );
+      },
     );
   }
 
-  Widget _gateStageCard(
+  /// 检查关口球形节点：
+  /// - 通过：高亮绿色发光球
+  /// - 正在执行：闪动黄色脉冲球
+  /// - 被挡住/未通过：闪动红色告警球 + 震动反馈
+  /// - 静默待检：深空玻璃球 + 暖黄细环
+  Widget _gateSphereNode(
     StudioPalette p,
     StudioStore s,
     int idx,
     JsonMap g,
     List<JsonMap> gateResults, {
     int totalGates = 6,
-    bool compact = false,
   }) {
     final locked = g['locked'] == true || g['metric'] == 'ast';
     final isOpen = !locked && g['enabled'] == false;
-    final isDiy = g['diy'] == true || '${g['id']}'.startsWith('diy_');
     final gr = gateResults.where((x) => x['id'] == g['id']).firstOrNull;
     final revealed = _revealedGateCount < 0 || idx < _revealedGateCount;
     final testingNow = _boundedRunning && _activeGateIndex == idx;
@@ -292,213 +375,199 @@ extension _AiLabArena on _AiLabPageState {
     final failed = !skippedNow && hasResult && gr['passed'] != true;
     final isShaking = failed && _lastFailedGateId == '${g['id']}';
 
-    final ruleTx = locked ? '零联网 · 零密钥' : '${g['op'] ?? '>='} ${g['threshold'] ?? 1.1}';
+    final ruleTx = _plainGateRule(g, locked);
     final actualTx = '${gr?['actual_label'] ?? gr?['actual'] ?? ''}';
-    final compactActual = actualTx == '0 违规 · 无前视' ? '0违规' : actualTx;
-    final badgeText = testingNow
-        ? (isOpen ? '⏩ 敞开直通' : '⚡ 急速冲刺中')
+    final compactActual = actualTx == '0 违规 · 无前视' ? '通过' : actualTx;
+    final statusTx = testingNow
+        ? (isOpen ? '跳过' : '检查中…')
         : (isOpen
-            ? '🔓 大门敞开 · 跳过'
-            : (passed
-                ? '✓ 击破 · ${compact ? compactActual : actualTx}'
-                : (failed ? '✕ 拦截 · ${compact ? compactActual : actualTx}' : '待闯关')));
+            ? '已跳过'
+            : (passed ? '✓ ${compactActual.isEmpty ? '通过' : compactActual}' : (failed ? '✕ 未通过' : ruleTx)));
 
-    final borderCol = isOpen
-        ? (testingNow ? p.textSecondary : p.borderSubtle)
-        : (testingNow
-            ? p.cyan
-            : (passed ? p.emeraldLine : (failed ? p.coral : (isDiy ? p.violetLine : p.borderStrong))));
+    final Widget sphere = AnimatedBuilder(
+      animation: Listenable.merge([_beamCtrl, _idleCableCtrl]),
+      builder: (_, __) {
+        final flash = 0.5 + 0.5 * math.sin(_beamCtrl.value * 2 * math.pi);
 
-    final cardBg = isOpen
-        ? (p.isDark ? const Color(0xFF141821) : const Color(0xFFEFEDE8))
-        : (testingNow
-            ? p.cyanSoft.withValues(alpha: p.isDark ? 0.62 : 0.78)
-            : (passed
-                ? p.emeraldSoft.withValues(alpha: p.isDark ? 0.38 : 0.56)
-                : (failed
-                    ? p.coralSoft.withValues(alpha: p.isDark ? 0.48 : 0.72)
-                    : (locked ? (p.isDark ? const Color(0xFF0D172B) : const Color(0xFFF3EFE6)) : p.elevated))));
+        Color borderCol;
+        List<Color> sphereGrad;
+        List<BoxShadow>? shadows;
+        Color statusCol;
 
-    final Widget card = AnimatedScale(
-      scale: testingNow && !isOpen ? 1.03 : 1.0,
-      duration: const Duration(milliseconds: 160),
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 200),
-        width: compact ? null : 168,
-        padding: EdgeInsets.all(compact ? 11 : 12),
-        decoration: BoxDecoration(
-          color: cardBg,
-          borderRadius: BorderRadius.circular(13),
-          border: Border.all(
-            color: borderCol,
-            width: testingNow && !isOpen ? 1.8 : ((passed || failed) ? 1.45 : 1.0),
-          ),
-          boxShadow: testingNow && !isOpen
-              ? [BoxShadow(color: p.cyan.withValues(alpha: 0.42), blurRadius: 18, spreadRadius: 1)]
-              : (passed
-                  ? [BoxShadow(color: p.emerald.withValues(alpha: 0.20), blurRadius: 12)]
-                  : (failed ? [BoxShadow(color: p.coral.withValues(alpha: 0.24), blurRadius: 12)] : null)),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        if (isOpen) {
+          borderCol = const Color(0x5564748B);
+          sphereGrad = const [Color(0xFF1D2230), Color(0xFF121622), Color(0xFF0B0E17)];
+          shadows = null;
+          statusCol = const Color(0xFF94A3B8);
+        } else if (testingNow) {
+          // 正在执行的节点：闪动的黄色
+          borderCol = Color.lerp(const Color(0xFFF59E0B), const Color(0xFFFEF08A), flash)!;
+          sphereGrad = [
+            Color.lerp(const Color(0xFF78350F), const Color(0xFFB45309), flash)!,
+            const Color(0xFF451A03),
+            const Color(0xFF1C0E03),
+          ];
+          shadows = [
+            BoxShadow(
+              color: const Color(0xFFFACC15).withValues(alpha: 0.42 + flash * 0.48),
+              blurRadius: 18 + flash * 16,
+              spreadRadius: 1.5 + flash * 2.5,
+            ),
+          ];
+          statusCol = const Color(0xFFFEF08A);
+        } else if (failed) {
+          // 被挡住/未通过的节点：闪动红色
+          borderCol = Color.lerp(const Color(0xFFEF4444), const Color(0xFFFDA4AF), flash)!;
+          sphereGrad = [
+            Color.lerp(const Color(0xFF7F1D1D), const Color(0xFFB91C1C), flash)!,
+            const Color(0xFF450A0A),
+            const Color(0xFF1F0608),
+          ];
+          shadows = [
+            BoxShadow(
+              color: const Color(0xFFEF4444).withValues(alpha: 0.45 + flash * 0.48),
+              blurRadius: 18 + flash * 16,
+              spreadRadius: 1.5 + flash * 2.5,
+            ),
+          ];
+          statusCol = const Color(0xFFFECDD3);
+        } else if (passed) {
+          // 已通过的节点：高亮绿色
+          borderCol = const Color(0xFF34D399);
+          sphereGrad = const [Color(0xFF10B981), Color(0xFF047857), Color(0xFF052E24)];
+          shadows = const [
+            BoxShadow(color: Color(0x8810B981), blurRadius: 22, spreadRadius: 1.6),
+            BoxShadow(color: Color(0x446EE7B7), blurRadius: 10, spreadRadius: 0.5),
+          ];
+          statusCol = const Color(0xFFD1FAE5);
+        } else {
+          // 静默态：深空玻璃球 + 暖黄微光边
+          borderCol = const Color(0x88F59E0B);
+          sphereGrad = const [Color(0xFF24293D), Color(0xFF13192C), Color(0xFF0A0F1E)];
+          shadows = const [
+            BoxShadow(color: Color(0x28F59E0B), blurRadius: 12),
+          ];
+          statusCol = const Color(0xFFFDE68A);
+        }
+
+        return Column(
+          mainAxisSize: MainAxisSize.min,
           children: [
-            if (testingNow && !isOpen) ...[
-              ClipRRect(
-                borderRadius: BorderRadius.circular(99),
-                child: LinearProgressIndicator(
-                  minHeight: 2.5,
-                  backgroundColor: p.cyan.withValues(alpha: 0.16),
-                  valueColor: AlwaysStoppedAnimation<Color>(p.cyan),
-                ),
-              ),
-              const SizedBox(height: 6),
-            ],
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Flexible(
-                  child: Text(
-                    locked
-                        ? '闸门 01 🔒'
-                        : '闸门 ${(idx + 1).toString().padLeft(2, '0')}${isDiy ? '·自创' : ''}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w800,
-                      color: isOpen
-                          ? p.textMuted
-                          : (testingNow ? p.cyan : (isDiy ? p.violet : p.textMuted)),
+            Tooltip(
+              message: '${_plainGateName(g)}（$ruleTx）\n${_plainGateExplain(g)}',
+              child: AnimatedScale(
+                scale: (testingNow || failed) ? (1.0 + flash * 0.045) : 1.0,
+                duration: const Duration(milliseconds: 120),
+                child: Container(
+                  width: 128,
+                  height: 128,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    gradient: RadialGradient(
+                      center: const Alignment(-0.32, -0.36),
+                      radius: 0.92,
+                      colors: sphereGrad,
+                    ),
+                    border: Border.all(
+                      color: borderCol,
+                      width: (testingNow || failed || passed) ? 2.8 : 1.8,
+                    ),
+                    boxShadow: shadows,
+                  ),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 11),
+                  child: Opacity(
+                    opacity: isOpen ? 0.56 : 1.0,
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Text(
+                          locked ? '第01关 🔒' : '第${(idx + 1).toString().padLeft(2, '0')}关',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w800,
+                            color: passed
+                                ? const Color(0xFFD1FAE5)
+                                : (testingNow ? const Color(0xFFFEF08A) : (failed ? const Color(0xFFFECDD3) : const Color(0xFFCBD5E1))),
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          _plainGateName(g),
+                          textAlign: TextAlign.center,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 13.4,
+                            fontWeight: FontWeight.w900,
+                            color: Colors.white,
+                            height: 1.18,
+                          ),
+                        ),
+                        const SizedBox(height: 5),
+                        Text(
+                          statusTx,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w800,
+                            color: statusCol,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                 ),
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (!locked && !_boundedRunning) ...[
-                      Tooltip(
-                        message: isOpen
-                            ? '当前为「大门敞开」状态（闯关跳过）；点击重新闭合恢复校验'
-                            : '点击设为「大门敞开」（闯关跳过本关；放宽官方基准将触发公平性封顶最高 A 级）',
-                        child: InkWell(
+              ),
+            ),
+            const SizedBox(height: 6),
+            SizedBox(
+              height: 20,
+              child: !locked && !_boundedRunning
+                  ? Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        InkWell(
                           onTap: () => s.toggleGateOpen('${g['id']}'),
-                          borderRadius: BorderRadius.circular(6),
+                          borderRadius: BorderRadius.circular(5),
                           child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
                             decoration: BoxDecoration(
                               color: isOpen ? p.amberSoft : p.input,
-                              borderRadius: BorderRadius.circular(6),
+                              borderRadius: BorderRadius.circular(5),
                               border: Border.all(color: isOpen ? p.amberLine : p.borderSubtle),
                             ),
                             child: Text(
-                              isOpen ? '🔒 闭合' : '🔓 敞开',
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w700,
-                                color: isOpen ? p.amber : p.textSecondary,
-                              ),
+                              isOpen ? '恢复' : '跳过',
+                              style: TextStyle(fontSize: 10.8, fontWeight: FontWeight.w700, color: isOpen ? p.amber : p.textMuted),
                             ),
                           ),
                         ),
-                      ),
-                      const SizedBox(width: 4),
-                      Tooltip(
-                        message: totalGates <= 3 ? '考场至少须保留 3 道闸门' : '拆除该闸门',
-                        child: InkWell(
-                          onTap: () => s.removeGate('${g['id']}'),
-                          borderRadius: BorderRadius.circular(5),
-                          child: Padding(
-                            padding: const EdgeInsets.all(2),
-                            child: Icon(
-                              Icons.close_rounded,
-                              size: 13.5,
-                              color: totalGates <= 3 ? p.borderStrong : p.textMuted,
+                        if (totalGates > 3) ...[
+                          const SizedBox(width: 4),
+                          InkWell(
+                            onTap: () => s.removeGate('${g['id']}'),
+                            borderRadius: BorderRadius.circular(5),
+                            child: Padding(
+                              padding: const EdgeInsets.all(2),
+                              child: Icon(Icons.close_rounded, size: 13, color: p.textMuted),
                             ),
                           ),
-                        ),
-                      ),
-                      const SizedBox(width: 4),
-                    ],
-                    testingNow
-                        ? PulsingBeacon(color: isOpen ? p.textMuted : p.cyan, size: 6.5)
-                        : StudioDot(
-                            color: isOpen
-                                ? p.borderStrong
-                                : (passed ? p.emerald : (failed ? p.coral : p.textMuted)),
-                            size: 6.5,
-                          ),
-                  ],
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            Opacity(
-              opacity: isOpen ? 0.56 : 1.0,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    '${g['name']}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w800,
-                      color: isOpen ? p.textSecondary : p.textPrimary,
+                        ],
+                      ],
+                    )
+                  : Text(
+                      locked ? '必检安全关' : '',
+                      style: TextStyle(fontSize: 10.8, color: p.textMuted),
                     ),
-                  ),
-                  const SizedBox(height: 3),
-                  Text(
-                    isOpen ? '$ruleTx（已豁免）' : ruleTx,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 11.5,
-                      color: p.textSecondary,
-                      decoration: isOpen ? TextDecoration.lineThrough : null,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 10),
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 5),
-              alignment: Alignment.center,
-              decoration: BoxDecoration(
-                color: isOpen
-                    ? p.surface.withValues(alpha: 0.72)
-                    : (testingNow
-                        ? p.cyanSoft
-                        : (passed ? p.emeraldSoft : (failed ? p.coralSoft : p.surface))),
-                borderRadius: BorderRadius.circular(7),
-                border: Border.all(
-                  color: isOpen
-                      ? p.borderSubtle
-                      : (testingNow ? p.cyanLine : (passed ? p.emeraldLine : (failed ? p.coralLine : p.borderSubtle))),
-                ),
-              ),
-              child: Text(
-                badgeText,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w800,
-                  color: isOpen
-                      ? p.textMuted
-                      : (testingNow ? p.cyan : (passed ? p.emerald : (failed ? p.coral : p.textMuted))),
-                ),
-              ),
             ),
           ],
-        ),
-      ),
+        );
+      },
     );
 
-    if (!isShaking) return card;
+    if (!isShaking) return sphere;
     return AnimatedBuilder(
       animation: _shakeCtrl,
       builder: (context, child) {
@@ -506,263 +575,179 @@ extension _AiLabArena on _AiLabPageState {
         final dx = t > 0 && t < 1 ? math.sin(t * 5 * math.pi) * (1 - t) * 7.0 : 0.0;
         return Transform.translate(offset: Offset(dx, 0), child: child);
       },
-      child: card,
+      child: sphere,
     );
   }
 
-  /// 终点站：整合过关卡至流水线最后一步！过闸成功高闪高亮 + 放射星尘爆闪 + 自动直接入库策略资产库。
-  Widget _finalTrophyForgeNode(
+  /// 终点球形验收节点：全过即高闪金色/翠绿存入「运行中心」。
+  Widget _finalTrophySphereNode(
     StudioPalette p,
     StudioStore s, {
     required bool hasRun,
     required bool allPassed,
     required int passedCnt,
     required int totalCnt,
-    int openCnt = 0,
     bool sssEligible = true,
     required String cagr,
-    required String oos,
     required String maxDd,
     required String tier,
-    bool compact = false,
   }) {
     final bt = s.lastBacktest;
     final mintBlocked = hasRun && !_isResultMintable(bt);
     final unlockedWin = hasRun && allPassed && !mintBlocked;
+    final testingFinal = _boundedRunning && _activeGateIndex >= totalCnt;
+    final failedFinal = !_boundedRunning && hasRun && !allPassed;
 
     return AnimatedBuilder(
-      animation: _celebrateCtrl,
+      animation: Listenable.merge([_celebrateCtrl, _beamCtrl]),
       builder: (context, _) {
+        final flash = 0.5 + 0.5 * math.sin(_beamCtrl.value * 2 * math.pi);
         final glowPulse = _celebratingPass ? (0.55 + 0.45 * math.sin(_celebrateCtrl.value * 2 * math.pi)) : 0.0;
-        final sweepAngle = _celebratingPass ? _celebrateCtrl.value * 2 * math.pi : 0.0;
 
-        return Container(
-          width: compact ? null : 242,
-          padding: EdgeInsets.all(unlockedWin ? 2.4 : 1.2),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(15),
-            gradient: unlockedWin
-                ? SweepGradient(
-                    transform: GradientRotation(sweepAngle),
-                    colors: const [
-                      Color(0xFFFEF08A),
-                      Color(0xFFEAB308),
-                      Color(0xFF34D399),
-                      Color(0xFF38BDF8),
-                      Color(0xFFFEF08A),
-                    ],
-                  )
-                : null,
-            color: unlockedWin ? null : (hasRun && !allPassed ? p.coralLine : const Color(0x448AB4F8)),
-            boxShadow: unlockedWin
-                ? [
-                    BoxShadow(
-                      color: const Color(0xFFEAB308).withValues(alpha: 0.38 + glowPulse * 0.42),
-                      blurRadius: 20 + glowPulse * 20,
-                      spreadRadius: glowPulse * 3.0,
-                    ),
-                  ]
-                : null,
-          ),
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(13.5),
-            child: Stack(
-              children: [
-                Positioned.fill(
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.topLeft,
-                        end: Alignment.bottomRight,
-                        colors: unlockedWin
-                            ? const [Color(0xFF2B220B), Color(0xFF14151E), Color(0xFF11231E)]
-                            : (hasRun && !allPassed
-                                ? const [Color(0xFF261318), Color(0xFF12121A)]
-                                : const [Color(0xFF161A26), Color(0xFF0E1119)]),
-                      ),
-                    ),
-                  ),
-                ),
-                if (unlockedWin)
-                  Positioned.fill(
-                    child: IgnorePointer(
-                      child: CustomPaint(
-                        painter: _VictoryStarburstPainter(phase: _celebrateCtrl.value),
-                      ),
-                    ),
-                  ),
-                Padding(
-                  padding: const EdgeInsets.all(13),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Flexible(
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 7.5, vertical: 3),
-                              decoration: BoxDecoration(
-                                gradient: unlockedWin
-                                    ? const LinearGradient(colors: [Color(0xFFFEF08A), Color(0xFFEAB308)])
-                                    : null,
-                                color: unlockedWin
-                                    ? null
-                                    : (hasRun && !allPassed ? const Color(0x33F43F5E) : const Color(0x22FFFFFF)),
-                                borderRadius: BorderRadius.circular(99),
-                              ),
-                              child: Text(
-                                unlockedWin
-                                    ? '🏆 ${StrategyTierSpec.shortLabel(tier)} 晋级'
-                                    : (mintBlocked
-                                        ? '🚫 证据受限禁铸'
-                                        : (hasRun && !allPassed ? '💥 拦截未入库' : '🔒 终极过关卡')),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 11.5,
-                                  fontWeight: FontWeight.w900,
-                                  color: unlockedWin
-                                      ? const Color(0xFF1C1403)
-                                      : (hasRun && !allPassed ? const Color(0xFFFDA4AF) : const Color(0xFFCBD5E1)),
-                                ),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 4),
-                          Text(
-                            hasRun ? '$passedCnt/$totalCnt 过闸' : (sssEligible ? '最高 SSS' : '最高 A 级'),
-                            style: TextStyle(
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w700,
-                              color: unlockedWin
-                                  ? const Color(0xFFFEF08A)
-                                  : (!sssEligible ? const Color(0xFFFBBF24) : const Color(0xFF94A3B8)),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 8),
-                      Text(
-                        unlockedWin && _lastPromotedName.isNotEmpty ? _lastPromotedName : _nameCtrl.text,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w800,
-                          color: unlockedWin ? const Color(0xFFFEFCE8) : const Color(0xFFE2E8F0),
-                        ),
-                      ),
-                      const SizedBox(height: 5),
-                      Text(
-                        unlockedWin
-                            ? '年化 $cagr · 夏普 $oos · 回撤 $maxDd\n已验印入库'
-                            : (mintBlocked
-                                ? '证据或宪法受限，禁止铸卡'
-                                : (hasRun
-                                    ? '未通过全部闭合闸门，禁止铸卡'
-                                    : (sssEligible
-                                        ? '全过闸保底 S，实证可升 SS/SSS'
-                                        : '考场已放宽，封顶最高 A 级'))),
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          height: 1.4,
-                          color: unlockedWin
-                              ? const Color(0xFFA7F3D0)
-                              : (!sssEligible ? const Color(0xFFFDE68A) : const Color(0xFF94A3B8)),
-                        ),
-                      ),
-                      const SizedBox(height: 9),
-                      InkWell(
-                        onTap: mintBlocked
-                            ? null
-                            : (unlockedWin ? () => s.selectNav(3) : (_boundedRunning ? null : _startBoundedResearch)),
-                        borderRadius: BorderRadius.circular(8),
-                        child: Container(
-                          width: double.infinity,
-                          padding: const EdgeInsets.symmetric(vertical: 6.5),
-                          alignment: Alignment.center,
-                          decoration: BoxDecoration(
-                            gradient: unlockedWin
-                                ? const LinearGradient(colors: [Color(0xFFFEF08A), Color(0xFFEAB308)])
-                                : null,
-                            color: unlockedWin ? null : const Color(0x1EFFFFFF),
-                            borderRadius: BorderRadius.circular(8),
-                            border: Border.all(
-                              color: unlockedWin ? const Color(0xFFFEF08A) : const Color(0x33FFFFFF),
-                            ),
-                          ),
-                          child: Text(
-                            unlockedWin
-                                ? '✦ 前往策略资产库 →'
-                                : (mintBlocked
-                                    ? '🚫 证据受限已禁用'
-                                    : (_boundedRunning ? '⚡ 闯关中…' : '▶ 启动闯关解锁')),
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w900,
-                              color: unlockedWin ? const Color(0xFF140E02) : const Color(0xFFE2E8F0),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
+        final Color ringCol;
+        final List<Color> grad;
+        final List<BoxShadow>? shadows;
+        if (unlockedWin) {
+          ringCol = const Color(0xFF34D399);
+          grad = const [Color(0xFF10B981), Color(0xFF047857), Color(0xFF1E290F)];
+          shadows = [
+            BoxShadow(
+              color: const Color(0xFF10B981).withValues(alpha: 0.55 + glowPulse * 0.35),
+              blurRadius: 24 + glowPulse * 14,
+              spreadRadius: 2.0 + glowPulse * 2.0,
             ),
-          ),
+            const BoxShadow(color: Color(0x66EAB308), blurRadius: 16),
+          ];
+        } else if (testingFinal) {
+          ringCol = Color.lerp(const Color(0xFFF59E0B), const Color(0xFFFEF08A), flash)!;
+          grad = const [Color(0xFFB45309), Color(0xFF451A03), Color(0xFF1C0E03)];
+          shadows = [
+            BoxShadow(color: const Color(0xFFFACC15).withValues(alpha: 0.5 + flash * 0.4), blurRadius: 22),
+          ];
+        } else if (failedFinal || mintBlocked) {
+          ringCol = Color.lerp(const Color(0xFFEF4444), const Color(0xFFFDA4AF), flash)!;
+          grad = const [Color(0xFF991B1B), Color(0xFF450A0A), Color(0xFF1F0608)];
+          shadows = [
+            BoxShadow(color: const Color(0xFFEF4444).withValues(alpha: 0.45 + flash * 0.45), blurRadius: 20),
+          ];
+        } else {
+          ringCol = const Color(0x99F59E0B);
+          grad = const [Color(0xFF2E2614), Color(0xFF151929), Color(0xFF0A0F1E)];
+          shadows = const [BoxShadow(color: Color(0x33F59E0B), blurRadius: 14)];
+        }
+
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            InkWell(
+              onTap: mintBlocked
+                  ? null
+                  : (unlockedWin ? () => s.selectNav(3) : (_boundedRunning ? null : _startBoundedResearch)),
+              customBorder: const CircleBorder(),
+              child: Container(
+                width: 134,
+                height: 134,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  gradient: RadialGradient(
+                    center: const Alignment(-0.30, -0.35),
+                    radius: 0.92,
+                    colors: grad,
+                  ),
+                  border: Border.all(color: ringCol, width: unlockedWin || testingFinal || failedFinal ? 3.0 : 2.0),
+                  boxShadow: shadows,
+                ),
+                padding: const EdgeInsets.all(11),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Text(
+                      unlockedWin
+                          ? '🏆 ${StrategyTierSpec.shortLabel(tier)}'
+                          : (mintBlocked ? '🚫 暂未入库' : (failedFinal ? '未全过' : '最终验收')),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 13.8,
+                        fontWeight: FontWeight.w900,
+                        color: unlockedWin ? const Color(0xFFFEF08A) : Colors.white,
+                      ),
+                    ),
+                    const SizedBox(height: 5),
+                    Text(
+                      unlockedWin
+                          ? '年赚 $cagr'
+                          : (hasRun ? '过 $passedCnt/$totalCnt 关' : (sssEligible ? '最高 SSS' : '最高 A 级')),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w800,
+                        color: unlockedWin ? const Color(0xFFD1FAE5) : const Color(0xFFCBD5E1),
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      unlockedWin ? '进运行中心 →' : (failedFinal ? '最惨 $maxDd' : '全过自动入库'),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11.4,
+                        fontWeight: FontWeight.w700,
+                        color: unlockedWin ? const Color(0xFFFEF08A) : const Color(0xFF94A3B8),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 6),
+            SizedBox(
+              height: 20,
+              child: Text(
+                unlockedWin ? '已存入运行中心' : '终点入库',
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w700,
+                  color: unlockedWin ? p.emerald : p.textSecondary,
+                ),
+              ),
+            ),
+          ],
         );
       },
     );
   }
-
 }
 
-/// 高燃策略闯关双向流光连接轨道（支持左→右与右→左反向折行流光、大门敞开低阻虚线穿行及多粒子彗星尾迹）。
-class _PipelineBeamConnector extends StatelessWidget {
-  final Animation<double> animation;
-  final Color color;
-  final Color trackColor;
-  final bool flowing;
-  final bool glowing;
+/// 加粗加长横向拓扑光缆（支持五态：极低速流黄 / 高速闪绿 / 高亮通绿 / 闪动告警红 / 跳过虚线）。
+class _OpticalCableConnector extends StatelessWidget {
+  final Animation<double> idleAnimation;
+  final Animation<double> fastAnimation;
+  final _OpticalCableMode mode;
   final bool reversed;
-  final bool skippedBypass;
-  final double width;
 
-  const _PipelineBeamConnector({
-    required this.animation,
-    required this.color,
-    required this.trackColor,
-    required this.flowing,
-    required this.glowing,
+  const _OpticalCableConnector({
+    required this.idleAnimation,
+    required this.fastAnimation,
+    required this.mode,
     this.reversed = false,
-    this.skippedBypass = false,
-    this.width = 28,
   });
 
   @override
   Widget build(BuildContext context) {
     return SizedBox(
-      width: width,
-      child: Center(
-        child: SizedBox(
-          width: width,
-          height: 28,
-          child: AnimatedBuilder(
-            animation: animation,
-            builder: (context, _) => CustomPaint(
-              painter: _ConnectorPainter(
-                phase: flowing ? animation.value : 0.0,
-                color: color,
-                trackColor: trackColor,
-                flowing: flowing,
-                glowing: glowing,
-                reversed: reversed,
-                skippedBypass: skippedBypass,
-              ),
-            ),
+      width: double.infinity,
+      height: 36,
+      child: AnimatedBuilder(
+        animation: Listenable.merge([idleAnimation, fastAnimation]),
+        builder: (context, _) => CustomPaint(
+          size: Size.infinite,
+          painter: _OpticalCablePainter(
+            idlePhase: idleAnimation.value,
+            fastPhase: fastAnimation.value,
+            mode: mode,
+            reversed: reversed,
           ),
         ),
       ),
@@ -770,78 +755,112 @@ class _PipelineBeamConnector extends StatelessWidget {
   }
 }
 
-class _ConnectorPainter extends CustomPainter {
-  final double phase;
-  final Color color;
-  final Color trackColor;
-  final bool flowing;
-  final bool glowing;
+class _OpticalCablePainter extends CustomPainter {
+  final double idlePhase;
+  final double fastPhase;
+  final _OpticalCableMode mode;
   final bool reversed;
-  final bool skippedBypass;
 
-  _ConnectorPainter({
-    required this.phase,
-    required this.color,
-    required this.trackColor,
-    required this.flowing,
-    required this.glowing,
+  _OpticalCablePainter({
+    required this.idlePhase,
+    required this.fastPhase,
+    required this.mode,
     required this.reversed,
-    required this.skippedBypass,
   });
 
   @override
   void paint(Canvas canvas, Size size) {
     final cy = size.height / 2;
+    final dir = reversed ? -1.0 : 1.0;
 
-    if (skippedBypass) {
-      // 大门敞开：灰阶低阻虚线直通轨
-      final dashPaint = Paint()
-        ..color = color.withValues(alpha: 0.52)
-        ..strokeWidth = 2.0
+    if (mode == _OpticalCableMode.skipped) {
+      final dash = Paint()
+        ..color = const Color(0x6694A3B8)
+        ..strokeWidth = 3.0
         ..strokeCap = StrokeCap.round;
-      for (double x = 2; x < size.width - 2; x += 6.5) {
-        canvas.drawLine(Offset(x, cy), Offset(math.min(x + 3.2, size.width - 2), cy), dashPaint);
+      for (double x = 2; x < size.width - 2; x += 9) {
+        canvas.drawLine(Offset(x, cy), Offset(math.min(x + 4.5, size.width - 2), cy), dash);
       }
-    } else {
-      // 能量轨底层柔光
-      if (glowing) {
-        canvas.drawLine(
-          Offset(0, cy),
-          Offset(size.width, cy),
-          Paint()
-            ..color = color.withValues(alpha: 0.24)
-            ..strokeWidth = 7.0
-            ..strokeCap = StrokeCap.round,
-        );
-      }
-      canvas.drawLine(
-        Offset(0, cy),
-        Offset(size.width, cy),
-        Paint()
-          ..color = glowing ? color.withValues(alpha: 0.72) : trackColor
-          ..strokeWidth = glowing ? 3.2 : 2.2
-          ..strokeCap = StrokeCap.round,
-      );
+      return;
     }
 
-    // 清晰方向箭头（偶数行指向右 →，奇数行指向左 ←）
-    final arrowX = size.width * 0.5;
-    final dir = reversed ? -1.0 : 1.0;
-    final arrowPath = Path()
-      ..moveTo(arrowX + 4.0 * dir, cy)
-      ..lineTo(arrowX - 2.6 * dir, cy - 4.0)
-      ..lineTo(arrowX - 2.6 * dir, cy + 4.0)
-      ..close();
-    canvas.drawPath(
-      arrowPath,
-      Paint()..color = glowing ? color : (skippedBypass ? color.withValues(alpha: 0.55) : trackColor),
+    final flashWave = 0.5 + 0.5 * math.sin(fastPhase * 2 * math.pi);
+
+    late Color baseCol;
+    late Color coreCol;
+    late double glowAlpha;
+    late double pulsePhase;
+    late int cometCount;
+    late double tubeW;
+
+    switch (mode) {
+      case _OpticalCableMode.slowAmber:
+        baseCol = const Color(0xFFF59E0B);
+        coreCol = const Color(0xFFFEF08A);
+        glowAlpha = 0.22;
+        pulsePhase = idlePhase; // 极低速流动的黄色
+        cometCount = 1;
+        tubeW = 6.2;
+      case _OpticalCableMode.fastGreenFlash:
+        baseCol = Color.lerp(const Color(0xFF10B981), const Color(0xFF6EE7B7), flashWave)!;
+        coreCol = const Color(0xFFD1FAE5);
+        glowAlpha = 0.34 + flashWave * 0.36;
+        pulsePhase = fastPhase; // 高速流动的绿色闪动光缆
+        cometCount = 3;
+        tubeW = 7.4;
+      case _OpticalCableMode.greenSolid:
+        baseCol = const Color(0xFF10B981);
+        coreCol = const Color(0xFFA7F3D0);
+        glowAlpha = 0.36;
+        pulsePhase = idlePhase;
+        cometCount = 2;
+        tubeW = 7.0;
+      case _OpticalCableMode.redFlash:
+        baseCol = Color.lerp(const Color(0xFFEF4444), const Color(0xFFFDA4AF), flashWave)!;
+        coreCol = const Color(0xFFFFE4E6);
+        glowAlpha = 0.34 + flashWave * 0.44;
+        pulsePhase = fastPhase; // 闪动红色光缆
+        cometCount = 2;
+        tubeW = 7.6;
+      case _OpticalCableMode.skipped:
+        return;
+    }
+
+    // 1. 粗光缆外发光鞘层
+    canvas.drawLine(
+      Offset(0, cy),
+      Offset(size.width, cy),
+      Paint()
+        ..color = baseCol.withValues(alpha: glowAlpha)
+        ..strokeWidth = tubeW + 8.0
+        ..strokeCap = StrokeCap.round,
+    );
+    // 2. 光缆主玻璃管体
+    canvas.drawLine(
+      Offset(0, cy),
+      Offset(size.width, cy),
+      Paint()
+        ..color = baseCol.withValues(alpha: mode == _OpticalCableMode.slowAmber ? 0.62 : 0.90)
+        ..strokeWidth = tubeW
+        ..strokeCap = StrokeCap.round,
+    );
+    // 3. 光缆内芯导丝
+    canvas.drawLine(
+      Offset(0, cy),
+      Offset(size.width, cy),
+      Paint()
+        ..color = coreCol.withValues(alpha: mode == _OpticalCableMode.slowAmber ? 0.50 : 0.80)
+        ..strokeWidth = 2.4
+        ..strokeCap = StrokeCap.round,
     );
 
-    if (flowing) {
-      // 3 粒子高速彗星光束 + 拖尾能量线
-      final t = reversed ? (1.0 - phase) : phase;
+    // 4. 流动能量彗星光束
+    for (int i = 0; i < cometCount; i++) {
+      final raw = (pulsePhase + i / cometCount) % 1.0;
+      final t = reversed ? (1.0 - raw) : raw;
       final headX = t * size.width;
-      final tailX = (headX - 13.0 * dir).clamp(0.0, size.width);
+      final tailLen = mode == _OpticalCableMode.slowAmber ? 16.0 : 24.0;
+      final tailX = (headX - tailLen * dir).clamp(0.0, size.width);
       canvas.drawLine(
         Offset(tailX, cy),
         Offset(headX, cy),
@@ -849,214 +868,200 @@ class _ConnectorPainter extends CustomPainter {
           ..shader = LinearGradient(
             begin: reversed ? Alignment.centerRight : Alignment.centerLeft,
             end: reversed ? Alignment.centerLeft : Alignment.centerRight,
-            colors: [color.withValues(alpha: 0.0), color],
-          ).createShader(Rect.fromLTRB(math.min(tailX, headX), cy - 3, math.max(tailX, headX), cy + 3))
-          ..strokeWidth = 4.4
+            colors: [baseCol.withValues(alpha: 0.0), coreCol],
+          ).createShader(Rect.fromLTRB(math.min(tailX, headX), cy - 4, math.max(tailX, headX), cy + 4))
+          ..strokeWidth = tubeW - 1.0
           ..strokeCap = StrokeCap.round,
       );
       canvas.drawCircle(
         Offset(headX, cy),
-        8.5,
+        mode == _OpticalCableMode.slowAmber ? 6.5 : 9.5,
         Paint()
           ..shader = RadialGradient(
-            colors: [color, color.withValues(alpha: 0.0)],
-          ).createShader(Rect.fromCircle(center: Offset(headX, cy), radius: 8.5)),
+            colors: [coreCol, baseCol.withValues(alpha: 0.0)],
+          ).createShader(Rect.fromCircle(center: Offset(headX, cy), radius: mode == _OpticalCableMode.slowAmber ? 6.5 : 9.5)),
       );
-      canvas.drawCircle(Offset(headX, cy), 3.6, Paint()..color = Colors.white);
-
-      // 第二跟随微光脉冲粒子，强化急速冲刺感
-      final t2 = reversed ? (1.0 - ((phase + 0.5) % 1.0)) : ((phase + 0.5) % 1.0);
-      final bx2 = t2 * size.width;
-      canvas.drawCircle(Offset(bx2, cy), 2.4, Paint()..color = color.withValues(alpha: 0.85));
+      canvas.drawCircle(
+        Offset(headX, cy),
+        mode == _OpticalCableMode.slowAmber ? 2.6 : 3.6,
+        Paint()..color = Colors.white,
+      );
     }
+
+    // 5. 中央方向光箭
+    final ax = size.width * 0.5;
+    final arrow = Path()
+      ..moveTo(ax + 5.5 * dir, cy)
+      ..lineTo(ax - 3.5 * dir, cy - 5.2)
+      ..lineTo(ax - 3.5 * dir, cy + 5.2)
+      ..close();
+    canvas.drawPath(arrow, Paint()..color = coreCol);
   }
 
   @override
-  bool shouldRepaint(covariant _ConnectorPainter old) =>
-      old.phase != phase ||
-      old.color != color ||
-      old.flowing != flowing ||
-      old.glowing != glowing ||
-      old.reversed != reversed ||
-      old.skippedBypass != skippedBypass;
+  bool shouldRepaint(covariant _OpticalCablePainter old) =>
+      old.idlePhase != idlePhase ||
+      old.fastPhase != fastPhase ||
+      old.mode != mode ||
+      old.reversed != reversed;
 }
 
-/// 蛇形赛道行间垂直 U 型折行流光轨道（严密居中于上一行末尾列与下一行首列之间，带流光彗星与方向标识）。
-class _SnakeTurnConnector extends StatelessWidget {
-  final Animation<double> animation;
-  final Color color;
-  final Color trackColor;
-  final bool flowing;
-  final bool glowing;
-  final bool skippedBypass;
-  final String turnLabel;
-  final Color labelColor;
+/// 加粗加长垂直折行光缆（严格居中连接上下两行尾球与首球，支持同样五态动效）。
+class _OpticalTurnConnector extends StatelessWidget {
+  final Animation<double> idleAnimation;
+  final Animation<double> fastAnimation;
+  final _OpticalCableMode mode;
 
-  const _SnakeTurnConnector({
-    required this.animation,
-    required this.color,
-    required this.trackColor,
-    required this.flowing,
-    required this.glowing,
-    required this.skippedBypass,
-    required this.turnLabel,
-    required this.labelColor,
+  const _OpticalTurnConnector({
+    required this.idleAnimation,
+    required this.fastAnimation,
+    required this.mode,
   });
 
   @override
   Widget build(BuildContext context) {
-    return Stack(
-      alignment: Alignment.center,
-      children: [
-        Positioned.fill(
-          child: AnimatedBuilder(
-            animation: animation,
-            builder: (context, _) => CustomPaint(
-              painter: _SnakeTurnPainter(
-                phase: flowing ? animation.value : 0.0,
-                color: color,
-                trackColor: trackColor,
-                flowing: flowing,
-                glowing: glowing,
-                skippedBypass: skippedBypass,
-              ),
-            ),
+    return SizedBox.expand(
+      child: AnimatedBuilder(
+        animation: Listenable.merge([idleAnimation, fastAnimation]),
+        builder: (_, __) => CustomPaint(
+          size: Size.infinite,
+          painter: _OpticalTurnPainter(
+            idlePhase: idleAnimation.value,
+            fastPhase: fastAnimation.value,
+            mode: mode,
           ),
         ),
-        Transform.translate(
-          offset: const Offset(52, 0),
-          child: Text(
-            turnLabel,
-            style: TextStyle(
-              fontSize: 11.5,
-              fontWeight: FontWeight.w700,
-              color: glowing ? color : labelColor,
-            ),
-          ),
-        ),
-      ],
+      ),
     );
   }
 }
 
-class _SnakeTurnPainter extends CustomPainter {
-  final double phase;
-  final Color color;
-  final Color trackColor;
-  final bool flowing;
-  final bool glowing;
-  final bool skippedBypass;
+class _OpticalTurnPainter extends CustomPainter {
+  final double idlePhase;
+  final double fastPhase;
+  final _OpticalCableMode mode;
 
-  _SnakeTurnPainter({
-    required this.phase,
-    required this.color,
-    required this.trackColor,
-    required this.flowing,
-    required this.glowing,
-    required this.skippedBypass,
+  _OpticalTurnPainter({
+    required this.idlePhase,
+    required this.fastPhase,
+    required this.mode,
   });
 
   @override
   void paint(Canvas canvas, Size size) {
     final cx = size.width / 2;
-    if (skippedBypass) {
-      final dashPaint = Paint()
-        ..color = color.withValues(alpha: 0.52)
-        ..strokeWidth = 2.0
+
+    if (mode == _OpticalCableMode.skipped) {
+      final dash = Paint()
+        ..color = const Color(0x6694A3B8)
+        ..strokeWidth = 3.0
         ..strokeCap = StrokeCap.round;
-      for (double y = 2; y < size.height - 2; y += 6.5) {
-        canvas.drawLine(Offset(cx, y), Offset(cx, math.min(y + 3.2, size.height - 2)), dashPaint);
+      for (double y = 2; y < size.height - 2; y += 9) {
+        canvas.drawLine(Offset(cx, y), Offset(cx, math.min(y + 4.5, size.height - 2)), dash);
       }
-    } else {
-      if (glowing) {
-        canvas.drawLine(
-          Offset(cx, 0),
-          Offset(cx, size.height),
-          Paint()
-            ..color = color.withValues(alpha: 0.24)
-            ..strokeWidth = 7.5
-            ..strokeCap = StrokeCap.round,
-        );
-      }
-      canvas.drawLine(
-        Offset(cx, 0),
-        Offset(cx, size.height),
-        Paint()
-          ..color = glowing ? color.withValues(alpha: 0.78) : trackColor
-          ..strokeWidth = glowing ? 3.2 : 2.2
-          ..strokeCap = StrokeCap.round,
-      );
+      return;
     }
 
-    // 向下流动箭头
-    final ay = size.height * 0.56;
-    final arrow = Path()
-      ..moveTo(cx, ay + 4.5)
-      ..lineTo(cx - 4.2, ay - 2.5)
-      ..lineTo(cx + 4.2, ay - 2.5)
-      ..close();
-    canvas.drawPath(
-      arrow,
-      Paint()..color = glowing ? color : (skippedBypass ? color.withValues(alpha: 0.55) : trackColor),
+    final flashWave = 0.5 + 0.5 * math.sin(fastPhase * 2 * math.pi);
+
+    late Color baseCol;
+    late Color coreCol;
+    late double glowAlpha;
+    late double pulsePhase;
+    late int cometCount;
+    late double tubeW;
+
+    switch (mode) {
+      case _OpticalCableMode.slowAmber:
+        baseCol = const Color(0xFFF59E0B);
+        coreCol = const Color(0xFFFEF08A);
+        glowAlpha = 0.22;
+        pulsePhase = idlePhase;
+        cometCount = 1;
+        tubeW = 6.2;
+      case _OpticalCableMode.fastGreenFlash:
+        baseCol = Color.lerp(const Color(0xFF10B981), const Color(0xFF6EE7B7), flashWave)!;
+        coreCol = const Color(0xFFD1FAE5);
+        glowAlpha = 0.34 + flashWave * 0.36;
+        pulsePhase = fastPhase;
+        cometCount = 2;
+        tubeW = 7.4;
+      case _OpticalCableMode.greenSolid:
+        baseCol = const Color(0xFF10B981);
+        coreCol = const Color(0xFFA7F3D0);
+        glowAlpha = 0.36;
+        pulsePhase = idlePhase;
+        cometCount = 2;
+        tubeW = 7.0;
+      case _OpticalCableMode.redFlash:
+        baseCol = Color.lerp(const Color(0xFFEF4444), const Color(0xFFFDA4AF), flashWave)!;
+        coreCol = const Color(0xFFFFE4E6);
+        glowAlpha = 0.34 + flashWave * 0.44;
+        pulsePhase = fastPhase;
+        cometCount = 2;
+        tubeW = 7.6;
+      case _OpticalCableMode.skipped:
+        return;
+    }
+
+    canvas.drawLine(
+      Offset(cx, 0),
+      Offset(cx, size.height),
+      Paint()
+        ..color = baseCol.withValues(alpha: glowAlpha)
+        ..strokeWidth = tubeW + 8.0
+        ..strokeCap = StrokeCap.round,
+    );
+    canvas.drawLine(
+      Offset(cx, 0),
+      Offset(cx, size.height),
+      Paint()
+        ..color = baseCol.withValues(alpha: mode == _OpticalCableMode.slowAmber ? 0.62 : 0.90)
+        ..strokeWidth = tubeW
+        ..strokeCap = StrokeCap.round,
+    );
+    canvas.drawLine(
+      Offset(cx, 0),
+      Offset(cx, size.height),
+      Paint()
+        ..color = coreCol.withValues(alpha: mode == _OpticalCableMode.slowAmber ? 0.50 : 0.80)
+        ..strokeWidth = 2.4
+        ..strokeCap = StrokeCap.round,
     );
 
-    if (flowing) {
-      final by = phase * size.height;
-      final tailY = (by - 14.0).clamp(0.0, size.height);
+    for (int i = 0; i < cometCount; i++) {
+      final raw = (pulsePhase + i / cometCount) % 1.0;
+      final headY = raw * size.height;
+      final tailY = (headY - 20.0).clamp(0.0, size.height);
       canvas.drawLine(
         Offset(cx, tailY),
-        Offset(cx, by),
+        Offset(cx, headY),
         Paint()
-          ..color = color
-          ..strokeWidth = 4.2
+          ..color = coreCol
+          ..strokeWidth = tubeW - 1.2
           ..strokeCap = StrokeCap.round,
       );
       canvas.drawCircle(
-        Offset(cx, by),
-        8.0,
+        Offset(cx, headY),
+        8.5,
         Paint()
           ..shader = RadialGradient(
-            colors: [color, color.withValues(alpha: 0.0)],
-          ).createShader(Rect.fromCircle(center: Offset(cx, by), radius: 8.0)),
+            colors: [coreCol, baseCol.withValues(alpha: 0.0)],
+          ).createShader(Rect.fromCircle(center: Offset(cx, headY), radius: 8.5)),
       );
-      canvas.drawCircle(Offset(cx, by), 3.4, Paint()..color = Colors.white);
+      canvas.drawCircle(Offset(cx, headY), 3.3, Paint()..color = Colors.white);
     }
+
+    final ay = size.height * 0.56;
+    final arrow = Path()
+      ..moveTo(cx, ay + 5.5)
+      ..lineTo(cx - 5.0, ay - 3.5)
+      ..lineTo(cx + 5.0, ay - 3.5)
+      ..close();
+    canvas.drawPath(arrow, Paint()..color = coreCol);
   }
 
   @override
-  bool shouldRepaint(covariant _SnakeTurnPainter old) =>
-      old.phase != phase ||
-      old.color != color ||
-      old.flowing != flowing ||
-      old.glowing != glowing ||
-      old.skippedBypass != skippedBypass;
-}
-
-/// 过闸胜利星尘放射微光（装饰终点过关卡，强化破闸胜利喜悦感）。
-class _VictoryStarburstPainter extends CustomPainter {
-  final double phase;
-
-  _VictoryStarburstPainter({required this.phase});
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final cx = size.width * 0.82;
-    final cy = size.height * 0.24;
-    for (int i = 0; i < 8; i++) {
-      final angle = (i / 8.0) * 2 * math.pi + phase * 1.4;
-      final pulse = 0.35 + 0.65 * (0.5 + 0.5 * math.sin(phase * 2 * math.pi + i * 1.1));
-      final dist = 14.0 + pulse * 26.0;
-      final px = cx + math.cos(angle) * dist;
-      final py = cy + math.sin(angle) * dist;
-      final col = i.isEven ? const Color(0xFFFEF08A) : const Color(0xFF6EE7B7);
-      canvas.drawCircle(
-        Offset(px, py),
-        1.5 + pulse * 1.4,
-        Paint()..color = col.withValues(alpha: 0.25 + pulse * 0.55),
-      );
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant _VictoryStarburstPainter old) => old.phase != phase;
+  bool shouldRepaint(covariant _OpticalTurnPainter old) =>
+      old.idlePhase != idlePhase || old.fastPhase != fastPhase || old.mode != mode;
 }

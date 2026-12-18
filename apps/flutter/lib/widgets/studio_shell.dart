@@ -1,9 +1,10 @@
 import 'package:flutter/material.dart';
 import '../api.dart';
 import '../pages/ai_lab_page.dart';
-import '../pages/community_cards_page.dart';
 import '../pages/data_hub_page.dart';
 import '../pages/execution_ledger_page.dart';
+import '../pages/journey_stage.dart';
+import '../pages/live_bridge_page.dart';
 import '../pages/overview_page.dart';
 import '../pages/research_dept_page.dart';
 import '../pages/risk_center_page.dart';
@@ -68,16 +69,28 @@ class _StudioShellState extends State<StudioShell> with WidgetsBindingObserver {
       backgroundColor: p.canvas,
       body: Stack(
         children: [
-          Row(
-            children: [
-              // ==================== 左侧 238px 统一 6+1 导航栏 ====================
+          AnimatedSwitcher(
+            duration: const Duration(milliseconds: 420),
+            switchInCurve: Curves.easeOutCubic,
+            switchOutCurve: Curves.easeInCubic,
+            child: s.journeyActive
+                ? JourneyStage(
+                    key: const ValueKey('stage_journey'),
+                    store: s,
+                    p: p,
+                    onRequestShutdown: () => _confirmShutdownDialog(context, p, s),
+                  )
+                : Row(
+                    key: const ValueKey('stage_cockpit'),
+                    children: [
+              // ==================== 左侧 206px 精简 7 页导航栏 ====================
               Container(
-                width: 238,
+                width: 206,
                 decoration: BoxDecoration(
                   color: p.sidebar,
                   border: Border(right: BorderSide(color: p.borderSubtle)),
                 ),
-                padding: const EdgeInsets.fromLTRB(12, 16, 12, 14),
+                padding: const EdgeInsets.fromLTRB(10, 16, 10, 14),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
@@ -110,47 +123,40 @@ class _StudioShellState extends State<StudioShell> with WidgetsBindingObserver {
                           ),
                           const SizedBox(width: 10),
                           Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  'SparkData Studio',
-                                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: p.textPrimary, height: 1.2),
-                                ),
-                                Text('个人开源 AI 量化工作台', style: TextStyle(fontSize: 11.5, color: p.textMuted)),
-                              ],
+                            child: Text(
+                              'SparkData Studio',
+                              style: TextStyle(fontSize: 15.2, fontWeight: FontWeight.w800, color: p.textPrimary, height: 1.2),
                             ),
                           ),
                         ],
                       ),
                     ),
 
-                    // 主导航区：四阶段工作流分组（支持窄高度平滑滚动，杜绝 800px 视口垂直溢出）
+                    // 主导航区：简洁扁平列表（不分区分类、无多余小字）
                     Expanded(
                       child: SingleChildScrollView(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            _navStageHeader(p, '① 投研与数据', first: true),
                             _navItem(
                               p,
                               s,
                               0,
                               '◈',
-                              '总控台',
+                              '总览',
                               trailing: PulsingBeacon(
                                 color: s.activeStrategiesCount > 0 ? p.emerald : p.textMuted,
                                 size: 6.5,
                                 active: s.activeNav == 0 && s.activeStrategiesCount > 0,
                               ),
                             ),
-                            _navItem(p, s, 6, '🔬', '个股深度投研'),
+                            _navItem(p, s, 6, '🔬', '投资研究'),
                             _navItem(
                               p,
                               s,
                               1,
                               '⇶',
-                              '数据枢纽',
+                              '数据采集',
                               trailing: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
@@ -165,8 +171,8 @@ class _StudioShellState extends State<StudioShell> with WidgetsBindingObserver {
                                   const SizedBox(width: 5),
                                   Text(
                                     s.dataHubState == 'running'
-                                        ? '运行'
-                                        : (dsStatus == 'red' ? '故障' : '$unlockedMod/$totalMod'),
+                                        ? '采集中'
+                                        : (dsStatus == 'red' ? '异常' : '$unlockedMod/$totalMod'),
                                     style: TextStyle(
                                       fontSize: 11.5,
                                       fontWeight: FontWeight.w600,
@@ -179,96 +185,65 @@ class _StudioShellState extends State<StudioShell> with WidgetsBindingObserver {
                                 ],
                               ),
                             ),
-
-                            _navStageHeader(p, '② 策略与验证'),
-                            _navItem(p, s, 2, '◎', 'AI 策略工坊'),
+                            _navItem(p, s, 2, '◎', '策略工坊'),
                             _navItem(
                               p,
                               s,
                               3,
                               '✦',
-                              '策略资产库',
-                              trailing: s.passedCount > 0
-                                  ? Text(
-                                      '${s.passedCount}',
-                                      style: TextStyle(
-                                        fontSize: 11.5,
-                                        fontWeight: FontWeight.w700,
-                                        color: s.sssCount > 0 ? p.gold : p.textMuted,
-                                        fontFeatures: const [FontFeature.tabularFigures()],
-                                      ),
+                              '运行中心',
+                              activeOverride: s.activeNav == 3 || s.activeNav == 8,
+                              trailing: s.activeStrategiesCount > 0
+                                  ? const HighVisRunningBeacon(
+                                      key: Key('sidebar_run_center_running_beacon'),
+                                      size: 11.5,
+                                      color: Color(0xFF00FFA3),
                                     )
-                                  : null,
+                                  : (s.passedCount > 0
+                                      ? Text(
+                                          '${s.passedCount}',
+                                          style: TextStyle(
+                                            fontSize: 11.5,
+                                            fontWeight: FontWeight.w700,
+                                            color: s.sssCount > 0 ? p.gold : p.textMuted,
+                                            fontFeatures: const [FontFeature.tabularFigures()],
+                                          ),
+                                        )
+                                      : null),
                             ),
-                            _navItem(
-                              p,
-                              s,
-                              8,
-                              '🌐',
-                              '社区配方库',
-                              trailing: s.communityCards.isNotEmpty
-                                  ? Text(
-                                      '${s.communityCards.length}',
-                                      style: TextStyle(
-                                        fontSize: 11.5,
-                                        fontWeight: FontWeight.w600,
-                                        color: p.textMuted,
-                                        fontFeatures: const [FontFeature.tabularFigures()],
-                                      ),
-                                    )
-                                  : null,
-                            ),
-
-                            _navStageHeader(p, '③ 宪法与复盘'),
                             _navItem(
                               p,
                               s,
                               4,
                               '❖',
-                              '交易宪法与风控',
+                              '风控中心',
                               trailing: cbLv == 'L0'
                                   ? StudioDot(color: p.emerald, size: 6)
-                                  : MiniTag.tone(p, cbLv, 'red'),
+                                  : MiniTag.tone(p, cbLv == 'L3' ? '清仓线' : (cbLv == 'L2' ? '停新买' : '预警'), 'red'),
                             ),
-                            _navItem(p, s, 5, '⚡', '影子账本与复盘'),
+                            _navItem(p, s, 5, '⚡', '账本复盘'),
+                            _navItem(
+                              p,
+                              s,
+                              9,
+                              '🔒',
+                              '实盘连接',
+                              trailing: StudioDot(color: p.coral, size: 6),
+                            ),
                           ],
                         ),
                       ),
                     ),
 
-                    // 底部固定「④ 系统配置」与单一电源图标「完全关闭系统」
+                    // 底部固定「系统设置」与「完全关闭系统」
                     Container(
                       padding: const EdgeInsets.only(top: 9),
                       decoration: BoxDecoration(border: Border(top: BorderSide(color: p.borderSubtle))),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          Padding(
-                            padding: const EdgeInsets.fromLTRB(6, 0, 6, 5),
-                            child: Text(
-                              '④ 系统配置',
-                              style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: p.textMuted),
-                            ),
-                          ),
                           _settingsFootItem(p, s),
-                          const SizedBox(height: 6),
-                          Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
-                            child: Row(
-                              children: [
-                                StudioDot(color: p.emerald, size: 7, glow: true),
-                                const SizedBox(width: 7),
-                                Expanded(
-                                  child: Text(
-                                    '${Uri.base.host.isNotEmpty ? (Uri.base.hasPort ? '${Uri.base.host}:${Uri.base.port}' : Uri.base.host) : '127.0.0.1:8787'} · 本地优先',
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(fontSize: 11.5, color: p.textMuted),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(height: 6),
+                          const SizedBox(height: 8),
                           _ShutdownFootButton(
                             p: p,
                             shuttingDown: s.systemShuttingDown,
@@ -310,29 +285,40 @@ class _StudioShellState extends State<StudioShell> with WidgetsBindingObserver {
                             key: const Key('studio_topbar_right'),
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              // SparkData 账号 OAuth / 权限状态胶囊
-                              _buildTopbarAccountPill(p, s, unlockedMod, totalMod),
+                              // 全部功能区均保留：模式切换胶囊（仅 AI为主模式 / 人工为主模式）+ 登录 SparkData
+                              _buildTopbarCollabPill(p, s),
                               const SizedBox(width: 6),
-                              // 全局深/浅主题紧凑单按钮切换（浅色显示「☾ 深空蓝」，深色显示「☀ 暖纸浅」）
-                              _compactSwitchBtn(
-                                p,
-                                label: s.isDark ? '☀ 暖纸浅' : '☾ 深空蓝',
-                                tooltip: s.isDark ? '切换为暖纸浅色主题' : '切换为深空暗夜主题',
-                                onTap: () => s.setTheme(!s.isDark),
-                              ),
-                              if (_showPnlToggle(s.activeNav)) ...[
+                              _buildTopbarAccountPill(p, s, unlockedMod, totalMod),
+                              // 其余快捷控制仅在「总览」功能区保留，其他功能区顶部保持极致清爽
+                              if (s.activeNav == 0) ...[
                                 const SizedBox(width: 6),
                                 _compactSwitchBtn(
                                   p,
-                                  label: s.pnlIntl ? '绿涨红跌' : '红涨绿跌',
-                                  tooltip: '点击切换红涨绿跌 / 绿涨红跌配色',
-                                  dotColor: s.pnlIntl
-                                      ? (p.isDark ? const Color(0xFF34D399) : const Color(0xFF187648))
-                                      : (p.isDark ? const Color(0xFFFB7185) : const Color(0xFFB3372C)),
-                                  onTap: () => s.setPnlScheme(!s.pnlIntl),
+                                  label: s.isFullscreen ? '⛶ 窗口化' : '⛶ 全屏',
+                                  tooltip: s.isFullscreen ? '切换为窗口化显示' : '切换为全屏沉浸显示',
+                                  onTap: () => s.toggleWindowMode(),
                                 ),
+                                const SizedBox(width: 6),
+                                _compactSwitchBtn(
+                                  p,
+                                  label: s.isDark ? '☀ 暖纸浅' : '☾ 深空蓝',
+                                  tooltip: s.isDark ? '切换为暖纸浅色主题' : '切换为深空暗夜主题',
+                                  onTap: () => s.setTheme(!s.isDark),
+                                ),
+                                if (_showPnlToggle(s.activeNav)) ...[
+                                  const SizedBox(width: 6),
+                                  _compactSwitchBtn(
+                                    p,
+                                    label: s.pnlIntl ? '绿涨红跌' : '红涨绿跌',
+                                    tooltip: '点击切换红涨绿跌 / 绿涨红跌配色',
+                                    dotColor: s.pnlIntl
+                                        ? (p.isDark ? const Color(0xFF34D399) : const Color(0xFF187648))
+                                        : (p.isDark ? const Color(0xFFFB7185) : const Color(0xFFB3372C)),
+                                    onTap: () => s.setPnlScheme(!s.pnlIntl),
+                                  ),
+                                ],
+                                ..._buildTopbarRightActions(context, p, s),
                               ],
-                              ..._buildTopbarRightActions(context, p, s),
                             ],
                           ),
                         ],
@@ -349,6 +335,7 @@ class _StudioShellState extends State<StudioShell> with WidgetsBindingObserver {
                 ),
               ),
             ],
+          ),
           ),
 
           // 右下角持久化提示通知栈（精致多行卡片，停留直至用户点击「好的」或「×」手动关闭）
@@ -629,35 +616,30 @@ class _StudioShellState extends State<StudioShell> with WidgetsBindingObserver {
     );
     switch (s.activeNav) {
       case 0:
-        final actCnt = s.activeStrategiesCount;
-        final shadowLabel = actCnt > 0 ? '影子盘 $actCnt 活跃' : '影子盘待命';
+        final cbShort = cbLv == 'L3' ? '触清仓线' : (cbLv == 'L2' ? '暂停新买' : '轻度预警');
         return [
-          _topPill(
-            p,
-            strong: shadowLabel,
-            suffix: cbLv == 'L0' ? null : ' · $cbLv',
-            tone: cbLv != 'L0' ? 'coral' : (actCnt > 0 ? 'live' : 'default'),
-            dotColor: cbLv != 'L0' ? p.coral : (actCnt > 0 ? p.emerald : p.textMuted),
-            pulse: actCnt > 0,
-          ),
-          const SizedBox(width: 6),
           marketPill,
+          if (cbLv != 'L0') ...[
+            const SizedBox(width: 6),
+            _topPill(
+              p,
+              strong: '风控 · $cbShort',
+              tone: 'coral',
+              dotColor: p.coral,
+              pulse: true,
+            ),
+          ],
         ];
       case 1:
         final hubPill = s.dataHubState == 'running'
-            ? _topPill(p, strong: '数据枢纽 · 运行中', tone: 'live', dotColor: p.emerald, pulse: true)
+            ? _topPill(p, strong: '数据采集 · 采集中', tone: 'live', dotColor: p.emerald, pulse: true)
             : (dsStatus == 'red'
-                ? _topPill(p, strong: '数据枢纽 · 异常', tone: 'coral', dotColor: p.coral, pulse: true)
-                : _topPill(
-                    p,
-                    strong: dsStatus == 'green' ? '数据枢纽 $unlockedMod/$totalMod' : '公开预览 $unlockedMod/$totalMod',
-                    tone: dsPillTone,
-                    dotColor: dsDotCol,
-                  ));
+                ? _topPill(p, strong: '数据采集 · 异常', tone: 'coral', dotColor: p.coral, pulse: true)
+                : _topPill(p, strong: '数据采集', tone: dsPillTone, dotColor: dsDotCol));
         return [hubPill, const SizedBox(width: 6), marketPill];
       case 2:
         return [
-          _topPill(p, strong: 'AI 策略工坊', tone: 'violet', dotColor: p.violet),
+          _topPill(p, strong: '策略工坊', tone: 'violet', dotColor: p.violet),
           const SizedBox(width: 6),
           marketPill,
         ];
@@ -665,19 +647,23 @@ class _StudioShellState extends State<StudioShell> with WidgetsBindingObserver {
         return [
           _topPill(
             p,
-            strong: '策略资产库',
-            suffix: ' · ${s.passedCount} 过闸',
-            tone: s.sssCount > 0 ? 'gold' : (s.ssCount > 0 ? 'violet' : 'live'),
-            dotColor: s.sssCount > 0 ? p.gold : (s.ssCount > 0 ? p.violet : p.emerald),
+            strong: '运行中心',
+            suffix: s.activeStrategiesCount > 0 ? ' · ${s.activeStrategiesCount} 个运行中' : ' · ${s.passedCount} 个已过关',
+            tone: s.activeStrategiesCount > 0 ? 'live' : (s.sssCount > 0 ? 'gold' : 'cyan'),
+            dotColor: s.activeStrategiesCount > 0 ? p.emerald : (s.sssCount > 0 ? p.gold : p.emerald),
+            pulse: s.activeStrategiesCount > 0,
           ),
           const SizedBox(width: 6),
           marketPill,
         ];
       case 4:
+        final cbText = cbLv == 'L0'
+            ? '风控中心 · 安全'
+            : (cbLv == 'L3' ? '风控中心 · 清仓线' : (cbLv == 'L2' ? '风控中心 · 停新买' : '风控中心 · 轻度预警'));
         return [
           _topPill(
             p,
-            strong: cbLv == 'L0' ? '风控正常 · $cbLv' : '熔断告警 · $cbLv',
+            strong: cbText,
             tone: cbLv == 'L0' ? 'live' : 'coral',
             dotColor: cbLv == 'L0' ? p.emerald : p.coral,
           ),
@@ -689,8 +675,8 @@ class _StudioShellState extends State<StudioShell> with WidgetsBindingObserver {
         return [
           _topPill(
             p,
-            strong: actCnt > 0 ? '影子盘 $actCnt 活跃' : '影子盘待命',
-            suffix: ' · ${s.shadowAcceptanceDays}/30日',
+            strong: '账本复盘',
+            suffix: actCnt > 0 ? ' · 在跑 $actCnt 个 · ${s.shadowAcceptanceDays}/30天' : ' · ${s.shadowAcceptanceDays}/30天',
             tone: actCnt > 0 ? 'cyan' : 'default',
             dotColor: actCnt > 0 ? p.cyan : p.textMuted,
           ),
@@ -703,10 +689,22 @@ class _StudioShellState extends State<StudioShell> with WidgetsBindingObserver {
         return [
           _topPill(
             p,
-            strong: '个股深度投研',
-            suffix: ' · 专家 $readyExp/$totalExp',
+            strong: '投资研究',
+            suffix: ' · AI 助手 $readyExp/$totalExp',
             tone: readyExp > 0 ? 'cyan' : 'amber',
             dotColor: readyExp > 0 ? p.cyan : p.amber,
+          ),
+          const SizedBox(width: 6),
+          marketPill,
+        ];
+      case 9:
+        return [
+          _topPill(
+            p,
+            strong: '实盘连接',
+            suffix: ' · 已锁止未直连',
+            tone: 'coral',
+            dotColor: p.coral,
           ),
           const SizedBox(width: 6),
           marketPill,
@@ -716,15 +714,15 @@ class _StudioShellState extends State<StudioShell> with WidgetsBindingObserver {
         return [
           _topPill(
             p,
-            strong: '社区配方库',
-            suffix: s.communityCards.isNotEmpty ? ' · 已收 $commImported/${s.communityCards.length}' : null,
+            strong: '社区共享策略',
+            suffix: s.communityCards.isNotEmpty ? ' · 已移入 $commImported/${s.communityCards.length}' : null,
             tone: 'cyan',
             dotColor: p.cyan,
           ),
         ];
       default:
         return [
-          _topPill(p, strong: '模型与数据源设置', tone: 'cyan', dotColor: p.brandAccent),
+          _topPill(p, strong: '系统设置', tone: 'cyan', dotColor: p.brandAccent),
         ];
     }
   }
@@ -732,48 +730,25 @@ class _StudioShellState extends State<StudioShell> with WidgetsBindingObserver {
   List<Widget> _buildTopbarRightActions(BuildContext context, StudioPalette p, StudioStore s) {
     switch (s.activeNav) {
       case 0:
+        if (!s.onboardingDismissed) return const [];
         return [
-          const SizedBox(width: 6),
-          StudioBtn(key: const Key('topbar_primary_cta'), p: p, label: '＋ 新建策略', variant: 'cta', onTap: () => s.selectNav(2)),
-        ];
-      case 1:
-        return [
-          const SizedBox(width: 6),
-          StudioBtn(key: const Key('topbar_primary_cta'), p: p, label: s.busy ? '同步中...' : '⚡ 立即同步', variant: 'cta', onTap: s.busy ? null : () => s.syncDataHub()),
-        ];
-      case 2:
-        return [
-          const SizedBox(width: 6),
-          StudioBtn(
-            p: p,
-            label: '🧬 保存模板',
-            onTap: () {
-              if (s.onSavePromptTemplate != null) {
-                s.onSavePromptTemplate!();
-              } else {
-                s.showToast('✓ 当前 Prompt DNA 模板已保存至本机资产库');
-              }
-            },
-          ),
           const SizedBox(width: 6),
           StudioBtn(
             key: const Key('topbar_primary_cta'),
             p: p,
-            label: '▶ 启动研发',
-            variant: 'gold',
-            onTap: () {
-              if (s.onStartBoundedResearch != null) {
-                s.onStartBoundedResearch!();
-              } else if (s.onTriggerLabForge != null) {
-                s.onTriggerLabForge!();
-              }
-            },
+            label: s.collabMode == 'manual' ? '🛠 策略代码加工' : '🚀 打造策略',
+            variant: 'cta',
+            onTap: () => s.startFirstStrategyJourney(),
           ),
         ];
+      case 1:
+        return const [];
+      case 2:
+        return const [];
       case 3:
         return [
           const SizedBox(width: 6),
-          StudioBtn(key: const Key('topbar_primary_cta'), p: p, label: '＋ 去工坊铸卡', variant: 'cta', onTap: () => s.selectNav(2)),
+          StudioBtn(key: const Key('topbar_primary_cta'), p: p, label: '＋ 打造新策略', variant: 'cta', onTap: () => s.startFirstStrategyJourney()),
         ];
       case 4:
         final gear = s.risk['active_gear'] is JsonMap ? s.risk['active_gear'] as JsonMap : <String, dynamic>{};
@@ -793,7 +768,7 @@ class _StudioShellState extends State<StudioShell> with WidgetsBindingObserver {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  '🎛 风控档位',
+                  '🎛 保守/激进档',
                   style: TextStyle(fontSize: 12.2, fontWeight: FontWeight.w800, color: p.isDark ? const Color(0xFF032016) : Colors.white),
                 ),
                 const SizedBox(width: 5),
@@ -812,66 +787,83 @@ class _StudioShellState extends State<StudioShell> with WidgetsBindingObserver {
             ),
           ),
           const SizedBox(width: 6),
-          StudioBtn(key: const Key('topbar_primary_cta'), p: p, label: '＋ 新增防线', variant: 'violet', onTap: () => s.onOpenRiskDiyModal?.call()),
+          StudioBtn(key: const Key('topbar_primary_cta'), p: p, label: '＋ 加一条规则', variant: 'violet', onTap: () => s.onOpenRiskDiyModal?.call()),
         ];
       case 5:
         return [
           const SizedBox(width: 6),
-          StudioBtn(p: p, label: '🗓 盘后结算', onTap: () => s.incubateAllStrategies()),
-          const SizedBox(width: 6),
-          StudioBtn(key: const Key('topbar_primary_cta'), p: p, label: '⬇ 导出脚本', variant: 'cta', onTap: () => s.onOpenExportModal?.call()),
+          StudioBtn(key: const Key('topbar_primary_cta'), p: p, label: '🗓 跑今天收盘', variant: 'cta', onTap: () => s.incubateAllStrategies()),
         ];
       case 6:
-        return [
-          const SizedBox(width: 6),
-          StudioBtn(
-            p: p,
-            label: s.researchInPool ? '✓ 已在池' : '＋ 加标的池',
-            variant: 'emerald',
-            onTap: () {
-              final sym = '${s.currentReport['symbol'] ?? s.currentResearchSymbol}';
-              final name = '${s.currentReport['name'] ?? sym}';
-              if (s.researchInPool) {
-                s.removeSymbol(sym);
-              } else {
-                s.addSymbol(sym, name, category: '投研送入', source: 'research');
-              }
-            },
-          ),
-          const SizedBox(width: 6),
-          StudioBtn(
-            key: const Key('topbar_primary_cta'),
-            p: p,
-            label: s.busy ? '研判中...' : '▶ 启动投研',
-            variant: 'cta',
-            onTap: s.busy
-                ? null
-                : () => requestStartResearchWithConfirm(context, s, p, s.currentResearchSymbol),
-          ),
-        ];
+        return const [];
       case 8:
-        return [
-          const SizedBox(width: 6),
-          StudioBtn(key: const Key('topbar_primary_cta'), p: p, label: '🚀 投稿配方', variant: 'cta', onTap: () => s.onOpenCommunitySubmitModal?.call()),
-        ];
+        return const [];
       default:
-        return [
-          const SizedBox(width: 6),
-          StudioBtn(
-            key: const Key('topbar_primary_cta'),
-            p: p,
-            label: '✓ 保存设置',
-            variant: 'cta',
-            onTap: () {
-              if (s.onSaveSettings != null) {
-                s.onSaveSettings!();
-              } else {
-                s.showToast('请在下方对应卡片填入需要更新的配置后再点击保存');
-              }
-            },
-          ),
-        ];
+        return const [];
     }
+  }
+
+  Widget _buildTopbarCollabPill(StudioPalette p, StudioStore s) {
+    final isManual = s.collabMode == 'manual';
+    return PopupMenuButton<String>(
+      key: const Key('topbar_mode_switcher'),
+      tooltip: '点击切换模式（AI为主模式 / 人工为主模式）',
+      color: p.surface,
+      onSelected: (val) => s.switchCollabModeInCockpit(val),
+      itemBuilder: (_) => [
+        PopupMenuItem<String>(
+          key: const Key('mode_menu_ai_full'),
+          value: 'ai_full',
+          child: Row(
+            children: [
+              SizedBox(
+                width: 18,
+                child: Text(
+                  !isManual ? '✓' : '',
+                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: p.emerald),
+                ),
+              ),
+              Text(
+                '🤖 AI为主模式',
+                style: TextStyle(
+                  fontSize: 12.6,
+                  color: !isManual ? p.textPrimary : p.textSecondary,
+                  fontWeight: !isManual ? FontWeight.w800 : FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+        ),
+        PopupMenuItem<String>(
+          key: const Key('mode_menu_manual'),
+          value: 'manual',
+          child: Row(
+            children: [
+              SizedBox(
+                width: 18,
+                child: Text(
+                  isManual ? '✓' : '',
+                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: p.amber),
+                ),
+              ),
+              Text(
+                '⌨ 人工为主模式',
+                style: TextStyle(
+                  fontSize: 12.6,
+                  color: isManual ? p.textPrimary : p.textSecondary,
+                  fontWeight: isManual ? FontWeight.w800 : FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+      child: _topPill(
+        p,
+        strong: '${s.collabModeLabel} ▾',
+        tone: isManual ? 'amber' : 'violet',
+      ),
+    );
   }
 
   Widget _buildTopbarAccountPill(
@@ -1077,22 +1069,12 @@ class _StudioShellState extends State<StudioShell> with WidgetsBindingObserver {
       case 6:
         return ResearchDeptPage(store: s, p: p);
       case 8:
-        return CommunityCardsPage(store: s, p: p);
+        return StrategyLibraryPage(store: s, p: p, initialMainTab: 1);
+      case 9:
+        return LiveBridgePage(store: s, p: p);
       default:
         return SettingsPage(store: s, p: p);
     }
-  }
-
-  Widget _navStageHeader(StudioPalette p, String title, {bool first = false}) {
-    return Container(
-      margin: EdgeInsets.fromLTRB(6, first ? 2 : 9, 6, 4),
-      padding: EdgeInsets.only(top: first ? 0 : 7),
-      decoration: first ? null : BoxDecoration(border: Border(top: BorderSide(color: p.borderSubtle))),
-      child: Text(
-        title,
-        style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: p.textMuted),
-      ),
-    );
   }
 
   Widget _navItem(
@@ -1104,8 +1086,9 @@ class _StudioShellState extends State<StudioShell> with WidgetsBindingObserver {
     String? badge,
     String tone = 'muted',
     Widget? trailing,
+    bool? activeOverride,
   }) {
-    final active = s.activeNav == idx;
+    final active = activeOverride ?? (s.activeNav == idx);
     return Padding(
       padding: const EdgeInsets.only(bottom: 3.5),
       child: Material(
@@ -1209,7 +1192,7 @@ class _StudioShellState extends State<StudioShell> with WidgetsBindingObserver {
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  '模型与数据源设置',
+                  '系统设置',
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontSize: 13.6,

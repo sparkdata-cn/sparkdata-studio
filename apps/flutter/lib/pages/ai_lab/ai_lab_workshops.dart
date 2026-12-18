@@ -8,6 +8,7 @@ extension _AiLabWorkshops on _AiLabPageState {
       _update(() => _hcError = '请先粘贴/上传脚本或点击标准模板。');
       return;
     }
+    _relockCodeEditors(unfocus: true);
     _update(() {
       _hcRunning = true;
       _hcError = null;
@@ -54,6 +55,7 @@ extension _AiLabWorkshops on _AiLabPageState {
       s.showToast('请先在代码框粘贴外部策略代码（如 Backtrader / 聚宽 / QMT 片段）');
       return;
     }
+    _relockCodeEditors(unfocus: true);
     _update(() {
       _hcAdapting = true;
       _hcAdaptNote = null;
@@ -68,9 +70,9 @@ extension _AiLabWorkshops on _AiLabPageState {
         if (adapted.isNotEmpty) {
           _hcCodeCtrl.text = adapted;
         }
-        _hcAdaptNote = '✨ 已由「${res['provider_used'] ?? _effectiveWriter}」转译完成：${res['summary'] ?? '符合标准契约'}${res['ast_passed'] == true ? '（AST 预检已通过）' : '（请检查 AST 提示）'}';
+        _hcAdaptNote = '✨ 已由「${res['provider_used'] ?? _effectiveWriter}」自动转换格式：${res['summary'] ?? '已适配本机运行格式'}${res['ast_passed'] == true ? '（安全检查已通过）' : '（请检查下方安全提示）'}';
       });
-      s.showToast('✨ 外部脚本已转译为标准策略格式，可直接点击「隔离沙箱鉴定并铸卡」');
+      s.showToast('✨ 外部代码已转换好格式，点「30 秒验真假」就能开始测');
     } catch (e) {
       if (!mounted) return;
       _update(() {
@@ -102,7 +104,7 @@ extension _AiLabWorkshops on _AiLabPageState {
           alignment: WrapAlignment.spaceBetween,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            MiniTag.tone(p, '🔒 本机离线沙箱鉴定 · 源码永不上传云端', 'green'),
+            MiniTag.tone(p, '🔒 本机离线安全查验 · 你的策略源码绝不上传', 'green'),
             Wrap(
               spacing: 6,
               runSpacing: 5,
@@ -114,6 +116,10 @@ extension _AiLabWorkshops on _AiLabPageState {
                   onTap: _hcRunning
                       ? null
                       : () async {
+                          if (_hcCodeLocked) {
+                            final ok = await _confirmUnlockCodeEditor(context, p, isPortfolio: false, focusAfterUnlock: false);
+                            if (!ok) return;
+                          }
                           final picked = await pickLocalPythonScriptText();
                           if (picked == null) return;
                           _update(() {
@@ -122,8 +128,29 @@ extension _AiLabWorkshops on _AiLabPageState {
                             if (clean.isNotEmpty) _hcNameCtrl.text = clean;
                             _hcError = null;
                             _hcResult = null;
+                            _hcCodeUnlocked = false;
                           });
                           s.showToast('✓ 已从本机载入脚本：${picked.name}');
+                        },
+                ),
+                StudioBtn(
+                  p: p,
+                  label: '🧹 清空',
+                  padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                  onTap: _hcRunning
+                      ? null
+                      : () async {
+                          if (_hcCodeLocked) {
+                            final ok = await _confirmUnlockCodeEditor(context, p, isPortfolio: false, focusAfterUnlock: true);
+                            if (!ok) return;
+                          }
+                          _update(() {
+                            _hcCodeCtrl.clear();
+                            _hcAdaptNote = null;
+                            _hcError = null;
+                            _hcResult = null;
+                          });
+                          _hcCodeFocusNode.requestFocus();
                         },
                 ),
                 StudioBtn(
@@ -132,23 +159,41 @@ extension _AiLabWorkshops on _AiLabPageState {
                   padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
                   onTap: _hcRunning
                       ? null
-                      : () {
+                      : () async {
+                          if (_hcCodeLocked) {
+                            final ok = await _confirmUnlockCodeEditor(context, p, isPortfolio: false, focusAfterUnlock: false);
+                            if (!ok) return;
+                          }
                           _update(() {
                             _hcCodeCtrl.text = _AiLabPageState._handcraftTemplate;
                             _hcError = null;
                             _hcResult = null;
+                            _hcCodeUnlocked = false;
                           });
-                          s.showToast('✓ 已填入 20 行标准因果策略模板');
+                          s.showToast('✓ 已填入 20 行示例策略代码');
                         },
                 ),
                 Tooltip(
-                  message: '将 Backtrader / 聚宽 / QMT 等脚本发往您自有模型网关转译为标准契约',
+                  message: '把 DeepSeek / 聚宽 / QMT 等写法自动转成可运行格式',
                   child: StudioBtn(
                     p: p,
-                    label: _hcAdapting ? 'AI 转译中…' : '✨ AI 转译标准格式',
+                    label: _hcAdapting ? '格式转换中…' : '✨ AI 自动改格式',
                     variant: 'violet',
                     padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
-                    onTap: (_hcRunning || _hcAdapting) ? null : () => _runHandcraftAdapt(s),
+                    onTap: (_hcRunning || _hcAdapting)
+                        ? null
+                        : () async {
+                            if (s.collabMode == 'manual') {
+                              final ok = await confirmOrSetupTempAiAssist(
+                                context,
+                                p,
+                                s,
+                                taskLabel: 'AI 自动整理代码格式',
+                              );
+                              if (!ok || !mounted) return;
+                            }
+                            await _runHandcraftAdapt(s);
+                          },
                   ),
                 ),
               ],
@@ -173,7 +218,11 @@ extension _AiLabWorkshops on _AiLabPageState {
           decoration: BoxDecoration(
             color: p.codeBg,
             borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: p.isDark ? p.borderStrong : const Color(0xFF2B3A50)),
+            border: Border.all(
+              color: _hcCodeLocked
+                  ? p.amberLine
+                  : (p.isDark ? p.borderStrong : const Color(0xFF2B3A50)),
+            ),
           ),
           clipBehavior: Clip.antiAlias,
           child: Column(
@@ -194,26 +243,108 @@ extension _AiLabWorkshops on _AiLabPageState {
                       ),
                     ),
                     const SizedBox(width: 8),
+                    if (_isAiPrimaryMode) ...[
+                      if (_hcCodeLocked)
+                        InkWell(
+                          key: const Key('hc_code_header_lock_btn'),
+                          onTap: () => _confirmUnlockCodeEditor(context, p, isPortfolio: false),
+                          borderRadius: BorderRadius.circular(6),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: p.amberSoft,
+                              borderRadius: BorderRadius.circular(6),
+                              border: Border.all(color: p.amberLine),
+                            ),
+                            child: Text('🔒 已锁定 · 点击开锁', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: p.amber)),
+                          ),
+                        )
+                      else
+                        InkWell(
+                          key: const Key('hc_code_relock_btn'),
+                          onTap: () => _relockCodeEditors(unfocus: true),
+                          borderRadius: BorderRadius.circular(6),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: p.emeraldSoft,
+                              borderRadius: BorderRadius.circular(6),
+                              border: Border.all(color: p.emeraldLine),
+                            ),
+                            child: Text('🔓 已临时开锁 · 点此上锁', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: p.emerald)),
+                          ),
+                        ),
+                      const SizedBox(width: 8),
+                    ],
                     Text('$lineCount 行 · $kbText KB / 16KB', style: const TextStyle(fontFamily: 'Consolas', fontSize: 11.5, color: Color(0xFF6EE7B7))),
                   ],
                 ),
               ),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
-                child: TextField(
-                  controller: _hcCodeCtrl,
-                  enabled: !_hcRunning,
-                  maxLines: 11,
-                  minLines: 9,
-                  onChanged: (_) => _update(() {}),
-                  style: const TextStyle(fontFamily: 'Consolas', fontSize: 12, color: Color(0xFFE4E4E7), height: 1.48),
-                  decoration: const InputDecoration(
-                    border: InputBorder.none,
-                    isDense: true,
-                    hintText: '粘贴 Python 策略源码或点击上方按钮载入…',
-                    hintStyle: TextStyle(color: Color(0xFF64748B), fontSize: 12),
+              Stack(
+                children: [
+                  AbsorbPointer(
+                    absorbing: _hcCodeLocked,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+                      child: TextField(
+                        key: const Key('handcraft_code_field'),
+                        controller: _hcCodeCtrl,
+                        focusNode: _hcCodeFocusNode,
+                        enabled: !_hcRunning,
+                        readOnly: _hcCodeLocked,
+                        maxLines: 11,
+                        minLines: 9,
+                        onChanged: (_) => _update(() {}),
+                        style: TextStyle(
+                          fontFamily: 'Consolas',
+                          fontSize: 12,
+                          color: _hcCodeLocked ? const Color(0x88E4E4E7) : const Color(0xFFE4E4E7),
+                          height: 1.48,
+                        ),
+                        decoration: const InputDecoration(
+                          border: InputBorder.none,
+                          isDense: true,
+                          hintText: '粘贴 DeepSeek / Cursor / 聚宽等策略代码，或点上方按钮载入…',
+                          hintStyle: TextStyle(color: Color(0xFF64748B), fontSize: 12),
+                        ),
+                      ),
+                    ),
                   ),
-                ),
+                  if (_hcCodeLocked)
+                    Positioned.fill(
+                      child: Material(
+                        color: const Color(0x7A050B18),
+                        child: InkWell(
+                          key: const Key('hc_code_lock_overlay'),
+                          onTap: () => _confirmUnlockCodeEditor(context, p, isPortfolio: false),
+                          child: Center(
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+                              decoration: BoxDecoration(
+                                color: const Color(0xEB0E1A30),
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(color: const Color(0xCCFBBF24), width: 1.3),
+                                boxShadow: const [
+                                  BoxShadow(color: Color(0x66020617), blurRadius: 18, offset: Offset(0, 6)),
+                                ],
+                              ),
+                              child: const Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(Icons.lock_rounded, size: 20, color: Color(0xFFFBBF24)),
+                                  SizedBox(width: 9),
+                                  Text(
+                                    'AI为主模式已锁定代码区 · 点击开锁手动修改',
+                                    style: TextStyle(fontSize: 13.2, fontWeight: FontWeight.w800, color: Color(0xFFFEF3C7)),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
               ),
             ],
           ),
@@ -230,7 +361,7 @@ extension _AiLabWorkshops on _AiLabPageState {
                 style: TextStyle(fontSize: 12, color: p.textPrimary),
                 decoration: InputDecoration(
                   isDense: true,
-                  labelText: '手搓策略卡名称',
+                  labelText: '给这个策略起个名字',
                   labelStyle: TextStyle(fontSize: 12, color: p.textMuted),
                   filled: true,
                   fillColor: p.input,
@@ -247,7 +378,7 @@ extension _AiLabWorkshops on _AiLabPageState {
                 isExpanded: true,
                 isDense: true,
                 decoration: InputDecoration(
-                  labelText: '验真标的',
+                  labelText: '拿哪只股测',
                   labelStyle: TextStyle(fontSize: 12, color: p.textMuted),
                   contentPadding: const EdgeInsets.symmetric(horizontal: 9, vertical: 7),
                   filled: true,
@@ -289,7 +420,7 @@ extension _AiLabWorkshops on _AiLabPageState {
                       const SizedBox(width: 4),
                       Flexible(
                         child: Text(
-                          '过审自动铸卡',
+                          '过审存入运行中心',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: p.textPrimary),
@@ -308,15 +439,13 @@ extension _AiLabWorkshops on _AiLabPageState {
           runSpacing: 6,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            Text('回看', style: TextStyle(fontSize: 12, color: p.textMuted)),
+            Text('看近几天走势', style: TextStyle(fontSize: 12, color: p.textMuted)),
             for (final lb in const [10, 20, 40, 60])
-              _choiceChip(p, '${lb}d', _hcLookback == lb, p.cyan, _hcRunning ? null : () => _update(() => _hcLookback = lb)),
+              _choiceChip(p, '$lb天', _hcLookback == lb, p.cyan, _hcRunning ? null : () => _update(() => _hcLookback = lb)),
             const SizedBox(width: 4),
-            Text('止损', style: TextStyle(fontSize: 12, color: p.textMuted)),
+            Text('跌多少止损', style: TextStyle(fontSize: 12, color: p.textMuted)),
             for (final sl in const [0.06, 0.08, 0.10, 0.12])
               _choiceChip(p, '${(sl * 100).round()}%', (_hcStopLoss - sl).abs() < 0.005, p.violet, _hcRunning ? null : () => _update(() => _hcStopLoss = sl)),
-            const SizedBox(width: 4),
-            Text('AST 强隔离 · 入库默认 0% 配额', style: TextStyle(fontSize: 11.5, color: p.textMuted)),
           ],
         ),
         const SizedBox(height: 11),
@@ -336,14 +465,14 @@ extension _AiLabWorkshops on _AiLabPageState {
             children: [
               if (_hcRunning) ...[
                 const Text(
-                  '✦ 本机隔离沙箱鉴定与评级铸卡中',
+                  '✦ 正在本机安全隔离测算与防坑打分',
                   style: TextStyle(fontSize: 13.4, fontWeight: FontWeight.w900, color: Colors.white),
                 ),
                 const SizedBox(width: 8),
                 const ThinkingPulseDots(color: Color(0xFFFEF08A), size: 5.4),
               ] else
                 Text(
-                  _hcAutoMint ? '⚡ 隔离沙箱鉴定并自动铸卡入库' : '⚡ 隔离沙箱鉴定评级（仅体检不入库）',
+                  _hcAutoMint ? '⚡ 运行测试并存入运行中心' : '⚡ 运行测试（只看体检单不存库）',
                   style: const TextStyle(fontSize: 13.6, fontWeight: FontWeight.w900, color: Colors.white, letterSpacing: 0.25),
                 ),
             ],
@@ -376,10 +505,10 @@ extension _AiLabWorkshops on _AiLabPageState {
                 runSpacing: 5,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  Text('🏅 手搓策略鉴定单 & 策略证据验印台', style: TextStyle(fontSize: 14.6, fontWeight: FontWeight.w800, color: p.textPrimary)),
+                  Text('🏅 策略真假体检单 & 靠谱评级', style: TextStyle(fontSize: 14.6, fontWeight: FontWeight.w800, color: p.textPrimary)),
                   StudioInfoTip(
                     p: p,
-                    message: '本机隔离执行：AST 白名单 + 无未来函数因果复算 + 6 重闸门客观定级；铸卡默认待启动 0% 配额。开通估值/财务卡时按 PIT 注入 pe_ttm/roe_pit。',
+                    message: '本机隔离执行：代码安全检查（AST 白名单）+ 查“马后炮”作弊（无未来函数复算）+ 6 道防坑检查客观打分；存入后默认不自动买模拟盘。',
                   ),
                 ],
               ),
@@ -399,10 +528,10 @@ extension _AiLabWorkshops on _AiLabPageState {
               accentStart: p.violet,
               accentEnd: p.emerald,
               stages: const [
-                '① AST 静态白名单安全扫描',
-                '② bars[:-10] 因果无未来函数检测',
-                '③ A 股 T+1 / 涨跌停 / 滑点撮合',
-                '④ 6 重闸门 + DSR 客观定级验印',
+                '① 代码安全防毒检查（不偷网、不读隐私）',
+                '② 查有没有“马后炮”偷看明天价格',
+                '③ 按 A 股 T+1 / 涨跌停 / 税费真实算账',
+                '④ 6 项防坑检查 + 客观评级打分',
               ],
             ),
             const SizedBox(height: 14),
@@ -414,7 +543,7 @@ extension _AiLabWorkshops on _AiLabPageState {
                 border: Border.all(color: p.violetLine),
               ),
               child: Text(
-                '正在本机隔离沙箱运行脚本（零密钥 · 15s）…',
+                '正在本机隔离环境真实试算（绝不外传源码）…',
                 style: TextStyle(fontSize: 12.5, color: p.textSecondary, height: 1.5),
               ),
             ),
@@ -435,7 +564,7 @@ extension _AiLabWorkshops on _AiLabPageState {
                       const SizedBox(width: 8),
                       Expanded(
                         child: Text(
-                          '🚨 证据与安全门禁拦截（已禁止铸卡入库）',
+                          '🚨 未通过安全或真实行情检查（暂不能存入运行中心）',
                           style: TextStyle(fontSize: 13.2, fontWeight: FontWeight.w900, color: p.coral),
                         ),
                       ),
@@ -445,6 +574,21 @@ extension _AiLabWorkshops on _AiLabPageState {
                   Text(
                     _hcError ?? _resolveMintBlockReason(out ?? res, outerRes: res),
                     style: TextStyle(fontSize: 12.2, fontWeight: FontWeight.w700, color: p.isDark ? const Color(0xFFFFE4E6) : p.textPrimary, height: 1.5),
+                  ),
+                  Builder(
+                    builder: (_) {
+                      final issue = s.diagnoseLabPassDataIssue(
+                        outcome: out,
+                        outerRes: res,
+                        errorText: _hcError,
+                        desiredModules: _currentDna.dataTags,
+                      );
+                      if (issue == null) return const SizedBox.shrink();
+                      return Padding(
+                        padding: const EdgeInsets.only(top: 9),
+                        child: _buildLabPassDataNoticeBanner(p, s, issue),
+                      );
+                    },
                   ),
                   if (res != null) ...[
                     const SizedBox(height: 10),
@@ -457,26 +601,21 @@ extension _AiLabWorkshops on _AiLabPageState {
                     children: [
                       StudioBtn(
                         p: p,
-                        label: '🚫 铸卡按钮已禁用（证据未达标）',
-                        onTap: null,
-                      ),
-                      StudioBtn(
-                        p: p,
-                        label: '🤖 送入「03 策略闯关」让 AI 帮我修复 →',
+                        label: '🤖 让 AI 帮我修好并重测 →',
                         variant: 'cta',
                         onTap: () {
                           final reason = _hcError ?? _resolveMintBlockReason(out ?? res, outerRes: res);
                           _update(() {
                             _codeCtrl.text = _hcCodeCtrl.text;
-                            _chatCtrl.text = '请帮我修复这段手搓脚本的拦截问题并冲刺 6 闸门：$reason';
+                            _chatCtrl.text = '请帮我修复这段策略代码的拦截问题并通过 6 项防坑检查：$reason';
                             _dnaMode = 'lego';
                           });
-                          s.showToast('✓ 已把源码与诊断送入对话区，点击「▶ 启动有界研发」即可让 AI 自动修复闯关');
+                          s.showToast('✓ 已带入代码和问题原因，点击「开始测试」即可让 AI 自动修复');
                         },
                       ),
                       StudioBtn(
                         p: p,
-                        label: '📋 重置为标准安全模板',
+                        label: '📋 换回示例安全模板',
                         onTap: () => _update(() {
                           _hcCodeCtrl.text = _AiLabPageState._handcraftTemplate;
                           _hcError = null;
@@ -505,8 +644,8 @@ extension _AiLabWorkshops on _AiLabPageState {
                   Expanded(
                     child: Text(
                       committedId.isNotEmpty
-                          ? '鉴定通过 · ${StrategyTierSpec.fullLabel('${res['suggested_tier'] ?? 'B'}')} 已入库（0% 配额）'
-                          : '鉴定通过 · 评定 ${StrategyTierSpec.fullLabel('${res['suggested_tier'] ?? 'B'}')}',
+                          ? '验真通过 · 评为 ${StrategyTierSpec.fullLabel('${res['suggested_tier'] ?? 'B'}')}，已存入运行中心'
+                          : '验真通过 · 评为 ${StrategyTierSpec.fullLabel('${res['suggested_tier'] ?? 'B'}')}',
                       style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: p.textPrimary),
                     ),
                   ),
@@ -528,8 +667,8 @@ extension _AiLabWorkshops on _AiLabPageState {
                         'max_dd': out['max_drawdown_pct'] ?? 0.0,
                         'spark_points': objects(out['curve']).map((pt) => (pt['strategy_nav'] as num? ?? 1.0).toDouble()).toList(),
                       },
-                  badgePrefix: '原创',
-                  ribbonText: committedId.isNotEmpty ? '🛠 手搓原创已入库' : '🛠 鉴定通过可入库',
+                  badgePrefix: '自建',
+                  ribbonText: committedId.isNotEmpty ? '✓ 已存入运行中心' : '✓ 验真通过',
                 ),
                 const SizedBox(width: 12),
                 Expanded(
@@ -540,14 +679,14 @@ extension _AiLabWorkshops on _AiLabPageState {
                         spacing: 12,
                         runSpacing: 6,
                         children: [
-                          _inlineKv(p, '年化', '${((out['cagr_pct'] as num? ?? 0) >= 0 ? '+' : '')}${(out['cagr_pct'] as num? ?? 0).toStringAsFixed(1)}%', (out['cagr_pct'] as num? ?? 0) >= 0 ? p.emerald : p.coral),
-                          _inlineKv(p, '夏普', (out['oos_sharpe'] as num? ?? 0).toStringAsFixed(2), p.cyan),
-                          _inlineKv(p, '回撤', '${(out['max_drawdown_pct'] as num? ?? 0).toStringAsFixed(1)}%', p.amber),
-                          _inlineKv(p, 'DSR', (out['dsr_prob'] as num? ?? 0).toStringAsFixed(2), p.violet),
+                          _inlineKv(p, '平均年赚', '${((out['cagr_pct'] as num? ?? 0) >= 0 ? '+' : '')}${(out['cagr_pct'] as num? ?? 0).toStringAsFixed(1)}%', (out['cagr_pct'] as num? ?? 0) >= 0 ? p.emerald : p.coral),
+                          _inlineKv(p, '稳健分', (out['oos_sharpe'] as num? ?? 0).toStringAsFixed(2), p.cyan),
+                          _inlineKv(p, '最惨跌', '${(out['max_drawdown_pct'] as num? ?? 0).toStringAsFixed(1)}%', p.amber),
+                          _inlineKv(p, '防蒙对分', (out['dsr_prob'] as num? ?? 0).toStringAsFixed(2), p.violet),
                         ],
                       ),
                       const SizedBox(height: 9),
-                      Text('6 重硬闸门体检单', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.textSecondary)),
+                      Text('6 项防坑体检单', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.textSecondary)),
                       const SizedBox(height: 6),
                       ...gates.map((g) {
                         final ok = g['passed'] == true;
@@ -564,7 +703,7 @@ extension _AiLabWorkshops on _AiLabPageState {
                             children: [
                               Expanded(
                                 child: Text(
-                                  '${ok ? '✓' : '△'} ${g['name'] ?? ''}',
+                                  '${ok ? '✓' : '△'} ${_plainGateName(g)}',
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: ok ? p.emerald : p.amber),
                                 ),
@@ -600,7 +739,7 @@ extension _AiLabWorkshops on _AiLabPageState {
                   onSprintUpgrade: () {
                     final nextTier = '${hcTierReport['next_tier'] ?? ''}'.trim();
                     if (nextTier == '👑 王冠 SSS') {
-                      s.showToast('当前手搓卡已达 SSS 传说上限！前往策略资产库启动满 30 交易日孵化即可加冕王冠 SSS');
+                      s.showToast('当前策略已达历史回测最高评级！去「运行中心」放进模拟盘跑满 30 个交易日即可加冕王冠 SSS');
                       return;
                     }
                     final hint = '${hcTierReport['upgrade_prompt_hint'] ?? ''}'.trim();
@@ -612,43 +751,23 @@ extension _AiLabWorkshops on _AiLabPageState {
                       _codeCtrl.text = _hcCodeCtrl.text;
                       _chatCtrl.text = hint.isNotEmpty
                           ? hint
-                          : '请基于我的手搓原创脚本定向攻克晋升 $nextTier 级的差值短板：$missing。保留核心逻辑，严禁未来函数。';
+                          : '请基于当前策略代码补齐升级 $nextTier 级的短板：$missing。保留核心逻辑，严禁马后炮未来函数。';
                       _dnaMode = 'lego';
                     });
-                    s.showToast('🔥 已携带手搓源码切入共创区，点击「▶ 送入闯关」即可让 AI 自动优化冲刺 $nextTier');
+                    s.showToast('✓ 已带入代码和优化目标，点击「开始测试」即可让 AI 自动升级');
                   },
                 );
               },
             ),
-            const SizedBox(height: 10),
-            Wrap(
-              spacing: 8,
-              runSpacing: 7,
-              children: [
-                if (committedId.isNotEmpty)
-                  StudioBtn(
-                    p: p,
-                    label: '🏆 前往策略资产库查看新卡 →',
-                    variant: 'gold',
-                    onTap: () => s.jumpToStrategyCard(committedId),
-                  ),
-                if (out['all_gates_passed'] != true)
-                  StudioBtn(
-                    p: p,
-                    label: '⚔ 带进「03 策略闯关」让 AI 打磨冲刺 SSS',
-                    variant: 'cta',
-                    onTap: () {
-                      final failedNames = gates.where((g) => g['passed'] != true).map((g) => '${g['name']}').join('、');
-                      _update(() {
-                        _codeCtrl.text = _hcCodeCtrl.text;
-                        _chatCtrl.text = '请基于我的手搓原创脚本重点优化未通过的闸门（$failedNames），保留核心逻辑并冲刺全过闸 SSS';
-                        _dnaMode = 'lego';
-                      });
-                      s.showToast('✓ 已携带手搓源码切回共创区，点击「▶ 启动有界研发」即可自动优化冲刺 SSS');
-                    },
-                  ),
-              ],
-            ),
+            if (committedId.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              StudioBtn(
+                p: p,
+                label: '✦ 去运行中心查看 →',
+                variant: 'gold',
+                onTap: () => s.jumpToStrategyCard(committedId),
+              ),
+            ],
           ] else ...[
             Container(
               padding: const EdgeInsets.all(14),
@@ -660,15 +779,15 @@ extension _AiLabWorkshops on _AiLabPageState {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('鉴定铸卡 4 步流程', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: p.textPrimary)),
+                  Text('30 秒验真 4 步流程', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: p.textPrimary)),
                   const SizedBox(height: 10),
-                  _traceRow(p, '① 写入或上传 .py 策略脚本', '支持 AI 转译', p.cyan),
+                  _traceRow(p, '① 粘入 DeepSeek / Cursor 策略或上传 .py', '支持一键 AI 转译', p.cyan),
                   const SizedBox(height: 8),
-                  _traceRow(p, '② 本机 AST 安审 + 无未来函数复算', '硬红线必检', p.emerald),
+                  _traceRow(p, '② 代码防毒检查 + 查有没有“马后炮”作弊', '硬底线必查', p.emerald),
                   const SizedBox(height: 8),
-                  _traceRow(p, '③ 真实 A 股 T+1 / 涨跌停 / 滑点撮合', '0 额度消耗', p.emerald),
+                  _traceRow(p, '③ 按 A 股真实 T+1 / 涨跌停 / 印花税算账', '本地跑不扣额度', p.emerald),
                   const SizedBox(height: 8),
-                  _traceRow(p, '④ 6 闸门定级验印入库（初始 0% 配额）', '🛠 手搓原创', p.gold),
+                  _traceRow(p, '④ 6 道防坑检查客观打分，存入运行中心', '🛠 策略加工', p.gold),
                 ],
               ),
             ),
@@ -701,6 +820,7 @@ extension _AiLabWorkshops on _AiLabPageState {
       _update(() => _pfError = '请先填入标准轮动策略代码');
       return;
     }
+    _relockCodeEditors(unfocus: true);
     _update(() {
       _pfRunning = true;
       _pfError = null;
@@ -773,7 +893,7 @@ extension _AiLabWorkshops on _AiLabPageState {
               child: Row(
                 children: [
                   Text(
-                    '轮动标的池（${_pfSelectedSymbols.length}/30）',
+                    '挑哪几只股轮着买（${_pfSelectedSymbols.length}/30）',
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: p.textPrimary),
                   ),
@@ -799,7 +919,7 @@ extension _AiLabWorkshops on _AiLabPageState {
                               ..addAll(const ['XSHG:600519', 'XSHG:600036', 'XSHG:600900']);
                             _pfTopK = 2;
                           }),
-                  child: Text('免Key白名单3篮', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.emerald)),
+                  child: Text('热门蓝筹 3 只', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.emerald)),
                 ),
                 InkWell(
                   onTap: _pfRunning
@@ -810,7 +930,7 @@ extension _AiLabWorkshops on _AiLabPageState {
                               ..addAll(const ['XSHG:510300', 'XSHG:510500', 'XSHG:510880', 'XSHG:518880']);
                             _pfTopK = 2;
                           }),
-                  child: Text('宽基4篮', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.cyan)),
+                  child: Text('热门 ETF 4 只', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.cyan)),
                 ),
                 InkWell(
                   onTap: _pfRunning
@@ -821,15 +941,22 @@ extension _AiLabWorkshops on _AiLabPageState {
                               ..addAll(allSyms.keys.take(12));
                             _pfTopK = 3;
                           }),
-                  child: Text('全维12篮', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.violet)),
+                  child: Text('精选 12 只', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.violet)),
                 ),
                 InkWell(
                   onTap: _pfRunning
                       ? null
-                      : () => _update(() {
+                      : () async {
+                          if (_pfCodeLocked) {
+                            final ok = await _confirmUnlockCodeEditor(context, p, isPortfolio: true, focusAfterUnlock: false);
+                            if (!ok) return;
+                          }
+                          _update(() {
                             _pfCodeCtrl.text = _AiLabPageState._portfolioTemplate;
                             _pfError = null;
-                          }),
+                            _pfCodeUnlocked = false;
+                          });
+                        },
                   child: Text('📋 恢复模板', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.brandAccent)),
                 ),
               ],
@@ -967,8 +1094,13 @@ extension _AiLabWorkshops on _AiLabPageState {
           decoration: BoxDecoration(
             color: p.codeBg,
             borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: _pfError != null ? p.coralLine : p.borderStrong),
+            border: Border.all(
+              color: _pfError != null
+                  ? p.coralLine
+                  : (_pfCodeLocked ? p.amberLine : p.borderStrong),
+            ),
           ),
+          clipBehavior: Clip.antiAlias,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -976,12 +1108,11 @@ extension _AiLabWorkshops on _AiLabPageState {
                 padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
                 decoration: BoxDecoration(
                   color: Colors.white.withValues(alpha: 0.04),
-                  borderRadius: const BorderRadius.vertical(top: Radius.circular(9)),
                   border: Border(bottom: BorderSide(color: Colors.white.withValues(alpha: 0.08))),
                 ),
-                child: const Row(
+                child: Row(
                   children: [
-                    Expanded(
+                    const Expanded(
                       child: Text(
                         'def generate_weights(universe_bars, params) -> list[dict[str, float]]',
                         maxLines: 1,
@@ -989,21 +1120,103 @@ extension _AiLabWorkshops on _AiLabPageState {
                         style: TextStyle(fontFamily: 'Consolas', fontSize: 11.5, color: Color(0xFF93C5FD), fontWeight: FontWeight.w700),
                       ),
                     ),
-                    SizedBox(width: 8),
-                    Text('多标的沙箱契约', style: TextStyle(fontSize: 11.5, color: Color(0xFF94A3B8))),
+                    const SizedBox(width: 8),
+                    if (_isAiPrimaryMode) ...[
+                      if (_pfCodeLocked)
+                        InkWell(
+                          key: const Key('pf_code_header_lock_btn'),
+                          onTap: () => _confirmUnlockCodeEditor(context, p, isPortfolio: true),
+                          borderRadius: BorderRadius.circular(6),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: p.amberSoft,
+                              borderRadius: BorderRadius.circular(6),
+                              border: Border.all(color: p.amberLine),
+                            ),
+                            child: Text('🔒 已锁定 · 点击开锁', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: p.amber)),
+                          ),
+                        )
+                      else
+                        InkWell(
+                          key: const Key('pf_code_relock_btn'),
+                          onTap: () => _relockCodeEditors(unfocus: true),
+                          borderRadius: BorderRadius.circular(6),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: p.emeraldSoft,
+                              borderRadius: BorderRadius.circular(6),
+                              border: Border.all(color: p.emeraldLine),
+                            ),
+                            child: Text('🔓 已临时开锁 · 点此上锁', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: p.emerald)),
+                          ),
+                        ),
+                      const SizedBox(width: 8),
+                    ],
+                    const Text('多标的沙箱契约', style: TextStyle(fontSize: 11.5, color: Color(0xFF94A3B8))),
                   ],
                 ),
               ),
-              TextField(
-                controller: _pfCodeCtrl,
-                enabled: !_pfRunning,
-                maxLines: 9,
-                style: const TextStyle(fontFamily: 'Consolas', fontSize: 12, color: Color(0xFFE4E4E7), height: 1.45),
-                decoration: const InputDecoration(
-                  contentPadding: EdgeInsets.all(11),
-                  border: InputBorder.none,
-                  isDense: true,
-                ),
+              Stack(
+                children: [
+                  AbsorbPointer(
+                    absorbing: _pfCodeLocked,
+                    child: TextField(
+                      key: const Key('portfolio_code_field'),
+                      controller: _pfCodeCtrl,
+                      focusNode: _pfCodeFocusNode,
+                      enabled: !_pfRunning,
+                      readOnly: _pfCodeLocked,
+                      maxLines: 9,
+                      style: TextStyle(
+                        fontFamily: 'Consolas',
+                        fontSize: 12,
+                        color: _pfCodeLocked ? const Color(0x88E4E4E7) : const Color(0xFFE4E4E7),
+                        height: 1.45,
+                      ),
+                      decoration: const InputDecoration(
+                        contentPadding: EdgeInsets.all(11),
+                        border: InputBorder.none,
+                        isDense: true,
+                      ),
+                    ),
+                  ),
+                  if (_pfCodeLocked)
+                    Positioned.fill(
+                      child: Material(
+                        color: const Color(0x7A050B18),
+                        child: InkWell(
+                          key: const Key('pf_code_lock_overlay'),
+                          onTap: () => _confirmUnlockCodeEditor(context, p, isPortfolio: true),
+                          child: Center(
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+                              decoration: BoxDecoration(
+                                color: const Color(0xEB0E1A30),
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(color: const Color(0xCCFBBF24), width: 1.3),
+                                boxShadow: const [
+                                  BoxShadow(color: Color(0x66020617), blurRadius: 18, offset: Offset(0, 6)),
+                                ],
+                              ),
+                              child: const Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(Icons.lock_rounded, size: 20, color: Color(0xFFFBBF24)),
+                                  SizedBox(width: 9),
+                                  Text(
+                                    'AI为主模式已锁定代码区 · 点击开锁手动修改',
+                                    style: TextStyle(fontSize: 13.2, fontWeight: FontWeight.w800, color: Color(0xFFFEF3C7)),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
               ),
             ],
           ),
@@ -1019,7 +1232,7 @@ extension _AiLabWorkshops on _AiLabPageState {
                 style: TextStyle(fontSize: 12.5, color: p.textPrimary),
                 decoration: InputDecoration(
                   isDense: true,
-                  labelText: '多标的轮动卡名称',
+                  labelText: '轮动策略名称',
                   labelStyle: TextStyle(fontSize: 12, color: p.textMuted),
                   filled: true,
                   fillColor: p.input,
@@ -1052,7 +1265,7 @@ extension _AiLabWorkshops on _AiLabPageState {
                       const SizedBox(width: 4),
                       Flexible(
                         child: Text(
-                          '过审自动铸卡',
+                          '过审存入运行中心',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: p.textPrimary),
@@ -1071,18 +1284,18 @@ extension _AiLabWorkshops on _AiLabPageState {
           runSpacing: 6,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            Text('持仓 Top', style: TextStyle(fontSize: 12, color: p.textMuted)),
+            Text('每次拿几只', style: TextStyle(fontSize: 12, color: p.textMuted)),
             for (final k in const [1, 2, 3, 5, 8, 10])
               if (k <= _pfSelectedSymbols.length)
-                _choiceChip(p, 'Top-$k', _pfTopK == k, p.cyan, _pfRunning ? null : () => _update(() => _pfTopK = k)),
+                _choiceChip(p, '前$k只', _pfTopK == k, p.cyan, _pfRunning ? null : () => _update(() => _pfTopK = k)),
             const SizedBox(width: 4),
-            Text('动量回看', style: TextStyle(fontSize: 12, color: p.textMuted)),
+            Text('看近几天涨势', style: TextStyle(fontSize: 12, color: p.textMuted)),
             for (final lb in const [10, 20, 40])
-              _choiceChip(p, '${lb}d', _pfLookback == lb, p.violet, _pfRunning ? null : () => _update(() => _pfLookback = lb)),
+              _choiceChip(p, '$lb天', _pfLookback == lb, p.violet, _pfRunning ? null : () => _update(() => _pfLookback = lb)),
             const SizedBox(width: 4),
-            Text('调仓', style: TextStyle(fontSize: 12, color: p.textMuted)),
+            Text('隔几天换一次', style: TextStyle(fontSize: 12, color: p.textMuted)),
             for (final rb in const [5, 10, 20])
-              _choiceChip(p, '每${rb}日', _pfRebalDays == rb, p.emerald, _pfRunning ? null : () => _update(() => _pfRebalDays = rb)),
+              _choiceChip(p, '每$rb天', _pfRebalDays == rb, p.emerald, _pfRunning ? null : () => _update(() => _pfRebalDays = rb)),
           ],
         ),
         const SizedBox(height: 11),
@@ -1101,14 +1314,14 @@ extension _AiLabWorkshops on _AiLabPageState {
             children: [
               if (_pfRunning) ...[
                 const Text(
-                  '✦ 多标的公共日对齐与横截面沙箱撮合中',
+                  '✦ 正在按 A 股真实规则测算多只股轮动',
                   style: TextStyle(fontSize: 13.4, fontWeight: FontWeight.w900, color: Colors.white),
                 ),
                 const SizedBox(width: 8),
                 const ThinkingPulseDots(color: Color(0xFFFEF08A), size: 5.4),
               ] else
                 Text(
-                  _pfAutoMint ? '⚡ 运行多标的轮动回测并自动铸卡' : '⚡ 运行多标的轮动沙箱回测（仅实测）',
+                  _pfAutoMint ? '⚡ 测算并存入运行中心' : '⚡ 测算轮动效果（仅看报告不存库）',
                   style: const TextStyle(fontSize: 13.6, fontWeight: FontWeight.w900, color: Colors.white, letterSpacing: 0.25),
                 ),
             ],
@@ -1142,8 +1355,8 @@ extension _AiLabWorkshops on _AiLabPageState {
                   runSpacing: 4,
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    Text('🌐 多标的横截面轮动实测台', style: TextStyle(fontSize: 14.6, fontWeight: FontWeight.w800, color: p.textPrimary)),
-                    StudioInfoTip(p: p, message: '以等权持有为基准，输出组合净值曲线与各标的收益贡献归因。'),
+                    Text('🌐 多只股轮着买实测结果', style: TextStyle(fontSize: 14.6, fontWeight: FontWeight.w800, color: p.textPrimary)),
+                    StudioInfoTip(p: p, message: '对比“把钱平均分给每只股死拿不动”，看轮着买到底多赚了还是少亏了。'),
                   ],
                 ),
               ),
@@ -1162,10 +1375,10 @@ extension _AiLabWorkshops on _AiLabPageState {
               accentStart: p.cyan,
               accentEnd: p.emerald,
               stages: const [
-                '① 并发拉取多标的并公共日对齐',
-                '② AST 白名单与无未来函数校验',
-                '③ 多标的整手撮合与 ETF 免税',
-                '④ 计算超额归因并验印入库',
+                '① 对齐这几只股共同开盘交易日',
+                '② 代码安全防毒 + 查有没有“马后炮”',
+                '③ 按 100 股一手和真实税费模拟买卖',
+                '④ 算清每只股赚亏多少并评分存库',
               ],
             ),
           ] else if (_pfError != null || (res != null && !canMint)) ...[
@@ -1185,7 +1398,7 @@ extension _AiLabWorkshops on _AiLabPageState {
                       const SizedBox(width: 8),
                       Expanded(
                         child: Text(
-                          '🚨 多标的轮动证据与安全拦截（已禁止铸卡）',
+                          '🚨 未通过安全或真实行情检查（暂不能存库）',
                           style: TextStyle(fontSize: 13.2, fontWeight: FontWeight.w900, color: p.coral),
                         ),
                       ),
@@ -1196,16 +1409,25 @@ extension _AiLabWorkshops on _AiLabPageState {
                     _pfError ?? _resolveMintBlockReason(out ?? res, outerRes: res),
                     style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.textPrimary, height: 1.5),
                   ),
+                  Builder(
+                    builder: (_) {
+                      final issue = s.diagnoseLabPassDataIssue(
+                        outcome: out,
+                        outerRes: res,
+                        errorText: _pfError,
+                        desiredModules: _currentDna.dataTags,
+                      );
+                      if (issue == null) return const SizedBox.shrink();
+                      return Padding(
+                        padding: const EdgeInsets.only(top: 9),
+                        child: _buildLabPassDataNoticeBanner(p, s, issue),
+                      );
+                    },
+                  ),
                   if (res != null) ...[
                     const SizedBox(height: 10),
                     _buildEvidenceChainStrip(p, out ?? res, outerRes: res),
                   ],
-                  const SizedBox(height: 10),
-                  StudioBtn(
-                    p: p,
-                    label: '🚫 铸卡按钮已禁用（证据未达标）',
-                    onTap: null,
-                  ),
                 ],
               ),
             ),
@@ -1216,11 +1438,11 @@ extension _AiLabWorkshops on _AiLabPageState {
               spacing: 12,
               runSpacing: 6,
               children: [
-                _inlineKv(p, '轮动年化', '${((out['cagr_pct'] as num? ?? 0) >= 0 ? '+' : '')}${(out['cagr_pct'] as num? ?? 0).toStringAsFixed(1)}%', (out['cagr_pct'] as num? ?? 0) >= 0 ? p.emerald : p.coral),
-                _inlineKv(p, '等权基准', '${((out['benchmark_cagr_pct'] as num? ?? 0) >= 0 ? '+' : '')}${(out['benchmark_cagr_pct'] as num? ?? 0).toStringAsFixed(1)}%', p.textSecondary),
-                _inlineKv(p, '夏普', (out['oos_sharpe'] as num? ?? 0).toStringAsFixed(2), p.cyan),
-                _inlineKv(p, '回撤', '${(out['max_drawdown_pct'] as num? ?? 0).toStringAsFixed(1)}%', p.amber),
-                _inlineKv(p, '调仓', '${out['trades_count'] ?? 0} 次', p.violet),
+                _inlineKv(p, '轮动年赚', '${((out['cagr_pct'] as num? ?? 0) >= 0 ? '+' : '')}${(out['cagr_pct'] as num? ?? 0).toStringAsFixed(1)}%', (out['cagr_pct'] as num? ?? 0) >= 0 ? p.emerald : p.coral),
+                _inlineKv(p, '平均死拿', '${((out['benchmark_cagr_pct'] as num? ?? 0) >= 0 ? '+' : '')}${(out['benchmark_cagr_pct'] as num? ?? 0).toStringAsFixed(1)}%', p.textSecondary),
+                _inlineKv(p, '稳健分', (out['oos_sharpe'] as num? ?? 0).toStringAsFixed(2), p.cyan),
+                _inlineKv(p, '最惨跌', '${(out['max_drawdown_pct'] as num? ?? 0).toStringAsFixed(1)}%', p.amber),
+                _inlineKv(p, '换股', '${out['trades_count'] ?? 0} 次', p.violet),
               ],
             ),
             const SizedBox(height: 11),
@@ -1228,8 +1450,8 @@ extension _AiLabWorkshops on _AiLabPageState {
               p: p,
               baseline: benchCurve,
               enhanced: stratCurve,
-              baselineLabel: '虚线 · 多标的等权持有基准',
-              enhancedLabel: '实线 · 横截面轮动组合净值',
+              baselineLabel: '虚线 · 每只股平均分钱死拿',
+              enhancedLabel: '实线 · 按策略轮着买收益',
               height: 162,
             ),
             const SizedBox(height: 12),
@@ -1301,7 +1523,7 @@ extension _AiLabWorkshops on _AiLabPageState {
                         const SizedBox(height: 6),
                         StudioBtn(
                           p: p,
-                          label: '🏆 前往策略资产库查看轮动卡 →',
+                          label: '🏆 前往运行中心查看轮动卡 →',
                           variant: 'gold',
                           onTap: () => s.jumpToStrategyCard(committedId),
                         ),
@@ -1335,15 +1557,15 @@ extension _AiLabWorkshops on _AiLabPageState {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('多标的轮动 4 步流程', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: p.textPrimary)),
+                  Text('多只股轮着买 4 步流程', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: p.textPrimary)),
                   const SizedBox(height: 10),
-                  _traceRow(p, '① 勾选 2~30 只标的', '公共日对齐', p.cyan),
+                  _traceRow(p, '① 勾选 2~30 只股票或 ETF', '自动对齐开盘日', p.cyan),
                   const SizedBox(height: 8),
-                  _traceRow(p, '② 编写横截面选股权重逻辑', '无未来函数', p.emerald),
+                  _traceRow(p, '② 设定定期挑强势股的换仓规则', '杜绝马后炮', p.emerald),
                   const SizedBox(height: 8),
-                  _traceRow(p, '③ 统一资金池整手撮合与 ETF 免税', '等权对照', p.emerald),
+                  _traceRow(p, '③ 按 100 股一手和真实税费模拟买卖', '对比平均死拿', p.emerald),
                   const SizedBox(height: 8),
-                  _traceRow(p, '④ 输出归因贡献并验印入库', '🌐 多标的轮动', p.gold),
+                  _traceRow(p, '④ 看每只股赚亏明细并存入运行中心', '🌐 轮动策略', p.gold),
                 ],
               ),
             ),
@@ -1426,8 +1648,8 @@ extension _AiLabWorkshops on _AiLabPageState {
                 runSpacing: 5,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  Text('⚗ 同标的 A/B 真实消融', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: p.textPrimary)),
-                  StudioInfoTip(p: p, message: '对比「仅基础行情」与「叠加扩展原料」在同一隔离沙箱下的客观差异（0 LLM 消耗）。'),
+                  Text('⚗ 加数据前后效果对比', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: p.textPrimary)),
+                  StudioInfoTip(p: p, message: '客观对比「只用免费基础日线」和「加上高阶数据包」后，同一套策略收益和抗跌能力到底变好了多少（不耗 AI 额度）。'),
                 ],
               ),
               Wrap(
@@ -1440,7 +1662,7 @@ extension _AiLabWorkshops on _AiLabPageState {
                   }),
                   StudioBtn(
                     p: p,
-                    label: _ablationRunning ? '实算对比中…' : '▶ 运行 A/B 消融实测',
+                    label: _ablationRunning ? '实算对比中…' : '▶ 开始对比',
                     variant: 'emerald',
                     padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
                     onTap: _ablationRunning ? null : _runAblationCompare,
@@ -1503,7 +1725,7 @@ extension _AiLabWorkshops on _AiLabPageState {
                     const SizedBox(width: 12),
                     StudioBtn(
                       p: p,
-                      label: '前往数据枢纽解锁 ↗',
+                      label: '去数据采集解锁 ↗',
                       variant: 'gold',
                       onTap: () => s.selectNav(1),
                     ),
@@ -1515,8 +1737,8 @@ extension _AiLabWorkshops on _AiLabPageState {
                 p: p,
                 baseline: baseCurve,
                 enhanced: enhCurve,
-                baselineLabel: 'A 组 · 仅基础行情',
-                enhancedLabel: 'B 组 · 叠加「${res['compare_module_name']}」',
+                baselineLabel: 'A 组 · 只用免费日线',
+                enhancedLabel: 'B 组 · 加上「${res['compare_module_name']}」',
                 height: 172,
               ),
               const SizedBox(height: 11),
@@ -1526,7 +1748,7 @@ extension _AiLabWorkshops on _AiLabPageState {
                   Expanded(
                     child: _ablationMetricCard(
                       p,
-                      title: 'A 组 · 仅基础行情',
+                      title: 'A 组 · 只用免费日线',
                       accent: p.textSecondary,
                       cagr: '${((baseObj['cagr_pct'] as num?) ?? 0).toStringAsFixed(1)}%',
                       sharpe: '${((baseObj['oos_sharpe'] as num?) ?? 0).toStringAsFixed(2)}',
@@ -1539,7 +1761,7 @@ extension _AiLabWorkshops on _AiLabPageState {
                   Expanded(
                     child: _ablationMetricCard(
                       p,
-                      title: 'B 组 · 基础 + ${res['compare_module_name']}',
+                      title: 'B 组 · 加上 ${res['compare_module_name']}',
                       accent: p.emerald,
                       cagr: '${((enhObj['cagr_pct'] as num?) ?? 0).toStringAsFixed(1)}%',
                       sharpe: '${((enhObj['oos_sharpe'] as num?) ?? 0).toStringAsFixed(2)}',
@@ -1630,10 +1852,10 @@ extension _AiLabWorkshops on _AiLabPageState {
         children: [
           Text(title, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: accent)),
           const SizedBox(height: 7),
-          _abRow(p, '年化收益', cagr, p.textPrimary),
-          _abRow(p, 'OOS 夏普', sharpe, p.textPrimary),
-          _abRow(p, '最大回撤', dd, p.textPrimary),
-          _abRow(p, 'DSR / 过闸', '$dsr · $gates', p.textSecondary),
+          _abRow(p, '平均年赚', cagr, p.textPrimary),
+          _abRow(p, '稳健分', sharpe, p.textPrimary),
+          _abRow(p, '最惨跌', dd, p.textPrimary),
+          _abRow(p, '防蒙对 / 过关', '$dsr · $gates', p.textSecondary),
         ],
       ),
     );
@@ -1657,25 +1879,25 @@ extension _AiLabWorkshops on _AiLabPageState {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text('Δ 净增益评估', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: p.gold)),
+          Text('加数据后的真实变化', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: p.gold)),
           const SizedBox(height: 7),
-          _abRow(p, 'Δ OOS 夏普', '${dSharpe >= 0 ? '+' : ''}${dSharpe.toStringAsFixed(2)}', signCol(dSharpe)),
-          _abRow(p, '回撤改善', '${dDd >= 0 ? '+' : ''}${dDd.toStringAsFixed(1)}%', signCol(dDd)),
-          _abRow(p, 'Δ DSR / 过闸', '${dDsr >= 0 ? '+' : ''}${dDsr.toStringAsFixed(2)} · ${dGates >= 0 ? '+' : ''}$dGates道', signCol(dGates)),
+          _abRow(p, '稳健分变化', '${dSharpe >= 0 ? '+' : ''}${dSharpe.toStringAsFixed(2)}', signCol(dSharpe)),
+          _abRow(p, '少亏改善', '${dDd >= 0 ? '+' : ''}${dDd.toStringAsFixed(1)}%', signCol(dDd)),
+          _abRow(p, '防蒙对 / 过关', '${dDsr >= 0 ? '+' : ''}${dDsr.toStringAsFixed(2)} · ${dGates >= 0 ? '+' : ''}$dGates关', signCol(dGates)),
           if (enhCode.isNotEmpty) ...[
             const SizedBox(height: 7),
             SizedBox(
               width: double.infinity,
               child: StudioBtn(
                 p: p,
-                label: '送入上方流水线闯关 →',
+                label: '用增强版代码去测试 →',
                 variant: 'cta',
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
                 onTap: () {
                   _update(() {
                     _codeCtrl.text = enhCode;
                   });
-                  s.showToast('✓ 已载入「${res['compare_module_name']}」消融增强源码，点击上方「启动有界研发」即可闯关');
+                  s.showToast('✓ 已换上「${res['compare_module_name']}」增强代码，点上方「开始测试」即可验证');
                 },
               ),
             ),

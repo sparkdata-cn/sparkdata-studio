@@ -321,7 +321,7 @@ pub(super) async fn get_research_report(
                 .optional()
                 .map_err(|_| failure())?;
             let pool = load_symbol_pool(db)?;
-            let in_pool = pool.iter().any(|p| p.symbol == sym);
+            let in_pool = pool.iter().any(|p| p.symbol == sym && p.in_pool);
             let name = pool
                 .iter()
                 .find(|p| p.symbol == sym)
@@ -1112,7 +1112,7 @@ fn build_grounded_6_sections(
             "title": "二、量价趋势、波动率与关键区间结构",
             "module_tag": format!("量价趋势 · HV20 {hv20}"),
             "badge": format!("HV20 {hv20}"),
-            "expert": "量价与技术分析师",
+            "expert": "走势看盘员",
             "module_codes": ["basic", "intraday"],
             "summary": format!("MA20={ma20:.2} · MA60={ma60:.2} · 5/20均量比 {vol_ratio:.2}x · {zone}"),
             "key_metrics": [
@@ -1326,7 +1326,7 @@ pub(super) async fn post_research_sync(
             move |db| {
                 ensure_seeded(db)?;
                 let pool = load_symbol_pool(db)?;
-                let in_pool = pool.iter().any(|p| p.symbol == sym);
+                let in_pool = pool.iter().any(|p| p.symbol == sym && p.in_pool);
                 let nm = pool
                     .iter()
                     .find(|p| p.symbol == sym)
@@ -1979,7 +1979,7 @@ pub(super) async fn post_research_sync(
 仅输出严格 JSON：{\
 \"pros\":\"核心客观优势综述(80-150字)\",\
 \"risks\":\"核心客观风险清单(80-150字)\",\
-\"bulls\":[{\"title\":\"...\",\"body\":\"...\",\"module_name\":\"基础行情\",\"expert\":\"量价与技术分析师\"}],\
+\"bulls\":[{\"title\":\"...\",\"body\":\"...\",\"module_name\":\"基础行情\",\"expert\":\"走势看盘员\"}],\
 \"bears\":[{\"title\":\"...\",\"body\":\"...\",\"module_name\":\"风险审计\",\"expert\":\"独立风险官\"}],\
 \"judge\":\"裁判席多空权重与关键观察阈值综述(100-180字)\",\
 \"memo_thesis\":\"研究结论摘要(80-140字)\",\
@@ -2077,7 +2077,7 @@ pub(super) async fn post_research_sync(
                         .take(4)
                         .map(|item| {
                             let mod_name = item["module_name"].as_str().unwrap_or("基础行情");
-                            let expert = item["expert"].as_str().unwrap_or("量价与技术分析师");
+                            let expert = item["expert"].as_str().unwrap_or("走势看盘员");
                             let title = studio_llm::sanitize_neutral_research_text(
                                 item["title"].as_str().unwrap_or("客观观察点"),
                             );
@@ -2218,7 +2218,7 @@ pub(super) async fn post_research_sync(
                 ),
                 "module_code": "basic",
                 "module_name": "基础行情",
-                "expert": "量价与技术分析师"
+                "expert": "走势看盘员"
             }),
             json!({
                 "title": "波动率预算与区间支撑边界 [基础行情]",
@@ -2232,7 +2232,7 @@ pub(super) async fn post_research_sync(
                 ),
                 "module_code": "basic",
                 "module_name": "基础行情",
-                "expert": "量价与技术分析师"
+                "expert": "走势看盘员"
             }),
         ];
         let mut bears = vec![
@@ -2249,7 +2249,7 @@ pub(super) async fn post_research_sync(
                 ),
                 "module_code": "basic",
                 "module_name": "基础行情",
-                "expert": "量价与技术分析师"
+                "expert": "走势看盘员"
             }),
             json!({
                 "title": "跨维度因子覆盖度与模型协同提示 [研究席位]",
@@ -2583,9 +2583,7 @@ pub(super) async fn patch_research_expert(
             if let Some(on) = req.enabled {
                 exp.enabled = on;
             }
-            if let Some(m) = req.model
-                && !m.trim().is_empty()
-            {
+            if let Some(m) = req.model {
                 exp.model = m.trim().to_owned();
             }
             if let Some(rm) = req.required_module

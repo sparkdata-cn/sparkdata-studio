@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../api.dart';
 import '../state/studio_store.dart';
 import '../theme/studio_theme.dart';
+import '../widgets/manual_ai_helper_dialog.dart';
 import '../widgets/share_card_exporter.dart';
 import '../widgets/studio_charts.dart';
 import '../widgets/studio_fx.dart';
@@ -13,8 +14,14 @@ void requestStartResearchWithConfirm(
   BuildContext context,
   StudioStore s,
   StudioPalette p,
-  String symbol,
-) {
+  String symbol, {
+  bool forceAiDialog = false,
+}) {
+  // 人工为主模式下点击「开始研究」默认直跑免 AI 客观数据体检，零多余弹窗阻断
+  if (s.collabMode == 'manual' && !forceAiDialog) {
+    s.syncAndRunResearch(symbol);
+    return;
+  }
   if (s.canSilentSkipResearchConfirm()) {
     s.syncAndRunResearch(symbol);
     return;
@@ -63,7 +70,7 @@ void requestStartResearchWithConfirm(
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  '启动投研前 · 模型与数据源连通确认',
+                  '开始研究前 · 确认 AI 与行情已接通',
                   style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w800, color: livePalette.textPrimary),
                 ),
               ),
@@ -95,7 +102,7 @@ void requestStartResearchWithConfirm(
                             crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
                               Text(
-                                '目标标的：$targetName（$symbol）',
+                                '要查的股票：$targetName（$symbol）',
                                 style: TextStyle(fontSize: 12.6, fontWeight: FontWeight.w800, color: livePalette.textPrimary),
                               ),
                               MiniTag.tone(livePalette, sessionInfo.title, 'cyan'),
@@ -186,7 +193,7 @@ void requestStartResearchWithConfirm(
                             mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
                               Text(
-                                '本次参会专家与绑定模型状态',
+                                '本次参与分析的 AI 助手状态',
                                 style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: livePalette.textPrimary),
                               ),
                               MiniTag.tone(
@@ -334,7 +341,7 @@ void requestStartResearchWithConfirm(
                 Navigator.pop(ctx);
                 s.syncAndRunResearch(symbol);
               },
-              child: const Text('确认已完成，开始投研'),
+              child: const Text('确认无误，开始研究'),
             ),
           ],
         );
@@ -358,7 +365,8 @@ class ResearchDeptPage extends StatefulWidget {
 }
 
 class _ResearchDeptPageState extends State<ResearchDeptPage> {
-  int _subTab = 0; // 0 决策体检 | 1 多空辩论 | 2 财务与估值 | 3 研报档案
+  int _subTab = 0; // 0 综合体检 | 1 看涨 vs 看跌 | 2 贵不贵与财报 | 3 完整报告
+  int _listTab = 0; // 0 我的自选股 | 1 我的股票池
   final _searchCtrl = TextEditingController();
   bool _searching = false;
   bool _hasSearched = false;
@@ -413,25 +421,258 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
     });
   }
 
-  Future<void> _addCandidateToPool(JsonMap cand) async {
-    final sym = '${cand['symbol'] ?? ''}';
-    final name = '${cand['name'] ?? sym}';
-    final cat = '${cand['category'] ?? '投研自选'}';
-    if (sym.isEmpty) return;
-    await widget.store.addSymbol(sym, name, category: cat, source: 'research');
+  /// 屏幕中央小窗二次确认弹窗（股票池与自选股的全部增删操作均强制经此确认）。
+  Future<bool> _confirmCenterDialog({
+    required StudioPalette p,
+    required String title,
+    required String content,
+    required String confirmLabel,
+    bool danger = false,
+  }) async {
+    final res = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: p.surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: BorderSide(color: danger ? p.coralLine : p.borderStrong, width: 1.2),
+        ),
+        title: Text(
+          title,
+          style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w800, color: p.textPrimary),
+        ),
+        content: Text(
+          content,
+          style: TextStyle(fontSize: 13.5, color: p.textSecondary, height: 1.55),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            style: danger ? FilledButton.styleFrom(backgroundColor: p.coral) : null,
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(confirmLabel),
+          ),
+        ],
+      ),
+    );
+    return res == true;
+  }
+
+  Future<void> _confirmAddToStockPool(StudioPalette p, StudioStore s, String sym, String name, String cat) async {
+    final ok = await _confirmCenterDialog(
+      p: p,
+      title: '确认加入我的股票池',
+      content: '确认将「$name（$sym）」加入我的股票池？\n（将同步纳入我的自选股，并联动总览与策略执行）',
+      confirmLabel: '确认加入',
+    );
+    if (!ok || !mounted) return;
+    await s.addSymbol(sym, name, category: cat, source: 'research', inPool: true);
     if (!mounted) return;
     setState(() {
       _searchResults = _searchResults
-          .map((it) => it['symbol'] == sym ? {...it, 'in_pool': true} : it)
+          .map((it) => it['symbol'] == sym ? {...it, 'in_pool': true, 'in_watchlist': true} : it)
           .toList();
     });
   }
 
-  static const _defaultTargets = [
-    {'symbol': 'XSHG:600519', 'name': '贵州茅台', 'sector': '白酒消费 · 公开预览白名单', 'price': '—', 'chg': '—', 'is_neg': false},
-    {'symbol': 'XSHG:600036', 'name': '招商银行', 'sector': '金融蓝筹 · 公开预览白名单', 'price': '—', 'chg': '—', 'is_neg': false},
-    {'symbol': 'XSHE:300750', 'name': '宁德时代', 'sector': '新能源电池 · 创业板核心', 'price': '—', 'chg': '—', 'is_neg': false},
-  ];
+  Future<void> _confirmRemoveFromStockPool(StudioPalette p, StudioStore s, String sym, String name) async {
+    final ok = await _confirmCenterDialog(
+      p: p,
+      title: '确认从股票池删除',
+      content: '确认将「$name（$sym）」从我的股票池删除？\n（删除后仍保留在我的自选股中，不再联动策略执行）',
+      confirmLabel: '确认删除',
+      danger: true,
+    );
+    if (!ok || !mounted) return;
+    await s.removeFromStockPool(sym, name: name);
+    if (!mounted) return;
+    setState(() {
+      _searchResults = _searchResults
+          .map((it) => it['symbol'] == sym ? {...it, 'in_pool': false} : it)
+          .toList();
+    });
+  }
+
+  Future<void> _confirmAddToWatchlistOnly(StudioPalette p, StudioStore s, String sym, String name, String cat) async {
+    final ok = await _confirmCenterDialog(
+      p: p,
+      title: '确认加入我的自选股',
+      content: '确认将「$name（$sym）」加入我的自选股（不进股票池）？',
+      confirmLabel: '确认加入',
+    );
+    if (!ok || !mounted) return;
+    await s.addSymbol(sym, name, category: cat, source: 'research', inPool: false);
+    if (!mounted) return;
+    setState(() {
+      _searchResults = _searchResults
+          .map((it) => it['symbol'] == sym ? {...it, 'in_watchlist': true} : it)
+          .toList();
+    });
+  }
+
+  Future<void> _confirmRemoveFromWatchlist(StudioPalette p, StudioStore s, String sym, String name) async {
+    final alsoInPool = s.isInStockPool(sym);
+    final ok = await _confirmCenterDialog(
+      p: p,
+      title: '确认从自选删除',
+      content: alsoInPool
+          ? '确认将「$name（$sym）」从我的自选股删除？\n（该标的当前也在我的股票池中，删除后将同步移出股票池）'
+          : '确认将「$name（$sym）」从我的自选股删除？',
+      confirmLabel: '确认删除',
+      danger: true,
+    );
+    if (!ok || !mounted) return;
+    await s.removeSymbol(sym);
+    if (!mounted) return;
+    setState(() {
+      _searchResults = _searchResults
+          .map((it) => it['symbol'] == sym ? {...it, 'in_pool': false, 'in_watchlist': false} : it)
+          .toList();
+    });
+  }
+
+  /// 顶部横向卡片：AI为主模式展示投资研究工位成员 + 「更换员工」；人工为主模式收起为极简静默条 + 「临时唤醒 AI 投研」。
+  Widget _buildResearchStaffBar(StudioPalette p, StudioStore s) {
+    if (s.collabMode == 'manual') {
+      return Container(
+        key: const Key('research_staff_bar'),
+        padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 10),
+        decoration: BoxDecoration(
+          color: p.surface,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: p.amberLine),
+        ),
+        child: Row(
+          children: [
+            StudioDot(color: p.amber, size: 7.5),
+            const SizedBox(width: 9),
+            Text(
+              '人工为主模式',
+              style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800, color: p.textPrimary),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                'AI 投研休眠中 · 点击「开始研究」直接拉取真实客观数据体检',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 12.6, color: p.textSecondary),
+              ),
+            ),
+            const SizedBox(width: 10),
+            StudioBtn(
+              key: const Key('research_temp_wake_ai_btn'),
+              p: p,
+              label: '🤖 临时唤醒 AI 投研',
+              variant: 'violet',
+              padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 7),
+              onTap: s.busy
+                  ? null
+                  : () async {
+                      final ok = await confirmOrSetupTempAiAssist(
+                        context,
+                        p,
+                        s,
+                        taskLabel: 'AI 深度查股与研报整理',
+                      );
+                      if (!ok || !mounted) return;
+                      s.syncAndRunResearch(s.currentResearchSymbol);
+                    },
+            ),
+          ],
+        ),
+      );
+    }
+
+    final experts = s.researchExperts;
+    return Container(
+      key: const Key('research_staff_bar'),
+      padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 10),
+      decoration: BoxDecoration(
+        color: p.surface,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: p.borderSubtle),
+      ),
+      child: Row(
+        children: [
+          Text(
+            '投资研究工位',
+            style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800, color: p.textPrimary),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: experts.map((exp) {
+                  final roleName = '${exp['name'] ?? '研究员'}';
+                  final assigned = '${exp['model'] ?? ''}'.trim();
+                  final st = s.resolveExpertStatus(exp);
+                  final dotCol = assigned.isEmpty
+                      ? p.amber
+                      : (st.modelStatus == 'passed'
+                          ? p.emerald
+                          : (st.modelStatus == 'failed' ? p.coral : p.amber));
+                  return Container(
+                    margin: const EdgeInsets.only(right: 8),
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                    decoration: BoxDecoration(
+                      color: p.elevated,
+                      borderRadius: BorderRadius.circular(9),
+                      border: Border.all(
+                        color: assigned.isEmpty
+                            ? p.borderSubtle
+                            : (st.modelStatus == 'passed'
+                                ? p.emeraldLine
+                                : (st.modelStatus == 'failed' ? p.coralLine : p.amberLine)),
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        WorkingRobotAvatar(
+                          statusColor: dotCol,
+                          working: assigned.isNotEmpty && st.modelStatus != 'failed',
+                          isDark: p.isDark,
+                          size: 26,
+                        ),
+                        const SizedBox(width: 7),
+                        Text(
+                          roleName,
+                          style: TextStyle(fontSize: 12.2, fontWeight: FontWeight.w700, color: p.textPrimary),
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          assigned.isEmpty ? '待安排' : assigned,
+                          style: TextStyle(
+                            fontSize: 11.8,
+                            fontWeight: FontWeight.w600,
+                            color: assigned.isEmpty ? p.textMuted : p.brandAccent,
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                }).toList(),
+              ),
+            ),
+          ),
+          const SizedBox(width: 10),
+          StudioBtn(
+            key: const Key('research_change_staff_btn'),
+            p: p,
+            label: '更换员工',
+            variant: 'cta',
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+            onTap: () => s.reopenJourney(stage: 2),
+          ),
+        ],
+      ),
+    );
+  }
 
   ({String badgeText, String tone}) _resolvePriceBasisBadge(JsonMap rep, JsonMap? matchedPool) {
     final rawLabel = '${rep['price_basis_label'] ?? matchedPool?['price_basis_label'] ?? ''}'.trim();
@@ -500,25 +741,27 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
     final upSoft = upCol.withValues(alpha: p.isDark ? 0.16 : 0.11);
     final dnSoft = dnCol.withValues(alpha: p.isDark ? 0.16 : 0.11);
 
-    final poolSource = s.symbolPool.isNotEmpty
-        ? s.symbolPool
-            .map((e) {
-              final eSym = '${e['symbol'] ?? ''}';
-              final useRep = eSym == sym && hasFreshRepPrice;
-              final eChg = useRep ? chg : '${e['chg'] ?? '—'}';
-              return <String, dynamic>{
-                'symbol': eSym,
-                'name': '${e['name'] ?? eSym}',
-                'sector': '${e['category'] ?? '自选观察标的'}',
-                'price': useRep ? price : '${e['price'] ?? '—'}',
-                'chg': eChg,
-                'is_neg': (useRep ? isNeg : (e['is_neg'] == true)) || eChg.startsWith('-'),
-              };
-            })
-            .toList()
-        : _defaultTargets;
+    final rawList = _listTab == 1 ? s.stockPoolSymbols : s.watchlistSymbols;
+    final poolSource = rawList
+        .map((e) {
+          final eSym = '${e['symbol'] ?? ''}';
+          final useRep = eSym == sym && hasFreshRepPrice;
+          final eChg = useRep ? chg : '${e['chg'] ?? '—'}';
+          return <String, dynamic>{
+            'symbol': eSym,
+            'name': '${e['name'] ?? eSym}',
+            'sector': '${e['category'] ?? '自选标的'}',
+            'price': useRep ? price : '${e['price'] ?? '—'}',
+            'chg': eChg,
+            'is_neg': (useRep ? isNeg : (e['is_neg'] == true)) || eChg.startsWith('-'),
+            'in_pool': e['in_pool'] != false,
+          };
+        })
+        .toList();
 
-    final inPoolList = poolSource.any((w) => '${w['symbol']}' == sym);
+    final curInStockPool = s.isInStockPool(sym);
+    final curInWatchlist = s.isInWatchlist(sym);
+    final inCurrentList = poolSource.any((w) => '${w['symbol']}' == sym);
 
     // 投研核心 5 大官方模块实时状态（100% 同步数据枢纽）
     final hubMods = objects(s.dataHub['modules']);
@@ -530,7 +773,6 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
       'capital': '资金与交易',
       'research': '一致预期与评级',
     };
-    final readyExpertCount = s.readyLiveExpertsCount;
     final researchModChips = researchCoreCodes.map((code) {
       final found = hubMods.where((m) => '${m['code']}' == code).firstOrNull;
       final modName = '${found?['name'] ?? fallbackNames[code] ?? code}';
@@ -557,20 +799,19 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
       return (name: modName, prefix: prefix, tone: tone, enabled: enabled && unlocked);
     }).toList();
 
-    final hubFault = s.datasourceStatus == 'red' || s.dataHubState == 'fault';
-    final hubRunning = s.dataHubState == 'running' || s.busy;
-    final hubStateText = hubFault ? '故障（快照保护）' : (hubRunning ? '运行（采数中）' : '就绪（${s.researchSyncedAt}）');
-    final hubDotCol = hubFault ? p.coral : (s.datasourceStatus == 'green' ? p.emerald : p.amber);
-
     return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(20, 14, 20, 18),
+      padding: const EdgeInsets.fromLTRB(26, 18, 26, 26),
       child: Center(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 1400),
+          constraints: const BoxConstraints(maxWidth: 1360),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              // ==================== 顶部：当前研究标的头 + 分时段行情口径徽标 + 4 大子功能 Tabs ====================
+              // ==================== 第 1 条横向卡片：投资研究部工位成员（与旅程配置拉齐 + 「更换员工」） ====================
+              _buildResearchStaffBar(p, s),
+              const SizedBox(height: 12),
+
+              // ==================== 第 2 条横向卡片：当前标的 + 中央 1/2/3 号核心操作按钮 + 4 大子功能 Tabs ====================
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 11),
                 decoration: BoxDecoration(
@@ -586,18 +827,19 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     Wrap(
-                      spacing: 14,
-                      runSpacing: 8,
+                      spacing: 12,
+                      runSpacing: 10,
                       alignment: WrapAlignment.spaceBetween,
                       crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
+                        // 当前标的速览
                         Wrap(
-                          spacing: 9,
+                          spacing: 8,
                           runSpacing: 6,
                           crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
                             Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
                               decoration: BoxDecoration(
                                 color: p.isDark ? p.elevated : p.brandAccentSoft,
                                 borderRadius: BorderRadius.circular(8),
@@ -639,31 +881,164 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
                               ),
                             ),
                             MiniTag.tone(p, basisBadge.badgeText, priceDegraded ? 'amber' : basisBadge.tone),
-                            Text(sector, style: TextStyle(fontSize: 12, color: p.textMuted)),
-                            StudioInfoTip(
-                              p: p,
-                              message: '盘前采用上一交易日收盘；盘中优先拉取日内行情（未开通则降级上日收盘）；盘后强制采集当日完整收盘价。',
-                            ),
                           ],
                         ),
 
-                        // 4 大投研子功能 Tabs
-                        Container(
-                          padding: const EdgeInsets.all(3),
-                          decoration: BoxDecoration(
-                            color: p.input,
-                            borderRadius: BorderRadius.circular(10),
-                            border: Border.all(color: p.borderSubtle),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              _subTabBtn(p, 0, '1. 决策体检'),
-                              _subTabBtn(p, 1, '2. 多空辩论'),
-                              _subTabBtn(p, 2, '3. 财务与估值'),
-                              _subTabBtn(p, 3, '4. 研报档案'),
-                            ],
-                          ),
+                        // 操作行：左侧为 2/3号股票池·自选按钮 + 4 大子标签，最右侧固定醒目的「▶ 开始研究」主按钮
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          children: [
+                            Expanded(
+                              child: Wrap(
+                                spacing: 10,
+                                runSpacing: 8,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  // 2号区域：股票池状态与增删按钮（二次确认）
+                                  if (!curInStockPool)
+                                    StudioBtn(
+                                      key: const Key('research_add_pool_btn'),
+                                      p: p,
+                                      label: '＋ 加入我的股票池',
+                                      variant: 'emerald',
+                                      padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
+                                      onTap: () => _confirmAddToStockPool(p, s, sym, name, sector),
+                                    )
+                                  else
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                                      decoration: BoxDecoration(
+                                        color: p.emeraldSoft,
+                                        borderRadius: BorderRadius.circular(9),
+                                        border: Border.all(color: p.emeraldLine),
+                                      ),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Text(
+                                            '✓ 已在股票池',
+                                            style: TextStyle(fontSize: 12.2, fontWeight: FontWeight.w800, color: p.emerald),
+                                          ),
+                                          const SizedBox(width: 7),
+                                          InkWell(
+                                            key: const Key('research_del_pool_btn'),
+                                            onTap: () => _confirmRemoveFromStockPool(p, s, sym, name),
+                                            borderRadius: BorderRadius.circular(7),
+                                            child: Container(
+                                              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4.5),
+                                              decoration: BoxDecoration(
+                                                color: p.isDark ? const Color(0x47F43F5E) : p.coralSoft,
+                                                borderRadius: BorderRadius.circular(7),
+                                                border: Border.all(color: p.isDark ? const Color(0x99FB7185) : p.coralLine),
+                                              ),
+                                              child: Text(
+                                                '从股票池删除',
+                                                style: TextStyle(
+                                                  fontSize: 11.8,
+                                                  fontWeight: FontWeight.w700,
+                                                  color: p.isDark ? const Color(0xFFFFD1DA) : p.coral,
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+
+                                  // 3号区域：自选股状态与增删按钮（二次确认）
+                                  if (!curInWatchlist)
+                                    StudioBtn(
+                                      key: const Key('research_add_watch_btn'),
+                                      p: p,
+                                      label: '先加自选不进池',
+                                      padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
+                                      onTap: () => _confirmAddToWatchlistOnly(p, s, sym, name, sector),
+                                    )
+                                  else
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                                      decoration: BoxDecoration(
+                                        color: p.cyanSoft,
+                                        borderRadius: BorderRadius.circular(9),
+                                        border: Border.all(color: p.cyanLine),
+                                      ),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Text(
+                                            '✓ 已在自选',
+                                            style: TextStyle(fontSize: 12.2, fontWeight: FontWeight.w800, color: p.cyan),
+                                          ),
+                                          const SizedBox(width: 7),
+                                          InkWell(
+                                            key: const Key('research_del_watch_btn'),
+                                            onTap: () => _confirmRemoveFromWatchlist(p, s, sym, name),
+                                            borderRadius: BorderRadius.circular(7),
+                                            child: Container(
+                                              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4.5),
+                                              decoration: BoxDecoration(
+                                                color: p.isDark ? const Color(0x47F43F5E) : p.coralSoft,
+                                                borderRadius: BorderRadius.circular(7),
+                                                border: Border.all(color: p.isDark ? const Color(0x99FB7185) : p.coralLine),
+                                              ),
+                                              child: Text(
+                                                '从自选删除',
+                                                style: TextStyle(
+                                                  fontSize: 11.8,
+                                                  fontWeight: FontWeight.w700,
+                                                  color: p.isDark ? const Color(0xFFFFD1DA) : p.coral,
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+
+                                  // 4 大投研子功能 Tabs
+                                  Container(
+                                    padding: const EdgeInsets.all(3),
+                                    decoration: BoxDecoration(
+                                      color: p.input,
+                                      borderRadius: BorderRadius.circular(10),
+                                      border: Border.all(color: p.borderSubtle),
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        _subTabBtn(p, 0, '1. 综合体检'),
+                                        _subTabBtn(p, 1, '2. 看涨 vs 看跌'),
+                                        _subTabBtn(p, 2, '3. 贵不贵与财报'),
+                                        _subTabBtn(p, 3, '4. 完整报告'),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 14),
+                            // 1号区域：固定在卡片最右边的核心「▶ 开始研究」大按钮
+                            SizedBox(
+                              width: 158,
+                              child: SheenHeroButton(
+                                key: const Key('research_start_hero_btn'),
+                                height: 42,
+                                padding: const EdgeInsets.symmetric(horizontal: 18),
+                                enabled: !s.busy,
+                                showSheen: !s.busy,
+                                gradientColors: const [Color(0xFF2563EB), Color(0xFF0284C7), Color(0xFF10B981)],
+                                borderColor: const Color(0xB87DD3FC),
+                                shadowColor: const Color(0x662563EB),
+                                onTap: s.busy
+                                    ? null
+                                    : () => requestStartResearchWithConfirm(context, s, p, sym),
+                                child: Text(
+                                  s.busy ? '研究中…' : '▶ 开始研究',
+                                  style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w900, color: Colors.white),
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ],
                     ),
@@ -701,40 +1076,86 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
               ),
               const SizedBox(height: 14),
 
-              // ==================== 主体双栏：左 29% 标的池与专家团 ｜ 右 71% 投研工作台 ====================
+              // ==================== 宽敞双栏：左 24% 纯净自选股 ｜ 右 76% 宽屏 K 线与报告 ====================
               Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Expanded(
-                    flex: 78,
-                    child: Column(
-                      children: [
-                        StudioPanel(
-                          p: p,
-                          padding: const EdgeInsets.all(16),
+                    flex: 24,
+                    child: StudioPanel(
+                      p: p,
+                      padding: const EdgeInsets.all(16),
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Row(
                                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                                 children: [
-                                  Flexible(
-                                    child: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        Flexible(
-                                          child: Text(
-                                            '投研标的池',
-                                            overflow: TextOverflow.ellipsis,
-                                            style: StudioType.card(p),
+                                  Expanded(
+                                    child: Container(
+                                      padding: const EdgeInsets.all(3),
+                                      decoration: BoxDecoration(
+                                        color: p.input,
+                                        borderRadius: BorderRadius.circular(9),
+                                        border: Border.all(color: p.borderSubtle),
+                                      ),
+                                      child: Row(
+                                        children: [
+                                          Expanded(
+                                            child: InkWell(
+                                              key: const Key('research_tab_watchlist'),
+                                              onTap: () => setState(() => _listTab = 0),
+                                              borderRadius: BorderRadius.circular(7),
+                                              child: Container(
+                                                padding: const EdgeInsets.symmetric(vertical: 5.5),
+                                                alignment: Alignment.center,
+                                                decoration: BoxDecoration(
+                                                  color: _listTab == 0 ? p.elevated : Colors.transparent,
+                                                  borderRadius: BorderRadius.circular(7),
+                                                  border: Border.all(color: _listTab == 0 ? p.cyanLine : Colors.transparent),
+                                                ),
+                                                child: Text(
+                                                  '我的自选股 (${s.watchlistSymbols.length})',
+                                                  maxLines: 1,
+                                                  overflow: TextOverflow.ellipsis,
+                                                  style: TextStyle(
+                                                    fontSize: 12,
+                                                    fontWeight: FontWeight.w800,
+                                                    color: _listTab == 0 ? p.textPrimary : p.textMuted,
+                                                  ),
+                                                ),
+                                              ),
+                                            ),
                                           ),
-                                        ),
-                                        const SizedBox(width: 6),
-                                        Text(
-                                          '${s.symbolPool.length} 只',
-                                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.emerald),
-                                        ),
-                                      ],
+                                          const SizedBox(width: 3),
+                                          Expanded(
+                                            child: InkWell(
+                                              key: const Key('research_tab_stockpool'),
+                                              onTap: () => setState(() => _listTab = 1),
+                                              borderRadius: BorderRadius.circular(7),
+                                              child: Container(
+                                                padding: const EdgeInsets.symmetric(vertical: 5.5),
+                                                alignment: Alignment.center,
+                                                decoration: BoxDecoration(
+                                                  color: _listTab == 1 ? p.emeraldSoft : Colors.transparent,
+                                                  borderRadius: BorderRadius.circular(7),
+                                                  border: Border.all(color: _listTab == 1 ? p.emeraldLine : Colors.transparent),
+                                                ),
+                                                child: Text(
+                                                  '我的股票池 (${s.stockPoolSymbols.length})',
+                                                  maxLines: 1,
+                                                  overflow: TextOverflow.ellipsis,
+                                                  style: TextStyle(
+                                                    fontSize: 12,
+                                                    fontWeight: FontWeight.w800,
+                                                    color: _listTab == 1 ? p.emerald : p.textMuted,
+                                                  ),
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
                                     ),
                                   ),
                                   const SizedBox(width: 6),
@@ -754,28 +1175,15 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
                                       onTap: s.refreshingQuotes ? null : () => s.refreshSymbolPoolQuotes(),
                                       borderRadius: BorderRadius.circular(6),
                                       child: Container(
-                                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
                                         decoration: BoxDecoration(
                                           color: p.elevated,
                                           borderRadius: BorderRadius.circular(6),
                                           border: Border.all(color: p.borderStrong),
                                         ),
-                                        child: Row(
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            if (s.refreshingQuotes) ...[
-                                              SizedBox(
-                                                width: 10,
-                                                height: 10,
-                                                child: CircularProgressIndicator(strokeWidth: 1.8, color: p.brandAccent),
-                                              ),
-                                              const SizedBox(width: 4),
-                                            ],
-                                            Text(
-                                              s.refreshingQuotes ? '刷价中…' : '↻ 刷价',
-                                              style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: p.brandAccent),
-                                            ),
-                                          ],
+                                        child: Text(
+                                          s.refreshingQuotes ? '刷价中' : '↻ 刷价',
+                                          style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: p.brandAccent),
                                         ),
                                       ),
                                     ),
@@ -829,33 +1237,31 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
                                     ),
                                   ),
                                   const SizedBox(width: 6),
-                                  Tooltip(
-                                    message: '搜索股票或 ETF',
-                                    child: InkWell(
-                                      onTap: _searching ? null : () => _runSymbolSearch(),
-                                      borderRadius: BorderRadius.circular(8),
-                                      child: Container(
-                                        height: 34,
-                                        padding: const EdgeInsets.symmetric(horizontal: 10),
-                                        decoration: BoxDecoration(
-                                          color: p.ctaBg,
-                                          borderRadius: BorderRadius.circular(8),
-                                        ),
-                                        child: Row(
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            if (_searching)
-                                              SizedBox(
-                                                width: 13,
-                                                height: 13,
-                                                child: CircularProgressIndicator(strokeWidth: 2, color: p.ctaText),
-                                              )
-                                            else
-                                              Icon(Icons.search_rounded, size: 16, color: p.ctaText),
-                                            const SizedBox(width: 4),
-                                            Text('搜股', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.ctaText)),
-                                          ],
-                                        ),
+                                  InkWell(
+                                    key: const Key('research_search_btn'),
+                                    onTap: _searching ? null : () => _runSymbolSearch(),
+                                    borderRadius: BorderRadius.circular(8),
+                                    child: Container(
+                                      height: 34,
+                                      padding: const EdgeInsets.symmetric(horizontal: 11),
+                                      decoration: BoxDecoration(
+                                        color: p.ctaBg,
+                                        borderRadius: BorderRadius.circular(8),
+                                      ),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          if (_searching)
+                                            SizedBox(
+                                              width: 13,
+                                              height: 13,
+                                              child: CircularProgressIndicator(strokeWidth: 2, color: p.ctaText),
+                                            )
+                                          else
+                                            Icon(Icons.search_rounded, size: 16, color: p.ctaText),
+                                          const SizedBox(width: 4),
+                                          Text('搜索', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.ctaText)),
+                                        ],
                                       ),
                                     ),
                                   ),
@@ -887,7 +1293,8 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
                                     final cSym = '${cand['symbol'] ?? ''}';
                                     final cCode = '${cand['code'] ?? (cSym.contains(':') ? cSym.split(':').last : cSym)}';
                                     final cName = '${cand['name'] ?? cSym}';
-                                    final alreadyIn = cand['in_pool'] == true || s.symbolPool.any((x) => x['symbol'] == cSym);
+                                    final inPoolNow = s.isInStockPool(cSym);
+                                    final inWatchNow = s.isInWatchlist(cSym);
                                     final isCur = cSym == sym;
                                     return Padding(
                                       padding: const EdgeInsets.only(bottom: 6),
@@ -902,7 +1309,7 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
                                                 : p.elevated,
                                             borderRadius: BorderRadius.circular(8),
                                             border: Border.all(
-                                              color: isCur ? p.brandAccent : (alreadyIn ? p.emeraldLine : p.borderStrong),
+                                              color: isCur ? p.brandAccent : (inPoolNow ? p.emeraldLine : p.borderStrong),
                                               width: isCur ? 1.6 : 1.0,
                                             ),
                                           ),
@@ -931,15 +1338,18 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
                                                 ),
                                               ),
                                               const SizedBox(width: 6),
-                                              alreadyIn
-                                                  ? MiniTag.tone(p, '✓ 已在池中', 'green')
-                                                  : StudioBtn(
-                                                      p: p,
-                                                      label: '加入标的池',
-                                                      variant: 'cta',
-                                                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4.5),
-                                                      onTap: () => _addCandidateToPool(cand),
-                                                    ),
+                                              if (inPoolNow)
+                                                MiniTag.tone(p, '已在股票池', 'green')
+                                              else if (inWatchNow)
+                                                MiniTag.tone(p, '已在自选', 'cyan')
+                                              else
+                                                StudioBtn(
+                                                  p: p,
+                                                  label: '选中研究',
+                                                  variant: 'cta',
+                                                  padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4.5),
+                                                  onTap: () => s.loadResearch(cSym),
+                                                ),
                                             ],
                                           ),
                                         ),
@@ -947,7 +1357,7 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
                                     );
                                   }),
                               ] else ...[
-                                if (!inPoolList)
+                                if (!inCurrentList)
                                   Padding(
                                     padding: const EdgeInsets.only(bottom: 8),
                                     child: _buildWatchTargetCard(
@@ -960,6 +1370,7 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
                                       neg: isNeg,
                                       active: true,
                                       unpooledAnchor: true,
+                                      inStockPool: curInStockPool,
                                       upCol: upCol,
                                       dnCol: dnCol,
                                     ),
@@ -968,6 +1379,7 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
                                   final wSym = '${w['symbol']}';
                                   final active = wSym == sym;
                                   final neg = w['is_neg'] == true;
+                                  final wInPool = w['in_pool'] != false;
                                   return Padding(
                                     padding: const EdgeInsets.only(bottom: 7),
                                     child: _buildWatchTargetCard(
@@ -980,6 +1392,7 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
                                       neg: neg,
                                       active: active,
                                       unpooledAnchor: false,
+                                      inStockPool: wInPool,
                                       upCol: upCol,
                                       dnCol: dnCol,
                                     ),
@@ -988,280 +1401,51 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
                               ],
                             ],
                           ),
-                        ),
-                        const SizedBox(height: 14),
-
-                        // DIY 投研专家团（精简每张卡片至 2 行清晰信息，职责进 Tooltip）
-                        StudioPanel(
-                          p: p,
-                          padding: const EdgeInsets.all(16),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                children: [
-                                  Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Text('DIY 投研专家团', style: StudioType.card(p)),
-                                      const SizedBox(width: 6),
-                                      Text(
-                                        '$readyExpertCount/${s.researchExperts.length} 就绪',
-                                        style: TextStyle(
-                                          fontSize: 12,
-                                          fontWeight: FontWeight.w700,
-                                          color: readyExpertCount > 0 ? p.emerald : p.amber,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                  InkWell(
-                                    onTap: () => s.selectNav(7),
-                                    child: Text('配置 ↗', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.violet)),
-                                  ),
-                                ],
-                              ),
-                              const SizedBox(height: 10),
-                              ...s.researchExperts.map((exp) {
-                                final st = s.resolveExpertStatus(exp);
-                                final modelDotCol = st.modelStatus == 'passed'
-                                    ? p.emerald
-                                    : (st.modelStatus == 'failed' ? p.coral : p.amber);
-                                final cardBorder = !st.enabled
-                                    ? p.borderSubtle
-                                    : (!st.moduleActive
-                                        ? p.amberLine
-                                        : (st.modelStatus == 'passed'
-                                            ? p.emeraldLine
-                                            : (st.modelStatus == 'failed' ? p.coralLine : p.amberLine)));
-                                final cardBg = !st.enabled
-                                    ? p.elevated
-                                    : (!st.moduleActive
-                                        ? p.amberSoft.withValues(alpha: p.isDark ? 0.22 : 0.45)
-                                        : (st.modelStatus == 'failed'
-                                            ? p.coralSoft.withValues(alpha: p.isDark ? 0.22 : 0.42)
-                                            : p.elevated));
-
-                                return Padding(
-                                  padding: const EdgeInsets.only(bottom: 7),
-                                  child: Tooltip(
-                                    message: '${exp['name']}（${exp['role_desc'] ?? '客观分析'}）\n绑定模型：${st.modelName} · ${st.statusLine}',
-                                    waitDuration: const Duration(milliseconds: 300),
-                                    child: InkWell(
-                                      onTap: () {
-                                        if (!st.moduleActive) {
-                                          s.showToast('🔒「${exp['name']}」需先在数据枢纽开通并点亮「${st.moduleName}」原料卡后唤醒');
-                                          return;
-                                        }
-                                        s.toggleResearchExpert('${exp['id']}', !st.enabled);
-                                      },
-                                      borderRadius: BorderRadius.circular(9),
-                                      child: Opacity(
-                                        opacity: st.enabled ? 1.0 : 0.56,
-                                        child: Container(
-                                          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
-                                          decoration: BoxDecoration(
-                                            color: cardBg,
-                                            borderRadius: BorderRadius.circular(9),
-                                            border: Border.all(color: cardBorder),
-                                          ),
-                                          child: Row(
-                                            children: [
-                                              if (!st.enabled)
-                                                StudioDot(color: p.textMuted, size: 7)
-                                              else if (!st.moduleActive)
-                                                Icon(Icons.lock_outline_rounded, size: 13.5, color: p.amber)
-                                              else
-                                                StudioDot(
-                                                  color: modelDotCol,
-                                                  size: 7,
-                                                  glow: st.readyForLiveDebate,
-                                                ),
-                                              const SizedBox(width: 8),
-                                              Expanded(
-                                                child: Column(
-                                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                                  children: [
-                                                    Text(
-                                                      '${exp['name']}',
-                                                      overflow: TextOverflow.ellipsis,
-                                                      style: TextStyle(fontSize: 12.6, fontWeight: FontWeight.w700, color: p.textPrimary),
-                                                    ),
-                                                    const SizedBox(height: 2),
-                                                    Text(
-                                                      '${st.modelName} · ${st.moduleActive ? (st.readyForLiveDebate ? '已就绪' : (st.modelStatus == 'failed' ? '未通' : '待测')) : '需「${st.moduleName}」'}',
-                                                      maxLines: 1,
-                                                      overflow: TextOverflow.ellipsis,
-                                                      style: TextStyle(
-                                                        fontSize: 11.5,
-                                                        color: !st.enabled
-                                                            ? p.textMuted
-                                                            : (!st.moduleActive
-                                                                ? p.amber
-                                                                : (st.readyForLiveDebate
-                                                                    ? p.emerald
-                                                                    : (st.modelStatus == 'failed' ? p.coral : p.textSecondary))),
-                                                      ),
-                                                    ),
-                                                  ],
-                                                ),
-                                              ),
-                                              if (st.actionLabel.isNotEmpty) ...[
-                                                const SizedBox(width: 6),
-                                                InkWell(
-                                                  onTap: () => s.selectNav(st.actionNav),
-                                                  child: Text(
-                                                    st.actionLabel,
-                                                    style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: p.brandAccent),
-                                                  ),
-                                                ),
-                                              ],
-                                            ],
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                );
-                              }),
-                            ],
-                          ),
-                        ),
-                      ],
                     ),
                   ),
-                  const SizedBox(width: 14),
+                  const SizedBox(width: 18),
 
-                  // 右栏 71%：数据枢纽联动条 + 4 大投研子视图
+                  // 右栏 76%：纯净宽屏 K 线与 4 大报告 Tab
                   Expanded(
-                    flex: 188,
+                    flex: 76,
                     child: StudioPanel(
                       p: p,
-                      padding: const EdgeInsets.all(18),
+                      padding: const EdgeInsets.all(20),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
-                            decoration: BoxDecoration(
-                              gradient: LinearGradient(
-                                colors: [
-                                  hubFault
-                                      ? p.coralSoft
-                                      : (s.researchRunning
-                                          ? p.cyanSoft
-                                          : (s.datasourceStatus == 'green' ? p.emeraldSoft : p.amberSoft)),
-                                  p.elevated,
-                                ],
-                                stops: const [0.0, 0.58],
+                          if (s.researchRunning) ...[
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                              decoration: BoxDecoration(
+                                color: p.cyanSoft.withValues(alpha: p.isDark ? 0.35 : 0.65),
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(color: p.brandAccentLine),
                               ),
-                              borderRadius: BorderRadius.circular(10),
-                              border: Border.all(
-                                color: hubFault
-                                    ? p.coralLine
-                                    : (s.researchRunning
-                                        ? p.brandAccentLine
-                                        : (s.datasourceStatus == 'green' ? p.emeraldLine : p.amberLine)),
-                              ),
-                            ),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                Wrap(
-                                  spacing: 8,
-                                  runSpacing: 5,
-                                  crossAxisAlignment: WrapCrossAlignment.center,
-                                  children: [
-                                    hubRunning || hubFault
-                                        ? PulsingBeacon(color: hubDotCol, size: 6.5)
-                                        : StudioDot(color: hubDotCol, size: 6.5),
-                                    Text('⇶ 数据枢纽', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: p.textPrimary)),
-                                    Text(
-                                      hubStateText,
-                                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: hubDotCol),
-                                    ),
-                                    ...researchModChips.map(
-                                      (chip) => Text(
-                                        '${chip.prefix} ${chip.name}',
-                                        style: TextStyle(
-                                          fontSize: 12,
-                                          fontWeight: FontWeight.w600,
-                                          color: chip.enabled ? p.emerald : p.textMuted,
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                                const SizedBox(height: 9),
-                                Row(
-                                  children: [
-                                    if (s.researchRunning)
-                                      Container(
-                                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-                                        decoration: BoxDecoration(
-                                          gradient: LinearGradient(
-                                            colors: p.isDark
-                                                ? const [Color(0xFF1E3A8A), Color(0xFF0E7490)]
-                                                : [p.brandAccent, p.cyan],
-                                          ),
-                                          borderRadius: BorderRadius.circular(9),
-                                          border: Border.all(color: p.cyanLine),
-                                        ),
-                                        child: const Row(
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            Text(
-                                              '✦ 采数辩论中',
-                                              style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: Colors.white),
-                                            ),
-                                            SizedBox(width: 7),
-                                            ThinkingPulseDots(color: Color(0xFF67E8F9), size: 5.2),
-                                          ],
-                                        ),
-                                      )
-                                    else
-                                      StudioBtn(
-                                        p: p,
-                                        label: s.busy ? '执行中...' : '⚡ 重采并启动辩论',
-                                        variant: 'cta',
-                                        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 7),
-                                        onTap: s.busy
-                                            ? null
-                                            : () => requestStartResearchWithConfirm(context, s, p, sym),
-                                      ),
-                                    const SizedBox(width: 10),
-                                    if (s.researchRunning)
-                                      Expanded(
-                                        child: AnticipationProgressBar(
-                                          p: p,
-                                          compact: true,
-                                          accentStart: p.brandAccent,
-                                          accentEnd: p.emerald,
-                                          liveProgress: s.researchProgress,
-                                          stages: const [
-                                            '① 采集多模块真实数据',
-                                            '② 撰写 6 章节深度研报',
-                                            '③ 异构红队交叉质疑与净化',
-                                            '④ 归档历史时间轴并回写标的池',
-                                          ],
-                                        ),
-                                      )
-                                    else
-                                      const Spacer(),
-                                    const SizedBox(width: 10),
-                                    StudioBtn(
+                              child: Row(
+                                children: [
+                                  const Text('✦ 正在采集行情并分析中…', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800)),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: AnticipationProgressBar(
                                       p: p,
-                                      label: '数据枢纽 ↗',
-                                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6.5),
-                                      onTap: () => s.selectNav(1),
+                                      compact: true,
+                                      accentStart: p.brandAccent,
+                                      accentEnd: p.emerald,
+                                      liveProgress: s.researchProgress,
+                                      stages: const [
+                                        '① 拉取最新行情与财务数据',
+                                        '② 梳理走势与财务要点',
+                                        '③ 看涨 vs 看跌交叉挑刺',
+                                        '④ 生成完整深度查股报告',
+                                      ],
                                     ),
-                                  ],
-                                ),
-                              ],
+                                  ),
+                                ],
+                              ),
                             ),
-                          ),
-                          const SizedBox(height: 14),
+                            const SizedBox(height: 14),
+                          ],
 
                           // 4 大子功能区
                           if (_subTab == 0)
@@ -1278,7 +1462,6 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
                   ),
                 ],
               ),
-              ComplianceDisclaimerBar(p: p),
             ],
           ),
         ),
@@ -1297,6 +1480,7 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
     required bool neg,
     required bool active,
     required bool unpooledAnchor,
+    required bool inStockPool,
     required Color upCol,
     required Color dnCol,
   }) {
@@ -1356,6 +1540,8 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
                           color: p.textPrimary,
                         ),
                       ),
+                      if (inStockPool && _listTab == 0)
+                        MiniTag.tone(p, '股票池', 'green'),
                       if (active)
                         Container(
                           padding: const EdgeInsets.symmetric(horizontal: 5.5, vertical: 1.5),
@@ -1364,8 +1550,8 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
                             borderRadius: BorderRadius.circular(99),
                           ),
                           child: Text(
-                            unpooledAnchor ? '当前研究（未入池）' : '✦ 当前选中',
-                            style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: Colors.white),
+                            unpooledAnchor ? '当前研究' : '✦ 当前选中',
+                            style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: Colors.white),
                           ),
                         ),
                     ],
@@ -1376,38 +1562,46 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
               ),
             ),
             const SizedBox(width: 6),
-            if (unpooledAnchor)
-              StudioBtn(
-                p: p,
-                label: '＋ 加入标的池',
-                variant: 'cta',
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4.5),
-                onTap: () => s.addSymbol(wSym, wName, category: '投研送入', source: 'research'),
-              )
-            else
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  Text(
-                    wPrice,
-                    style: TextStyle(
-                      fontSize: 12.8,
-                      fontWeight: FontWeight.w700,
-                      color: p.textPrimary,
-                      fontFeatures: const [FontFeature.tabularFigures()],
-                    ),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Text(
+                  wPrice,
+                  style: TextStyle(
+                    fontSize: 12.6,
+                    fontWeight: FontWeight.w700,
+                    color: p.textPrimary,
+                    fontFeatures: const [FontFeature.tabularFigures()],
                   ),
-                  Text(
-                    wChg,
-                    style: TextStyle(
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w700,
-                      color: neg ? dnCol : upCol,
-                      fontFeatures: const [FontFeature.tabularFigures()],
-                    ),
+                ),
+                Text(
+                  wChg,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
+                    color: neg ? dnCol : upCol,
+                    fontFeatures: const [FontFeature.tabularFigures()],
                   ),
-                ],
+                ),
+              ],
+            ),
+            if (!unpooledAnchor) ...[
+              const SizedBox(width: 6),
+              InkWell(
+                onTap: () {
+                  if (_listTab == 1) {
+                    _confirmRemoveFromStockPool(p, s, wSym, wName);
+                  } else {
+                    _confirmRemoveFromWatchlist(p, s, wSym, wName);
+                  }
+                },
+                borderRadius: BorderRadius.circular(5),
+                child: Padding(
+                  padding: const EdgeInsets.all(3),
+                  child: Icon(Icons.close_rounded, size: 15, color: p.textMuted),
+                ),
               ),
+            ],
           ],
         ),
       ),
@@ -1682,12 +1876,12 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
     final bulls = objects(rep['bulls']).isNotEmpty
         ? objects(rep['bulls'])
         : const [
-            {'title': '趋势与波动结构 [基础行情]', 'body': '点击「重采并启动辩论」获取多专家观点。', 'expert': '量价与技术分析师'},
+            {'title': '趋势与波动结构 [基础行情]', 'body': '点击「重采并启动辩论」获取多专家观点。', 'expert': '走势看盘员'},
           ];
     final bears = objects(rep['bears']).isNotEmpty
         ? objects(rep['bears'])
         : const [
-            {'title': '回撤与趋势约束 [基础行情]', 'body': '建议结合均线与波动率控仓，防范单一盲区。', 'expert': '量价与技术分析师'},
+            {'title': '回撤与趋势约束 [基础行情]', 'body': '建议结合均线与波动率控仓，防范单一盲区。', 'expert': '走势看盘员'},
           ];
     final isLiveLlm = rep['debate_mode'] == 'live_llm';
     final awakeNames = (rep['awake_experts'] as List?)?.map((e) => '$e').toList() ??
@@ -1739,9 +1933,9 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Expanded(child: _debateColumn(p, '▲ 多头立论席（客观正面证据）', bulls, upCol, upSoft)),
+            Expanded(child: _debateColumn(p, '▲ 看好理由（正面证据）', bulls, upCol, upSoft)),
             const SizedBox(width: 12),
-            Expanded(child: _debateColumn(p, '▼ 空头质询席（客观风险质疑）', bears, dnCol, dnSoft)),
+            Expanded(child: _debateColumn(p, '▼ 风险挑刺（反面隐患）', bears, dnCol, dnSoft)),
           ],
         ),
         const SizedBox(height: 12),
@@ -1754,7 +1948,7 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
           ),
           child: Row(
             children: [
-              Text('⚖️ 裁判席综述', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: p.cyan)),
+              Text('⚖️ 综合点评', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: p.cyan)),
               const SizedBox(width: 12),
               Expanded(
                 child: Text(
@@ -1786,7 +1980,7 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
                 const SizedBox(width: 10),
                 StudioBtn(
                   p: p,
-                  label: '去数据枢纽点亮 →',
+                  label: '去行情数据包点亮 →',
                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                   onTap: () => s.selectNav(1),
                 ),
@@ -1881,7 +2075,7 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
               Expanded(
                 child: ValuationThermometer(
                   p: p,
-                  title: 'PE-TTM 历史估值温度计',
+                  title: '现在贵不贵（市盈率 PE 温度计）',
                   valueText: rawPe.isNotEmpty ? rawPe : '—',
                   percentile: pePct,
                   hasData: rawPe.isNotEmpty && pePct != null,
@@ -1892,7 +2086,7 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
               Expanded(
                 child: ValuationThermometer(
                   p: p,
-                  title: 'PB-LF 市净率历史温度计',
+                  title: '实不实（市净率 PB 温度计）',
                   valueText: rawPb.isNotEmpty ? rawPb : '—',
                   percentile: pbPct,
                   hasData: rawPb.isNotEmpty && pbPct != null,
@@ -1922,7 +2116,7 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
                     spacing: 7,
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
-                      Text('核心财务趋势（PIT 公告日对齐）', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: p.textPrimary)),
+                      Text('财报变化（按真实发布日对齐，不搞穿越）', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: p.textPrimary)),
                       ConceptTooltip(p: p, term: 'PIT', tone: 'cyan'),
                     ],
                   ),
@@ -1948,11 +2142,11 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
                   decoration: BoxDecoration(border: Border(bottom: BorderSide(color: p.borderSubtle))),
                   child: Row(
                     children: [
-                      Expanded(flex: 24, child: Text('报告期', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.textMuted))),
-                      Expanded(flex: 19, child: Text('营收同比', textAlign: TextAlign.right, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.textMuted))),
-                      Expanded(flex: 19, child: Text('归母净利同比', textAlign: TextAlign.right, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.textMuted))),
-                      Expanded(flex: 19, child: Text('ROE', textAlign: TextAlign.right, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.textMuted))),
-                      Expanded(flex: 19, child: Text('净现比', textAlign: TextAlign.right, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.textMuted))),
+                      Expanded(flex: 24, child: Text('季度', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.textMuted))),
+                      Expanded(flex: 19, child: Text('收入增长', textAlign: TextAlign.right, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.textMuted))),
+                      Expanded(flex: 19, child: Text('利润增长', textAlign: TextAlign.right, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.textMuted))),
+                      Expanded(flex: 19, child: Text('赚钱能力(ROE)', textAlign: TextAlign.right, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.textMuted))),
+                      Expanded(flex: 19, child: Text('现金含金量', textAlign: TextAlign.right, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.textMuted))),
                     ],
                   ),
                 ),
@@ -2098,12 +2292,21 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
                     );
                   },
                 ),
-                StudioBtn(
-                  p: p,
-                  label: '◎ 提取逻辑送入 AI 策略工坊 →',
-                  variant: 'violet',
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                  onTap: () => _sendReportToAiLab(s, rep, sym, name, sections, quantHint, fallbackModChips),
+                SizedBox(
+                  width: 240,
+                  child: SheenHeroButton(
+                    key: const Key('research_send_to_workshop_btn'),
+                    height: 40,
+                    padding: const EdgeInsets.symmetric(horizontal: 18),
+                    gradientColors: const [Color(0xFF6366F1), Color(0xFF3B82F6), Color(0xFF0EA5E9)],
+                    borderColor: const Color(0xB8A5B4FC),
+                    shadowColor: const Color(0x556366F1),
+                    onTap: () => _sendReportToAiLab(s, rep, sym, name, sections, quantHint, fallbackModChips),
+                    child: const Text(
+                      '◎ 把报告送往策略工坊 →',
+                      style: TextStyle(fontSize: 14, fontWeight: FontWeight.w900, color: Colors.white),
+                    ),
+                  ),
                 ),
               ],
             ),

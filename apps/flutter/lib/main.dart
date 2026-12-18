@@ -58,7 +58,7 @@ class _SparkDataStudioAppState extends State<SparkDataStudioApp> {
       animation: _store,
       builder: (context, _) {
         return MaterialApp.router(
-          title: 'SparkData Studio — 个人开源 AI 量化与投研工作台',
+          title: 'SparkData Studio — 策略验真 · 量化闭环',
           debugShowCheckedModeBanner: false,
           theme: buildStudioTheme(_store.isDark),
           localizationsDelegates: const [

@@ -6,8 +6,8 @@ extension _AiLabDialogs on _AiLabPageState {
     final dna = _currentDna;
     final slot1 = _legoSlotCard(
       p: p,
-      slotTag: '槽位 ①',
-      title: '市场天气过滤',
+      slotTag: '第 1 步',
+      title: '什么时候敢买（看大势）',
       value: dna.regimeFilter,
       options: legoRegimeOptions,
       enabledCodes: enabledCodes,
@@ -22,8 +22,8 @@ extension _AiLabDialogs on _AiLabPageState {
     );
     final slot2 = _legoSlotCard(
       p: p,
-      slotTag: '槽位 ②',
-      title: '入场与因子信号（联动原料卡）',
+      slotTag: '第 2 步',
+      title: '按什么理由买入',
       value: dna.entrySignal,
       options: legoEntryOptions,
       enabledCodes: enabledCodes,
@@ -39,13 +39,13 @@ extension _AiLabDialogs on _AiLabPageState {
         });
       },
       onLockedTap: (opt) {
-        s.showToast('🔒「${opt.label}」依赖付费原料卡，请先前往数据枢纽或设置页配置 API Key 解锁');
+        s.showToast('🔒「${opt.label}」需要先在「数据采集」页开通对应数据包');
       },
     );
     final slot3 = _legoSlotCard(
       p: p,
-      slotTag: '槽位 ③',
-      title: '仓位定权算法',
+      slotTag: '第 3 步',
+      title: '每次买几成仓',
       value: dna.sizingMode,
       options: legoSizingOptions,
       enabledCodes: enabledCodes,
@@ -60,8 +60,8 @@ extension _AiLabDialogs on _AiLabPageState {
     );
     final slot4 = _legoSlotCard(
       p: p,
-      slotTag: '槽位 ④',
-      title: '止损与风控铁律',
+      slotTag: '第 4 步',
+      title: '亏了怎么跑（止损）',
       value: dna.exitRule,
       options: legoExitOptions,
       enabledCodes: enabledCodes,
@@ -195,7 +195,7 @@ extension _AiLabDialogs on _AiLabPageState {
           ),
           const SizedBox(height: 5),
           Text(
-            curLocked ? '🔒 需解锁对应原料卡' : current.desc,
+            curLocked ? '🔒 需先开通对应数据包' : current.desc,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(fontSize: 11.5, color: curLocked ? p.amber : p.textMuted),
@@ -252,7 +252,7 @@ extension _AiLabDialogs on _AiLabPageState {
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               Text(
-                createNew ? '🧬 空白自创 Prompt 基因（DNA）' : '✎ 编辑 Prompt 基因（DNA）',
+                createNew ? '✍️ 新建我的策略思路' : '✎ 修改策略思路',
                 style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w800, color: p.textPrimary),
               ),
               IconButton(
@@ -271,7 +271,7 @@ extension _AiLabDialogs on _AiLabPageState {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    '自定义策略规则与风控红线，保存后随卡封存。',
+                    '用大白话写下你的买卖规则，保存后随时拿来测验。',
                     style: TextStyle(fontSize: 12.5, color: p.textSecondary),
                   ),
                   const SizedBox(height: 14),
@@ -283,8 +283,8 @@ extension _AiLabDialogs on _AiLabPageState {
                           controller: dnaNameCtrl,
                           style: TextStyle(fontSize: 12.8, color: p.textPrimary),
                           decoration: InputDecoration(
-                            labelText: '基因名称',
-                            hintText: '如：低波红利网格 / 均线斜率趋势',
+                            labelText: '策略思路名称',
+                            hintText: '如：回调低吸策略 / 稳健均线防守',
                             filled: true,
                             fillColor: p.input,
                             isDense: true,
@@ -300,15 +300,15 @@ extension _AiLabDialogs on _AiLabPageState {
                           isExpanded: true,
                           isDense: true,
                           decoration: InputDecoration(
-                            labelText: '默认回测模板',
+                            labelText: '策略风格参考',
                             filled: true,
                             fillColor: p.input,
                             border: OutlineInputBorder(borderRadius: BorderRadius.circular(9)),
                           ),
                           items: const [
-                            DropdownMenuItem(value: 'dividend_defense', child: Text('均线稳健防守')),
-                            DropdownMenuItem(value: 'cross_asset_momentum', child: Text('动量波动率轮动')),
-                            DropdownMenuItem(value: 'mean_reversion', child: Text('低波均值回归')),
+                            DropdownMenuItem(value: 'dividend_defense', child: Text('稳健均线防守')),
+                            DropdownMenuItem(value: 'cross_asset_momentum', child: Text('顺势追强趋势')),
+                            DropdownMenuItem(value: 'mean_reversion', child: Text('跌回均线低吸')),
                           ],
                           onChanged: (v) => setS(() => kind = v ?? 'dividend_defense'),
                         ),
@@ -316,7 +316,7 @@ extension _AiLabDialogs on _AiLabPageState {
                     ],
                   ),
                   const SizedBox(height: 14),
-                  Text('插入变量芯片：', style: TextStyle(fontSize: 12, color: p.textMuted)),
+                  Text('点一下自动插入你的规则：', style: TextStyle(fontSize: 12, color: p.textMuted)),
                   const SizedBox(height: 7),
                   Wrap(
                     spacing: 7,
@@ -343,8 +343,8 @@ extension _AiLabDialogs on _AiLabPageState {
                     onChanged: (_) => setS(() {}),
                     style: TextStyle(fontSize: 13, color: p.textPrimary, height: 1.58),
                     decoration: InputDecoration(
-                      labelText: 'Prompt 基因正文',
-                      hintText: '输入策略逻辑，可嵌入 {{交易宪法}}、{{市场规则}} 等变量…',
+                      labelText: '买卖规则描述（用大白话写）',
+                      hintText: '写下什么时候买、买多少、跌多少止损，可插入 {{交易宪法}} 等标签…',
                       alignLabelWithHint: true,
                       filled: true,
                       fillColor: p.input,
@@ -354,8 +354,8 @@ extension _AiLabDialogs on _AiLabPageState {
                   const SizedBox(height: 10),
                   StudioDisclosure(
                     p: p,
-                    title: '实时编译 DNA 预览',
-                    summary: '查看注入数值',
+                    title: '查看发给 AI 的完整说明',
+                    summary: '已自动带入你的铁律',
                     child: Text(
                       widget.store.compilePromptDna(
                         dnaPromptCtrl.text.trim().isEmpty
@@ -366,7 +366,7 @@ extension _AiLabDialogs on _AiLabPageState {
                     ),
                   ),
                   const SizedBox(height: 14),
-                  Text('绑定已启用数据原料：', style: TextStyle(fontSize: 12, color: p.textMuted)),
+                  Text('需要用到哪些行情数据包：', style: TextStyle(fontSize: 12, color: p.textMuted)),
                   const SizedBox(height: 7),
                   Wrap(
                     spacing: 8,
@@ -442,11 +442,11 @@ extension _AiLabDialogs on _AiLabPageState {
                 Navigator.pop(ctx);
                 unawaited(
                   _persistCustomPromptTemplates(
-                    toastMsg: createNew ? '✦ 已创建、启用并持久化自定义基因「$name」' : '✓ 已更新并持久化基因「$name」',
+                    toastMsg: createNew ? '✦ 已保存并启用我的策略思路「$name」' : '✓ 已更新策略思路「$name」',
                   ),
                 );
               },
-              child: Text(createNew ? '✦ 创建并启用基因' : '✓ 保存基因改动'),
+              child: Text(createNew ? '✦ 保存并启用' : '✓ 保存修改'),
             ),
           ],
         ),
@@ -460,10 +460,10 @@ extension _AiLabDialogs on _AiLabPageState {
   Future<void> _openAddGateDialog(BuildContext context, StudioPalette p) async {
     final gates = widget.store.ensureGatesInitialized();
     if (gates.length >= 10) {
-      widget.store.showToast('考场最多支持 10 道闸门（当前已满 10/10），请先拆除任意非锁定闸门或点击「恢复默认闸门」');
+      widget.store.showToast('最多添加 10 项防坑检查（当前已满 10/10），请先删一条或点「恢复标准 6 关」');
       return;
     }
-    final nameCtrl = TextEditingController(text: '胜率底线校验');
+    final nameCtrl = TextEditingController(text: '赚钱次数占比（胜率）');
     final thCtrl = TextEditingController(text: '52.0');
     String metric = 'win_rate';
     String op = '>=';
@@ -472,7 +472,7 @@ extension _AiLabDialogs on _AiLabPageState {
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setS) => AlertDialog(
           backgroundColor: p.surface,
-          title: Text('＋ 自创考场闸门（${gates.length}/10）', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: p.textPrimary)),
+          title: Text('＋ 加一条自己的检查条件（${gates.length}/10）', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: p.textPrimary)),
           content: ConstrainedBox(
             constraints: const BoxConstraints(maxHeight: 460),
             child: SingleChildScrollView(
@@ -483,23 +483,23 @@ extension _AiLabDialogs on _AiLabPageState {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                 Text(
-                  '保留 6 道官方闭合闸门，自创闸门属加严考场。',
+                  '保留原本 6 项标准检查，再额外加严你关心的条件。',
                   style: TextStyle(fontSize: 12, color: p.textSecondary, height: 1.45),
                 ),
                 const SizedBox(height: 12),
-                TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: '闸门名称')),
+                TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: '检查项名称')),
                 const SizedBox(height: 10),
                 DropdownButtonFormField<String>(
                   initialValue: metric,
                   isExpanded: true,
-                  decoration: const InputDecoration(labelText: '校验指标'),
+                  decoration: const InputDecoration(labelText: '要检查什么指标'),
                   items: const [
-                    DropdownMenuItem(value: 'win_rate', child: Text('胜率 (%)')),
-                    DropdownMenuItem(value: 'oos_sharpe', child: Text('样本外 OOS 夏普')),
-                    DropdownMenuItem(value: 'max_dd', child: Text('最大回撤 (%)')),
-                    DropdownMenuItem(value: 'cagr', child: Text('年化收益 (%)')),
-                    DropdownMenuItem(value: 'corr', child: Text('库内低相关性')),
-                    DropdownMenuItem(value: 'dsr_prob', child: Text('DSR 防过拟合置信度 (0~1)')),
+                    DropdownMenuItem(value: 'win_rate', child: Text('赚钱次数占比 / 胜率 (%)')),
+                    DropdownMenuItem(value: 'oos_sharpe', child: Text('新行情稳健分（夏普）')),
+                    DropdownMenuItem(value: 'max_dd', child: Text('史上最惨跌多少（回撤 %）')),
+                    DropdownMenuItem(value: 'cagr', child: Text('平均一年赚多少（年化 %）')),
+                    DropdownMenuItem(value: 'corr', child: Text('跟老策略撞车度（越低越好）')),
+                    DropdownMenuItem(value: 'dsr_prob', child: Text('防凑巧蒙对考分 (0~1)')),
                   ],
                   onChanged: (v) {
                     setS(() {
@@ -567,7 +567,7 @@ extension _AiLabDialogs on _AiLabPageState {
                 _update(() {});
                 Navigator.pop(ctx);
               },
-              child: const Text('添加闸门'),
+              child: const Text('添加检查项'),
             ),
           ],
         ),
@@ -582,7 +582,7 @@ extension _AiLabDialogs on _AiLabPageState {
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: p.surface,
-        title: Text('</> 策略沙箱源码（AST 强隔离）', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: p.textPrimary)),
+        title: Text('</> 策略代码（仅在本机安全运行）', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: p.textPrimary)),
         content: ConstrainedBox(
           constraints: const BoxConstraints(maxHeight: 480),
           child: SingleChildScrollView(
@@ -607,7 +607,7 @@ extension _AiLabDialogs on _AiLabPageState {
                           isExpanded: true,
                           dropdownColor: p.surface,
                           style: TextStyle(fontSize: 12.5, color: p.textPrimary),
-                          decoration: const InputDecoration(labelText: '回测标的', isDense: true),
+                          decoration: const InputDecoration(labelText: '拿哪只股测', isDense: true),
                           items: symbolOptions.entries
                               .map((e) => DropdownMenuItem(value: e.key, child: Text(e.value, overflow: TextOverflow.ellipsis)))
                               .toList(),
@@ -672,7 +672,7 @@ extension _AiLabDialogs on _AiLabPageState {
               Navigator.pop(ctx);
               _startBoundedResearch();
             },
-            child: const Text('保存并启动有界研发'),
+            child: const Text('保存并开始测试'),
           ),
         ],
       ),

@@ -23,6 +23,7 @@ use tower_http::services::ServeDir;
 use uuid::Uuid;
 
 pub type WindowFocusHook = Arc<dyn Fn() + Send + Sync>;
+pub type WindowModeHook = Arc<dyn Fn(bool) + Send + Sync>;
 
 /// 前后台生命周期、活跃前端会话租约与外部 API 调度冻结控制器（支持原生 WebView 窗体与系统浏览器双模式无缝对接）。
 #[derive(Clone)]
@@ -35,6 +36,7 @@ pub struct LifecycleController {
     pub grace_generation: Arc<AtomicU64>,
     pub ever_connected: Arc<AtomicBool>,
     pub window_focus_hook: Arc<std::sync::Mutex<Option<WindowFocusHook>>>,
+    pub window_mode_hook: Arc<std::sync::Mutex<Option<WindowModeHook>>>,
 }
 
 impl LifecycleController {
@@ -48,6 +50,7 @@ impl LifecycleController {
             grace_generation: Arc::new(AtomicU64::new(0)),
             ever_connected: Arc::new(AtomicBool::new(false)),
             window_focus_hook: Arc::new(std::sync::Mutex::new(None)),
+            window_mode_hook: Arc::new(std::sync::Mutex::new(None)),
         }
     }
 
@@ -55,6 +58,23 @@ impl LifecycleController {
     pub fn set_window_focus_hook(&self, hook: WindowFocusHook) {
         if let Ok(mut guard) = self.window_focus_hook.lock() {
             *guard = Some(hook);
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn set_window_mode_hook(&self, hook: WindowModeHook) {
+        if let Ok(mut guard) = self.window_mode_hook.lock() {
+            *guard = Some(hook);
+        }
+    }
+
+    pub fn trigger_window_mode(&self, fullscreen: bool) -> bool {
+        let hook = self.window_mode_hook.lock().ok().and_then(|g| g.clone());
+        if let Some(cb) = hook {
+            cb(fullscreen);
+            true
+        } else {
+            false
         }
     }
 
@@ -265,7 +285,7 @@ impl AppState {
             model_provider: "api".into(),
             codex_model: String::new(),
             workbuddy_model: String::new(),
-            theme: "light".into(),
+            theme: "dark".into(),
             refresh_seconds: 60,
         };
         let webhook = crate::webhook::Runtime::new(&config_dir).expect("open test webhook");
@@ -455,10 +475,82 @@ pub(crate) fn open_system_browser_now(url: &str) -> bool {
     }
 }
 
+/// 优先以 Edge / Chrome 无框全屏 App 模式拉起本机工作台（无地址栏与标签页，25MB 单二进制即可获得全屏桌面仪式感）；
+/// 若本机未安装对应浏览器，则自动平滑回退系统默认浏览器。
+pub(crate) fn open_studio_app_fullscreen_now(url: &str) -> bool {
+    let Some(safe_url) = validate_safe_external_http_url(url) else {
+        return false;
+    };
+    if cfg!(test)
+        || std::env::var("SPARKDATA_SUPPRESS_EXTERNAL_BROWSER")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false)
+    {
+        return false;
+    }
+    let app_arg = format!("--app={safe_url}");
+    #[cfg(target_os = "windows")]
+    {
+        let candidates = [
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+        ];
+        for bin in candidates {
+            if std::path::Path::new(bin).is_file()
+                && std::process::Command::new(bin)
+                    .args([&app_arg, "--start-fullscreen"])
+                    .spawn()
+                    .is_ok()
+            {
+                return true;
+            }
+        }
+        return open_system_browser_now(&safe_url);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let candidates = [
+            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        ];
+        for bin in candidates {
+            if std::path::Path::new(bin).is_file()
+                && std::process::Command::new(bin)
+                    .args([&app_arg, "--start-fullscreen"])
+                    .spawn()
+                    .is_ok()
+            {
+                return true;
+            }
+        }
+        return open_system_browser_now(&safe_url);
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        for bin in [
+            "microsoft-edge",
+            "google-chrome",
+            "chromium",
+            "chromium-browser",
+        ] {
+            if std::process::Command::new(bin)
+                .args([&app_arg, "--start-fullscreen"])
+                .spawn()
+                .is_ok()
+            {
+                return true;
+            }
+        }
+        open_system_browser_now(&safe_url)
+    }
+}
+
 fn spawn_browser_delayed(url: String) {
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(650)).await;
-        open_system_browser_now(&url);
+        open_studio_app_fullscreen_now(&url);
     });
 }
 
@@ -499,7 +591,7 @@ pub(crate) async fn try_focus_existing_instance(port: u16, open_browser: bool) -
         .send()
         .await;
     if open_browser {
-        open_system_browser_now(&format!("http://{host_hdr}"));
+        open_studio_app_fullscreen_now(&format!("http://{host_hdr}"));
         tokio::time::sleep(Duration::from_millis(120)).await;
     }
     println!(

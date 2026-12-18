@@ -6,6 +6,44 @@ import 'hash_route_stub.dart' if (dart.library.js_interop) 'hash_route_web.dart'
 import 'nav_routes.dart';
 import 'session_lease_stub.dart' if (dart.library.js_interop) 'session_lease_web.dart';
 
+/// 单项数据模块支撑检验条目。
+class StrategyDataCheckItem {
+  final String code;
+  final String name;
+  final bool unlocked;
+  final bool enabled;
+  final bool ready;
+
+  const StrategyDataCheckItem({
+    required this.code,
+    required this.name,
+    required this.unlocked,
+    required this.enabled,
+    required this.ready,
+  });
+}
+
+/// 策略「启动前数据检验」完整结论。
+class StrategyDataCheckResult {
+  final bool passed;
+  final String fingerprint;
+  final List<StrategyDataCheckItem> items;
+  final List<StrategyDataCheckItem> missingUnunlocked;
+  final List<StrategyDataCheckItem> disabledUnlocked;
+  final bool hubFault;
+  final String summary;
+
+  const StrategyDataCheckResult({
+    required this.passed,
+    required this.fingerprint,
+    required this.items,
+    required this.missingUnunlocked,
+    required this.disabledUnlocked,
+    required this.hubFault,
+    required this.summary,
+  });
+}
+
 /// 右下角持久化交互通知条目（不自动消失，需用户阅读后主动点击「好的」或「×」关闭）。
 class StudioNotice {
   final int id;
@@ -47,9 +85,19 @@ class StudioStore extends ChangeNotifier {
     notifyListeners();
   }
 
-  int activeNav = 0; // 0..6 对应 6+1 功能区；7 对应底部「⚙ 模型与数据源设置」
-  bool isDark = false; // 默认浅色：false = SparkData 品牌暖纸浅色；true = 深空暗夜深蓝
+  int activeNav = 0; // 0..6 对应 6+1 功能区；7 对应底部「⚙ 账号与 AI 设置」
+  bool isDark = true; // 默认深空蓝：true = 深空暗夜深蓝；false = 暖纸浅色
   bool pnlIntl = false; // false = 红涨绿跌；true = 绿涨红跌
+  bool isFullscreen = true; // 默认全屏沉浸启动，右上角可一键切窗口化
+  bool journeyActive = true; // 启动进入全屏庄重开场与消费旅程舞台
+  bool journeyCompleted = false; // 是否已走完首次旅程（老用户启幕后默认「继续我的量化之旅」）
+  bool journeyWalkingWizard = true; // true=按4步旅程顺序推进；false=主控台单页快改后一键返回
+  int journeyReturnNav = 0; // 主控台单点返回旅程修改时记住原功能区，返回时原路落地
+  int journeyStage = 0; // 0=启幕仪式 1=双模式选择(AI为主/人工为主) 2=分支专属准备(AI分工/验真考场) 3=连接数据 4=交易铁律(完成后直进主控台)
+  String collabMode = 'ai_full'; // 'ai_full' (AI为主) | 'manual' (人工为主)
+
+  /// 是否处于「从主控台单点返回快速修改」态（而非完整 4 步旅程推进态）。
+  bool get isQuickReturnToCockpit => journeyCompleted && !journeyWalkingWizard;
   bool loading = true;
   bool busy = false;
   bool researchRunning = false;
@@ -104,6 +152,9 @@ class StudioStore extends ChangeNotifier {
   String? pendingLabSymbol;
   List<String>? pendingLabModules;
   String? pendingLabStrategyName;
+  bool pendingLabFocusCode = false;
+  bool pendingLabAutoRun = false;
+  int? pendingLabArchetypeIndex;
   String? focusStrategyId;
 
   /// 会话租约与主动完全关闭系统状态。
@@ -240,7 +291,7 @@ class StudioStore extends ChangeNotifier {
       );
 
   static JsonMap defaultConstitutionSnapshot() => <String, dynamic>{
-        'capital_yuan': 100000.0,
+        'capital_yuan': 1000000.0,
         'max_drawdown_limit_pct': -12.0,
         'single_trade_stop_pct': -6.0,
         'single_position_cap_pct': 25.0,
@@ -252,6 +303,11 @@ class StudioStore extends ChangeNotifier {
         'forbid_st': true,
         'ban_bse': false,
         'forbid_bse': false,
+        'ban_star': false,
+        'ban_chinext': false,
+        'ban_penny_stock': false,
+        'ban_low_liquidity': false,
+        'ban_limit_chase': true,
         'ban_new_ipo_days': 60,
         'forbid_sub_new_60d': true,
         'blacklist': <JsonMap>[],
@@ -495,11 +551,21 @@ class StudioStore extends ChangeNotifier {
     String providerId,
   }) resolveModelNameStatus(String modelName) {
     final clean = modelName.trim();
+    if (clean.isEmpty) {
+      return (
+        status: 'unassigned',
+        latencyMs: 0,
+        message: '工位尚未指派模型',
+        shortTag: '空工位',
+        tone: 'muted',
+        providerId: '',
+      );
+    }
     if (providers.isEmpty) {
       return (
         status: 'untested',
         latencyMs: 0,
-        message: '待连通测试',
+        message: '待添加并测试模型卡',
         shortTag: '待测',
         tone: 'amber',
         providerId: '',
@@ -552,7 +618,10 @@ class StudioStore extends ChangeNotifier {
     JsonMap? matched;
     for (final pr in providers) {
       final n = '${pr['name'] ?? ''}'.trim();
-      if (n.toLowerCase() == clean.toLowerCase() || _stripModelSuffix(n) == normTarget) {
+      final mid = '${pr['model_id'] ?? ''}'.trim();
+      if (n.toLowerCase() == clean.toLowerCase() ||
+          mid.toLowerCase() == clean.toLowerCase() ||
+          _stripModelSuffix(n) == normTarget) {
         matched = pr;
         break;
       }
@@ -560,7 +629,9 @@ class StudioStore extends ChangeNotifier {
     if (matched == null && normTarget.isNotEmpty) {
       for (final pr in providers) {
         final n = _stripModelSuffix('${pr['name'] ?? ''}');
-        if (n.isNotEmpty && (n.contains(normTarget) || normTarget.contains(n))) {
+        final mid = '${pr['model_id'] ?? ''}'.trim().toLowerCase();
+        if ((n.isNotEmpty && (n.contains(normTarget) || normTarget.contains(n))) ||
+            (mid.isNotEmpty && (mid.contains(normTarget) || normTarget.contains(mid)))) {
           matched = pr;
           break;
         }
@@ -614,13 +685,16 @@ class StudioStore extends ChangeNotifier {
         ? (foundMod['unlocked'] == true && foundMod['enabled'] == true)
         : (exp['module_unlocked'] == true && exp['module_enabled'] == true);
 
-    final modelName = '${exp['model'] ?? 'DeepSeek-R1'}';
+    final modelName = '${exp['model'] ?? ''}'.trim();
     String mStatus;
     int lat = 0;
     String mHint = '';
     String pId = '${exp['provider_id'] ?? ''}';
 
-    if (providers.isNotEmpty) {
+    if (modelName.isEmpty) {
+      mStatus = 'unassigned';
+      mHint = '工位尚未指派模型';
+    } else if (providers.isNotEmpty) {
       final ms = resolveModelNameStatus(modelName);
       mStatus = ms.status;
       lat = ms.latencyMs;
@@ -697,6 +771,22 @@ class StudioStore extends ChangeNotifier {
         providerId: pId,
       );
     }
+    if (mStatus == 'unassigned') {
+      return (
+        enabled: true,
+        moduleActive: true,
+        moduleName: modName,
+        modelName: '',
+        modelStatus: 'unassigned',
+        latencyMs: 0,
+        modelErrorHint: '请先在 AI 分工页为该岗位拖入模型卡',
+        readyForLiveDebate: false,
+        statusLine: '工位空缺 · 待拖入模型卡',
+        actionLabel: '去分工 ↗',
+        actionNav: 7,
+        providerId: '',
+      );
+    }
     return (
       enabled: true,
       moduleActive: true,
@@ -760,11 +850,13 @@ class StudioStore extends ChangeNotifier {
   List<String> get availableModelNames {
     final set = <String>{};
     for (final pr in providers) {
+      final mid = '${pr['model_id'] ?? ''}'.trim();
       final n = '${pr['name'] ?? ''}'.trim();
-      if (n.isNotEmpty) set.add(n);
+      final label = mid.isNotEmpty ? mid : n;
+      if (label.isNotEmpty) set.add(label);
     }
     if (set.isEmpty) {
-      set.addAll(const ['DeepSeek-R1', 'Gemini 2.5 Pro', 'Qwen-Max', 'Ollama 本地']);
+      set.addAll(const ['deepseek-reasoner', 'qwen-max']);
     }
     return set.toList();
   }
@@ -900,18 +992,126 @@ class StudioStore extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// 关闭首启 3 步导览横幅并记住本机偏好。
-  Future<void> dismissOnboarding() async {
-    onboardingDismissed = true;
-    notifyListeners();
+  /// 统一合并持久化界面与旅程偏好（保留全部未改动字段）。
+  Future<void> savePreferences() async {
     try {
       await api.request('/api/v2/settings/preferences', method: 'POST', body: {
         'theme': isDark ? 'dark' : 'light',
         'pnl_scheme': pnlIntl ? 'intl' : 'cn',
-        'onboarding_dismissed': true,
+        'onboarding_dismissed': onboardingDismissed,
+        'journey_completed': journeyCompleted,
+        'collab_mode': collabMode,
+        'window_mode': isFullscreen ? 'fullscreen' : 'windowed',
       });
     } catch (_) {}
   }
+
+  /// 关闭首启 3 步导览横幅并记住本机偏好。
+  Future<void> dismissOnboarding() async {
+    onboardingDismissed = true;
+    notifyListeners();
+    await savePreferences();
+  }
+
+  /// 全屏 / 窗口化一键切换（同时驱动浏览器 Fullscreen API 与原生桌面窗体钩子）。
+  Future<void> toggleWindowMode() async {
+    isFullscreen = !isFullscreen;
+    notifyListeners();
+    if (isFullscreen) {
+      _sessionLease.requestBrowserFullscreen();
+    } else {
+      _sessionLease.exitBrowserFullscreen();
+    }
+    try {
+      await api.request('/api/v2/system/window-mode', method: 'POST', body: {
+        'fullscreen': isFullscreen,
+      });
+    } catch (_) {}
+  }
+
+  /// 在用户点击启程手势时，如当前偏好全屏且浏览器尚未全屏，顺手拉起全屏沉浸体验。
+  void enterFullscreenIfPreferred() {
+    if (isFullscreen && !_sessionLease.isBrowserFullscreen()) {
+      _sessionLease.requestBrowserFullscreen();
+    }
+  }
+
+  /// 推进或切换全屏旅程舞台幕次（0..4）。
+  void setJourneyStage(int stage) {
+    journeyStage = stage.clamp(0, 4);
+    journeyActive = true;
+    notifyListeners();
+  }
+
+  /// 选择协作模式（AI为主 / 人工为主）并按分支进入各自专属第 2 幕：
+  /// - `ai_full` → 第 2 幕「先安排AI分工」
+  /// - `manual` → 第 2 幕「配好你的本机验真考场」
+  Future<void> selectCollabMode(String mode) async {
+    collabMode = mode == 'manual' ? 'manual' : 'ai_full';
+    journeyWalkingWizard = true;
+    journeyStage = 2;
+    journeyActive = true;
+    notifyListeners();
+    await savePreferences();
+  }
+
+  /// 主控台右上角菜单一键切换模式（AI为主模式 / 人工为主模式），原地生效并持久落盘。
+  Future<void> switchCollabModeInCockpit(String mode) async {
+    final next = mode == 'manual' ? 'manual' : 'ai_full';
+    if (collabMode == next) return;
+    collabMode = next;
+    notifyListeners();
+    await savePreferences();
+    showToast(
+      next == 'manual'
+          ? '✓ 已切换为「人工为主模式」'
+          : '✓ 已切换为「AI为主模式」',
+    );
+  }
+
+  /// 完成旅程并平滑切入专属主控台（支持直达策略工坊自动开跑或进入总览）。
+  Future<void> completeJourney({
+    int targetNav = 0,
+    String? labMode,
+    int? archetypeIndex,
+    String? symbol,
+    String? hint,
+    String? code,
+    bool focusCode = false,
+    bool autoRun = false,
+  }) async {
+    journeyCompleted = true;
+    journeyActive = false;
+    onboardingDismissed = true;
+    if (targetNav == 2) {
+      if (labMode != null) pendingLabMode = labMode;
+      if (archetypeIndex != null) pendingLabArchetypeIndex = archetypeIndex;
+      if (symbol != null && symbol.trim().isNotEmpty) pendingLabSymbol = symbol.trim();
+      if (hint != null && hint.trim().isNotEmpty) pendingLabHint = hint.trim();
+      if (code != null && code.trim().isNotEmpty) pendingLabCode = code;
+      pendingLabFocusCode = focusCode;
+      pendingLabAutoRun = autoRun;
+    }
+    activeNav = targetNav;
+    notifyListeners();
+    await savePreferences();
+  }
+
+  /// 老用户从主控台右上角或各工位条「更换员工」重新进入沉浸式引导或快速修改。
+  void reopenJourney({int stage = 1}) {
+    final target = stage.clamp(0, 4);
+    journeyReturnNav = activeNav;
+    journeyWalkingWizard = target <= 1;
+    journeyStage = target;
+    journeyActive = true;
+    notifyListeners();
+  }
+
+  /// 当前协作模式的简短展示文案。
+  String get collabModeLabel => switch (collabMode) {
+        'manual' => '⌨ 人工为主模式',
+        _ => '🤖 AI为主模式',
+      };
 
   /// 跳转至「策略资产库」并精准高亮定位指定策略卡（供社区配方库与手搓卡牌联动使用）。
   void jumpToStrategyCard(String id) {
@@ -920,7 +1120,7 @@ class StudioStore extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// 增强版跳转「AI 策略工坊」：统一服务「投研报告送入工坊」与「策略卡冲刺升阶」两条闭环！
+  /// 增强版跳转「AI 策略工坊」：统一服务「外部 AI 策略验毒」「投研报告送入工坊」与「策略卡冲刺升阶」闭环！
   void jumpToLab({
     String? symbol,
     List<String>? dataModules,
@@ -928,6 +1128,7 @@ class StudioStore extends ChangeNotifier {
     String? code,
     String? hint,
     String? mode,
+    bool focusCode = false,
     String? toastMessage,
   }) {
     if (symbol != null && symbol.trim().isNotEmpty) pendingLabSymbol = symbol.trim();
@@ -940,11 +1141,236 @@ class StudioStore extends ChangeNotifier {
     if (code != null && code.isNotEmpty) pendingLabCode = code;
     if (hint != null && hint.isNotEmpty) pendingLabHint = hint;
     if (mode != null && mode.isNotEmpty) pendingLabMode = mode;
+    if (focusCode) pendingLabFocusCode = true;
     activeNav = 2;
     notifyListeners();
     if (toastMessage != null && toastMessage.trim().isNotEmpty) {
       showToast(toastMessage.trim());
     }
+  }
+
+  /// 8 大数据模块统一大白话名称字典。
+  static const Map<String, String> modulePlainNames = <String, String>{
+    'basic': '基础行情',
+    'financial': '财报与基本面',
+    'index_sector': '指数与板块',
+    'capital': '主力资金与交易',
+    'valuation': '估值与因子',
+    'fund': '基金与 ETF',
+    'research': '机构一致预期',
+    'intraday': '日内分时',
+  };
+
+  /// 当前数据采集通道状态指纹（模块开关、开通权限或通道健康变化时立即改变，防止过期检验放行）。
+  String get dataHubStateFingerprint {
+    final mods = objects(dataHub['modules']);
+    final parts = mods
+        .map((m) => '${m['code']}:${m['unlocked'] == true ? 1 : 0}:${m['enabled'] == true ? 1 : 0}')
+        .join('|');
+    return '$dataHubState|$datasourceStatus|$marketConfigured|$parts';
+  }
+
+  /// 解析任意策略卡（运行中心或社区共享策略）实际启动运行所需的数据模块列表。
+  List<String> resolveStrategyRequiredModules(JsonMap card) {
+    final out = <String>[];
+    void addCode(String raw) {
+      final c = raw.trim().toLowerCase();
+      if (modulePlainNames.containsKey(c) && !out.contains(c)) {
+        out.add(c);
+      }
+    }
+
+    for (final key in const ['required_modules', 'data_modules']) {
+      final raw = card[key];
+      if (raw is List) {
+        for (final item in raw) {
+          addCode('$item');
+        }
+      }
+    }
+
+    if (out.isEmpty) {
+      final hay = '${card['data_deps'] ?? ''} ${card['name'] ?? ''} ${card['summary'] ?? ''} ${card['prompt_dna'] ?? ''}'
+          .toLowerCase();
+      addCode('basic');
+      if (hay.contains('财务') || hay.contains('财报') || hay.contains('基本面') || hay.contains('financial') || hay.contains('roe')) {
+        addCode('financial');
+      }
+      if (hay.contains('估值') || hay.contains('市盈率') || hay.contains('pe') || hay.contains('pb') || hay.contains('valuation') || hay.contains('因子')) {
+        addCode('valuation');
+      }
+      if (hay.contains('资金') || hay.contains('两融') || hay.contains('龙虎榜') || hay.contains('capital') || hay.contains('主力')) {
+        addCode('capital');
+      }
+      if (hay.contains('指数') || hay.contains('板块') || hay.contains('行业') || hay.contains('index_sector')) {
+        addCode('index_sector');
+      }
+      if (hay.contains('基金') || hay.contains('etf') || hay.contains('fund')) {
+        addCode('fund');
+      }
+      if (hay.contains('一致预期') || hay.contains('评级') || hay.contains('研报') || hay.contains('机构') || hay.contains('research')) {
+        addCode('research');
+      }
+      if (hay.contains('分时') || hay.contains('分钟') || hay.contains('日内') || hay.contains('intraday')) {
+        addCode('intraday');
+      }
+    }
+
+    if (out.isEmpty) {
+      out.add('basic');
+    }
+    return out;
+  }
+
+  /// 实时核验当前数据枢纽是否足以支撑指定策略卡启动运行。
+  StrategyDataCheckResult checkStrategyRunDataSupport(JsonMap card) {
+    final reqCodes = resolveStrategyRequiredModules(card);
+    final rawMods = objects(dataHub['modules']);
+    final modByCode = <String, JsonMap>{
+      for (final m in rawMods) '${m['code'] ?? ''}'.trim().toLowerCase(): m,
+    };
+
+    final items = <StrategyDataCheckItem>[];
+    final missingUnunlocked = <StrategyDataCheckItem>[];
+    final disabledUnlocked = <StrategyDataCheckItem>[];
+
+    for (final code in reqCodes) {
+      final m = modByCode[code];
+      final name = '${m?['name'] ?? modulePlainNames[code] ?? code}'.trim();
+      final unlocked = m != null ? (m['unlocked'] == true) : (code == 'basic');
+      final enabled = m != null ? (m['enabled'] == true) : (code == 'basic');
+      final ready = unlocked && enabled;
+      final item = StrategyDataCheckItem(
+        code: code,
+        name: name,
+        unlocked: unlocked,
+        enabled: enabled,
+        ready: ready,
+      );
+      items.add(item);
+      if (!unlocked) {
+        missingUnunlocked.add(item);
+      } else if (!enabled) {
+        disabledUnlocked.add(item);
+      }
+    }
+
+    final hubFault = dataHubState == 'fault' || datasourceStatus == 'red';
+    final passed = !hubFault && missingUnunlocked.isEmpty && disabledUnlocked.isEmpty;
+
+    final reasons = <String>[];
+    if (hubFault) {
+      reasons.add('数据采集通道异常');
+    }
+    if (missingUnunlocked.isNotEmpty) {
+      reasons.add('未接通：${missingUnunlocked.map((e) => e.name).join('、')}');
+    }
+    if (disabledUnlocked.isNotEmpty) {
+      reasons.add('已开通但未开启：${disabledUnlocked.map((e) => e.name).join('、')}');
+    }
+
+    final summary = passed
+        ? '✓ 当前数据采集支撑充足（${items.length}/${items.length} 项就绪），可以启动运行'
+        : '当前数据采集不足以支撑该策略运行（${reasons.join('；')}）';
+
+    return StrategyDataCheckResult(
+      passed: passed,
+      fingerprint: dataHubStateFingerprint,
+      items: items,
+      missingUnunlocked: missingUnunlocked,
+      disabledUnlocked: disabledUnlocked,
+      hubFault: hubFault,
+      summary: summary,
+    );
+  }
+
+  /// 诊断策略工坊在研发/过关阶段是否因「数据原因」（而非纯策略逻辑）受阻或评级封顶。
+  ({String title, String detail, List<String> missingModules})? diagnoseLabPassDataIssue({
+    JsonMap? outcome,
+    JsonMap? outerRes,
+    String? errorText,
+    List<String>? desiredModules,
+  }) {
+    final missingNames = <String>[];
+    final rawMods = objects(dataHub['modules']);
+    final modByCode = <String, JsonMap>{
+      for (final m in rawMods) '${m['code'] ?? ''}'.trim().toLowerCase(): m,
+    };
+
+    if (desiredModules != null) {
+      for (final raw in desiredModules) {
+        final code = raw.trim().toLowerCase();
+        if (code.isEmpty || code == 'basic') continue;
+        final m = modByCode[code];
+        final ready = m != null && m['unlocked'] == true && m['enabled'] == true;
+        if (!ready) {
+          final nm = '${m?['name'] ?? modulePlainNames[code] ?? code}';
+          if (!missingNames.contains(nm)) missingNames.add(nm);
+        }
+      }
+    }
+
+    final src = '${outcome?['data_source'] ?? outerRes?['data_source'] ?? ''}'.trim();
+    final cap = '${outcome?['cap_reason'] ?? outerRes?['cap_reason'] ?? ''}'.trim();
+    final err = '${errorText ?? ''}'.trim();
+    final barCnt = (outcome?['bar_count'] as num?)?.toInt() ?? (outerRes?['bar_count'] as num?)?.toInt();
+
+    if (src == 'synthetic_demo') {
+      return (
+        title: '过关受阻（数据原因）：当前未拉取到真实历史行情',
+        detail: '当前仅使用演示行情，系统禁止通过真行情过关校验；请前往「数据采集」接通行情或挂载本地 CSV。',
+        missingModules: missingNames,
+      );
+    }
+    if (barCnt != null && barCnt > 0 && barCnt < 120) {
+      return (
+        title: '过关受阻（数据原因）：历史行情天数不足（仅 $barCnt 天）',
+        detail: '无法切分足够的新行情盲考区间；请换更长时间段或前往「数据采集」接通完整历史数据。',
+        missingModules: missingNames,
+      );
+    }
+    final errLow = err.toLowerCase();
+    final isErrData = err.contains('行情') ||
+        err.contains('数据') ||
+        err.contains('未开通') ||
+        err.contains('未订阅') ||
+        err.contains('白名单') ||
+        err.contains('历史天') ||
+        errLow.contains('module_not_subscribed') ||
+        errLow.contains('401') ||
+        errLow.contains('403');
+    if (isErrData) {
+      return (
+        title: '过关受阻（数据原因）：当前数据采集不足以支撑本次检验',
+        detail: err,
+        missingModules: missingNames,
+      );
+    }
+    if (cap.isNotEmpty && (cap.contains('数据') || cap.contains('行情') || cap.contains('白名单') || cap.contains('演示'))) {
+      return (
+        title: '评级受限（数据原因）：当前数据采集未覆盖全部检验维度',
+        detail: cap,
+        missingModules: missingNames,
+      );
+    }
+    if (missingNames.isNotEmpty) {
+      return (
+        title: '数据提示：所选策略依赖的 ${missingNames.join('、')} 尚未接通',
+        detail: '当前过关先按已开启的基础行情测算；如需完整发挥策略并顺利启动运行，请前往「数据采集」开启对应数据包。',
+        missingModules: missingNames,
+      );
+    }
+    return null;
+  }
+
+  /// 从首屏或顶栏一键开启策略打造：AI为主模式进「策略模板」，人工为主模式直达「策略代码加工」。
+  void startFirstStrategyJourney() {
+    jumpToLab(mode: collabMode == 'manual' ? 'handcraft' : 'lego');
+  }
+
+  /// 从首屏或顶栏一键直达「粘贴外部 AI 策略代码验真」沙箱区。
+  void openExternalStrategyAudit() {
+    jumpToLab(mode: 'handcraft', focusCode: true);
   }
 
   /// 携带源码/思路跳转至「AI 策略研究室」指定模式（向后兼容快捷入口）。
@@ -1017,10 +1443,27 @@ class StudioStore extends ChangeNotifier {
     dataDir = '${data['data_dir'] ?? './studio_data'}';
     final prefs = data['preferences'] is JsonMap ? data['preferences'] as JsonMap : <String, dynamic>{};
     if (!preserveUiPrefs) {
-      // 首次启动遵循默认暖纸浅主题与偏好涨跌色
+      // 首次启动默认深空蓝与全屏沉浸，尊重用户已保存的主题、涨跌色、协作模式与旅程完成态
+      final savedTheme = '${prefs['theme'] ?? 'dark'}';
+      isDark = savedTheme != 'light';
       pnlIntl = prefs['pnl_scheme'] == 'intl';
       if (prefs['onboarding_dismissed'] == true) {
         onboardingDismissed = true;
+      }
+      if (prefs['journey_completed'] == true) {
+        journeyCompleted = true;
+      }
+      final savedCollab = '${prefs['collab_mode'] ?? ''}';
+      if (savedCollab == 'manual') {
+        collabMode = 'manual';
+      } else if (savedCollab == 'ai_full' || savedCollab == 'ai_assist') {
+        collabMode = 'ai_full';
+      }
+      final savedWin = '${prefs['window_mode'] ?? ''}';
+      if (savedWin == 'windowed') {
+        isFullscreen = false;
+      } else if (savedWin == 'fullscreen') {
+        isFullscreen = true;
       }
     }
     overview = data['overview'] is JsonMap ? Map<String, dynamic>.from(data['overview']) : {};
@@ -1177,47 +1620,42 @@ class StudioStore extends ChangeNotifier {
       ],
     };
     symbolPool = [
-      {'symbol': 'XSHG:600519', 'name': '贵州茅台', 'category': '核心个股', 'source': 'research', 'price': '—', 'chg': '—', 'is_neg': false},
-      {'symbol': 'XSHG:600036', 'name': '招商银行', 'category': '金融蓝筹', 'source': 'manual', 'price': '—', 'chg': '—', 'is_neg': false},
-      {'symbol': 'XSHE:300750', 'name': '宁德时代', 'category': '核心个股', 'source': 'research', 'price': '—', 'chg': '—', 'is_neg': false},
+      {'symbol': 'XSHG:600519', 'name': '贵州茅台', 'category': '公开白名单', 'source': 'research', 'price': '—', 'chg': '—', 'is_neg': false, 'in_pool': true},
+      {'symbol': 'XSHE:300750', 'name': '宁德时代', 'category': '公开白名单', 'source': 'research', 'price': '—', 'chg': '—', 'is_neg': false, 'in_pool': true},
+      {'symbol': 'XSHE:002594', 'name': '比亚迪', 'category': '公开白名单', 'source': 'research', 'price': '—', 'chg': '—', 'is_neg': false, 'in_pool': true},
+      {'symbol': 'XSHG:601318', 'name': '中国平安', 'category': '公开白名单', 'source': 'research', 'price': '—', 'chg': '—', 'is_neg': false, 'in_pool': true},
+      {'symbol': 'XSHG:600036', 'name': '招商银行', 'category': '公开白名单', 'source': 'research', 'price': '—', 'chg': '—', 'is_neg': false, 'in_pool': true},
+      {'symbol': 'XSHG:688981', 'name': '中芯国际', 'category': '公开白名单', 'source': 'research', 'price': '—', 'chg': '—', 'is_neg': false, 'in_pool': true},
+      {'symbol': 'XSHG:600276', 'name': '恒瑞医药', 'category': '公开白名单', 'source': 'research', 'price': '—', 'chg': '—', 'is_neg': false, 'in_pool': true},
+      {'symbol': 'XSHE:300059', 'name': '东方财富', 'category': '公开白名单', 'source': 'research', 'price': '—', 'chg': '—', 'is_neg': false, 'in_pool': true},
     ];
     researchExperts = [
-      {'id': 'e_tech', 'name': '量价与技术分析师', 'role_desc': '均线动量 · 波动率与支撑压力', 'model': 'DeepSeek-R1', 'enabled': true, 'required_module': 'basic', 'module_name': '基础行情', 'module_unlocked': true, 'module_enabled': true, 'awake': true},
-      {'id': 'e_fin', 'name': '财报 PIT 排雷专家', 'role_desc': '三表质量 · 公告日无前视排雷', 'model': 'DeepSeek-R1', 'enabled': true, 'required_module': 'financial', 'module_name': '财务与基本面', 'module_unlocked': false, 'module_enabled': false, 'awake': false},
-      {'id': 'e_val', 'name': '估值分位分析师', 'role_desc': 'PE/PB 历史温度 · 风格因子', 'model': 'Gemini 2.5 Pro', 'enabled': true, 'required_module': 'valuation', 'module_name': '估值与因子', 'module_unlocked': false, 'module_enabled': false, 'awake': false},
-      {'id': 'e_cap', 'name': '资金与筹码追踪官', 'role_desc': '主力资金流 · 融资融券与量价', 'model': 'Qwen-Max', 'enabled': true, 'required_module': 'capital', 'module_name': '资金与交易', 'module_unlocked': false, 'module_enabled': false, 'awake': false},
-      {'id': 'e_res', 'name': '机构预期辩论官', 'role_desc': '一致预期修正 · 多空异构交锋', 'model': 'Gemini 2.5 Pro', 'enabled': true, 'required_module': 'research', 'module_name': '一致预期与评级', 'module_unlocked': false, 'module_enabled': false, 'awake': false},
+      {'id': 'e_tech', 'name': '走势看盘员', 'role_desc': '看近期涨跌趋势、成交活跃度和抗跌能力', 'model': '', 'enabled': true, 'required_module': 'basic', 'module_name': '基础行情', 'module_unlocked': true, 'module_enabled': true, 'awake': true},
+      {'id': 'e_fin', 'name': '财报体检排雷员', 'role_desc': '查公司赚钱真假、欠债多少，避开业绩暴雷', 'model': '', 'enabled': true, 'required_module': 'financial', 'module_name': '财务与基本面', 'module_unlocked': false, 'module_enabled': false, 'awake': false},
+      {'id': 'e_val', 'name': '股价贵不贵评估员', 'role_desc': '对比历史价位，判断现在买是偏便宜还是偏贵', 'model': '', 'enabled': true, 'required_module': 'valuation', 'module_name': '估值与因子', 'module_unlocked': false, 'module_enabled': false, 'awake': false},
+      {'id': 'e_cap', 'name': '主力资金盯盘员', 'role_desc': '看主力资金进出方向、两融借钱买多不多', 'model': '', 'enabled': true, 'required_module': 'capital', 'module_name': '资金与交易', 'module_unlocked': false, 'module_enabled': false, 'awake': false},
+      {'id': 'e_res', 'name': '机构看法汇总员', 'role_desc': '汇总各家券商最新看法，拆解看涨看跌理由', 'model': '', 'enabled': true, 'required_module': 'research', 'module_name': '一致预期与评级', 'module_unlocked': false, 'module_enabled': false, 'awake': false},
     ];
     customGates = [
-      {'id': 'g_ast', 'name': 'AST 安全沙箱', 'metric': 'ast', 'op': 'pass', 'threshold': 0.0, 'enabled': true, 'locked': true},
-      {'id': 'g_sharpe', 'name': '样本外 OOS 夏普', 'metric': 'oos_sharpe', 'op': '>=', 'threshold': 1.1, 'enabled': true, 'locked': false},
-      {'id': 'g_dd', 'name': '最大回撤红线', 'metric': 'max_dd', 'op': '<=', 'threshold': 12.0, 'enabled': true, 'locked': false},
-      {'id': 'g_slip', 'name': '偏严滑点压测收益', 'metric': 'slippage_cagr', 'op': '>=', 'threshold': 8.0, 'enabled': true, 'locked': false},
-      {'id': 'g_corr', 'name': '库内低相关性', 'metric': 'corr', 'op': '<=', 'threshold': 0.45, 'enabled': true, 'locked': false},
-      {'id': 'g_dsr', 'name': 'DSR 防过拟合', 'metric': 'dsr_prob', 'op': '>=', 'threshold': 0.55, 'enabled': true, 'locked': false},
+      {'id': 'g_ast', 'name': '代码防毒与不作弊', 'metric': 'ast', 'op': 'pass', 'threshold': 0.0, 'enabled': true, 'locked': true},
+      {'id': 'g_sharpe', 'name': '新行情考得稳不稳', 'metric': 'oos_sharpe', 'op': '>=', 'threshold': 1.1, 'enabled': true, 'locked': false},
+      {'id': 'g_dd', 'name': '最惨亏多少守住线', 'metric': 'max_dd', 'op': '<=', 'threshold': 12.0, 'enabled': true, 'locked': false},
+      {'id': 'g_slip', 'name': '扣完手续费还能赚', 'metric': 'slippage_cagr', 'op': '>=', 'threshold': 8.0, 'enabled': true, 'locked': false},
+      {'id': 'g_corr', 'name': '不跟老策略撞车', 'metric': 'corr', 'op': '<=', 'threshold': 0.45, 'enabled': true, 'locked': false},
+      {'id': 'g_dsr', 'name': '防凑巧蒙对考分', 'metric': 'dsr_prob', 'op': '>=', 'threshold': 0.55, 'enabled': true, 'locked': false},
     ];
   }
 
   Future<void> setTheme(bool dark) async {
     isDark = dark;
     notifyListeners();
-    try {
-      await api.request('/api/v2/settings/preferences', method: 'POST', body: {
-        'theme': isDark ? 'dark' : 'light',
-        'pnl_scheme': pnlIntl ? 'intl' : 'cn',
-      });
-    } catch (_) {}
+    await savePreferences();
   }
 
   Future<void> setPnlScheme(bool intl) async {
     pnlIntl = intl;
     notifyListeners();
-    try {
-      await api.request('/api/v2/settings/preferences', method: 'POST', body: {
-        'theme': isDark ? 'dark' : 'light',
-        'pnl_scheme': pnlIntl ? 'intl' : 'cn',
-      });
-    } catch (_) {}
+    await savePreferences();
   }
 
   static const List<JsonMap> _offlineSymbolDirectory = [
@@ -1259,14 +1697,14 @@ class StudioStore extends ChangeNotifier {
         .toList();
   }
 
-  /// 官方 6 道基准闸门标准副本（供一键恢复默认与 SSS 公平性核验使用）。
+  /// 官方 6 道基准闸门标准副本（统一大白话命名，供一键恢复默认与 SSS 公平性核验使用）。
   static List<JsonMap> defaultBaselineGates() => [
-        {'id': 'g_ast', 'name': 'AST 安全沙箱', 'metric': 'ast', 'op': 'pass', 'threshold': 0.0, 'enabled': true, 'locked': true},
-        {'id': 'g_sharpe', 'name': '样本外 OOS 夏普', 'metric': 'oos_sharpe', 'op': '>=', 'threshold': 1.1, 'enabled': true, 'locked': false},
-        {'id': 'g_dd', 'name': '最大回撤红线', 'metric': 'max_dd', 'op': '<=', 'threshold': 12.0, 'enabled': true, 'locked': false},
-        {'id': 'g_slip', 'name': '偏严滑点压测收益', 'metric': 'slippage_cagr', 'op': '>=', 'threshold': 8.0, 'enabled': true, 'locked': false},
-        {'id': 'g_corr', 'name': '库内低相关性', 'metric': 'corr', 'op': '<=', 'threshold': 0.45, 'enabled': true, 'locked': false},
-        {'id': 'g_dsr', 'name': 'DSR 防过拟合', 'metric': 'dsr_prob', 'op': '>=', 'threshold': 0.55, 'enabled': true, 'locked': false},
+        {'id': 'g_ast', 'name': '代码防毒与不作弊', 'metric': 'ast', 'op': 'pass', 'threshold': 0.0, 'enabled': true, 'locked': true},
+        {'id': 'g_sharpe', 'name': '新行情考得稳不稳', 'metric': 'oos_sharpe', 'op': '>=', 'threshold': 1.1, 'enabled': true, 'locked': false},
+        {'id': 'g_dd', 'name': '最惨亏多少守住线', 'metric': 'max_dd', 'op': '<=', 'threshold': 12.0, 'enabled': true, 'locked': false},
+        {'id': 'g_slip', 'name': '扣完手续费还能赚', 'metric': 'slippage_cagr', 'op': '>=', 'threshold': 8.0, 'enabled': true, 'locked': false},
+        {'id': 'g_corr', 'name': '不跟老策略撞车', 'metric': 'corr', 'op': '<=', 'threshold': 0.45, 'enabled': true, 'locked': false},
+        {'id': 'g_dsr', 'name': '防凑巧蒙对考分', 'metric': 'dsr_prob', 'op': '>=', 'threshold': 0.55, 'enabled': true, 'locked': false},
       ];
 
   /// 确保 customGates 已初始化，避免空表导致边界判断失效。
@@ -1447,29 +1885,76 @@ class StudioStore extends ChangeNotifier {
     }
   }
 
-  Future<void> addSymbol(String symbol, String name, {String category = '自选标的', String source = 'manual'}) async {
+  /// 我的自选股全集（包含我的股票池，也包含「先加自选不进池」的观察标的）。
+  List<JsonMap> get watchlistSymbols => symbolPool;
+
+  /// 我的股票池子集（仅含 `in_pool == true` 的确认标的，联动总览「我的股票池」与策略执行）。
+  List<JsonMap> get stockPoolSymbols => symbolPool.where((e) => e['in_pool'] != false).toList();
+
+  bool isInWatchlist(String symbol) => symbolPool.any((e) => '${e['symbol']}' == symbol);
+
+  bool isInStockPool(String symbol) =>
+      symbolPool.any((e) => '${e['symbol']}' == symbol && e['in_pool'] != false);
+
+  Future<void> addSymbol(
+    String symbol,
+    String name, {
+    String category = '自选标的',
+    String source = 'manual',
+    bool inPool = true,
+  }) async {
     try {
       final res = await api.request('/api/v2/symbol-pool', method: 'POST', body: {
         'symbol': symbol,
         'name': name,
         'category': category,
         'source': source,
+        'in_pool': inPool,
       });
       symbolPool = objects(res['items']);
-      researchInPool = symbolPool.any((s) => s['symbol'] == currentResearchSymbol);
-      showToast('已将 $name（$symbol）加入全局交易标的池');
+      researchInPool = isInStockPool(currentResearchSymbol);
+      notifyListeners();
+      showToast(
+        inPool ? '已将 $name（$symbol）加入我的股票池' : '已将 $name（$symbol）加入我的自选股',
+      );
     } catch (e) {
       showToast('$e');
     }
   }
 
+  /// 仅移出「我的股票池」，保留在「我的自选股」中。
+  Future<void> removeFromStockPool(String symbol, {String? name}) async {
+    final existing = symbolPool.where((e) => '${e['symbol']}' == symbol).firstOrNull;
+    final resolvedName = (name != null && name.trim().isNotEmpty)
+        ? name.trim()
+        : '${existing?['name'] ?? symbol}';
+    final resolvedCat = '${existing?['category'] ?? '自选标的'}';
+    final resolvedSrc = '${existing?['source'] ?? 'research'}';
+    try {
+      final res = await api.request('/api/v2/symbol-pool', method: 'POST', body: {
+        'symbol': symbol,
+        'name': resolvedName,
+        'category': resolvedCat,
+        'source': resolvedSrc,
+        'in_pool': false,
+      });
+      symbolPool = objects(res['items']);
+      researchInPool = isInStockPool(currentResearchSymbol);
+      notifyListeners();
+      showToast('已将 $resolvedName（$symbol）从我的股票池删除');
+    } catch (e) {
+      showToast('$e');
+    }
+  }
+
+  /// 从「我的自选股」彻底删除（若同时在股票池中也同步移出）。
   Future<void> removeSymbol(String symbol) async {
     try {
       final res = await api.request('/api/v2/symbol-pool/${Uri.encodeComponent(symbol)}', method: 'DELETE');
       symbolPool = objects(res['items']);
-      researchInPool = symbolPool.any((s) => s['symbol'] == currentResearchSymbol);
+      researchInPool = isInStockPool(currentResearchSymbol);
       notifyListeners();
-      showToast('已从标的池移除 $symbol');
+      showToast('已从我的自选股删除 $symbol');
     } catch (e) {
       showToast('$e');
     }
@@ -1837,7 +2322,7 @@ class StudioStore extends ChangeNotifier {
       final res = await api.request('/api/v2/strategies/$id', method: 'DELETE');
       strategies = objects(res['strategies']);
       await _refreshBootstrapSoft();
-      showToast('🗑 策略卡已从本机策略资产库永久删除');
+      showToast('🗑 策略卡已从运行中心永久删除');
       return true;
     } catch (e) {
       showToast('$e');
@@ -2478,14 +2963,13 @@ class StudioStore extends ChangeNotifier {
     }
   }
 
-  Future<bool> addConstitutionRule(
+  Future<({bool ok, String warning, String error})> addConstitutionRuleChecked(
     String ruleText, {
     String source = '手动立规',
   }) async {
     final clean = ruleText.trim();
     if (clean.isEmpty) {
-      showToast('请输入有效的交易铁律内容', tone: 'error');
-      return false;
+      return (ok: false, warning: '', error: '请先写一句你想遵守的交易家规');
     }
     try {
       final res = await api.request('/api/v2/constitution/rules', method: 'POST', body: {
@@ -2497,12 +2981,26 @@ class StudioStore extends ChangeNotifier {
       });
       _applyConstitutionPayload(res);
       notifyListeners();
-      showToast('✓ 新铁律已写入你的交易宪法并即刻生效（来源：$source）');
-      return true;
+      final warn = '${res['conflict_warning'] ?? ''}'.trim();
+      if (warn.isNotEmpty) {
+        showToast('⚠ 已记录家规（$warn）');
+      } else {
+        showToast('✓ 已写入你的交易家规（由 AI 写策略与复盘时遵守）');
+      }
+      return (ok: true, warning: warn, error: '');
     } catch (e) {
-      showToast('写入交易宪法铁律失败：$e', tone: 'error');
-      return false;
+      final msg = '$e'.replaceFirst('Exception: ', '');
+      showToast('已拦截：$msg', tone: 'error');
+      return (ok: false, warning: '', error: msg);
     }
+  }
+
+  Future<bool> addConstitutionRule(
+    String ruleText, {
+    String source = '手动立规',
+  }) async {
+    final r = await addConstitutionRuleChecked(ruleText, source: source);
+    return r.ok;
   }
 
   Future<void> toggleConstitutionRule(String ruleId, bool enabled) async {
@@ -2839,13 +3337,22 @@ class StudioStore extends ChangeNotifier {
     }
   }
 
-  Future<void> updateResearchExpertModel(String id, String model) async {
+  Future<void> updateResearchExpertModel(String id, String model, {bool silentToast = false}) async {
     _bumpConfigRevision();
+    final clean = model.trim();
+    // 立即乐观更新本地，确保拖拽卡位零延迟
+    researchExperts = researchExperts.map((e) {
+      if ('${e['id']}' != id) return e;
+      return <String, dynamic>{...e, 'model': clean};
+    }).toList();
+    notifyListeners();
     try {
-      final res = await api.request('/api/v2/settings/research-experts/$id', method: 'POST', body: {'model': model});
+      final res = await api.request('/api/v2/settings/research-experts/$id', method: 'POST', body: {'model': clean});
       researchExperts = objects(res['experts']);
       await syncAllStatePreservingUi();
-      showToast('投研成员绑定模型已更新为 $model（同步生效）');
+      if (!silentToast) {
+        showToast(clean.isEmpty ? '已清空该岗位模型' : '已指派 $clean 上岗（全站同步生效）');
+      }
     } catch (e) {
       showToast('$e');
     }
@@ -2880,33 +3387,36 @@ class StudioStore extends ChangeNotifier {
     }
   }
 
-  Future<void> addProvider(String name, String baseUrl, String modelId, String keyHint) async {
+  Future<bool> addProvider(String name, String baseUrl, String modelId, String keyHint) async {
     if (providers.length >= 8) {
       showToast('AI 模型网关最多支持配置 8 个，请先删除任意模型卡片或点击「恢复默认」');
-      return;
+      return false;
     }
     _bumpConfigRevision();
+    final cleanMid = modelId.trim();
+    final cleanName = cleanMid.isNotEmpty ? cleanMid : name.trim();
     try {
       final res = await api.request('/api/v2/settings/providers', method: 'POST', body: {
-        'name': name,
-        'base_url': baseUrl,
-        'model_id': modelId,
-        'key_hint': keyHint,
-        'api_key': keyHint,
+        'name': cleanName,
+        'base_url': baseUrl.trim(),
+        'model_id': cleanMid,
+        'key_hint': keyHint.trim(),
+        'api_key': keyHint.trim(),
       });
       providers = objects(res['providers']);
+      if (res['experts'] is List) {
+        researchExperts = objects(res['experts']);
+      }
       await syncAllStatePreservingUi();
-      showToast('已接入自定义模型接口：$name（${providers.length}/8 · 待连通测试）');
+      showToast('已添加模型卡：$cleanName（${providers.length}/8 · 待连通测试）');
+      return true;
     } catch (e) {
       showToast('$e');
+      return false;
     }
   }
 
   Future<bool> deleteProvider(String id, String name) async {
-    if (providers.length <= 1) {
-      showToast('至少须保留 1 个 AI 模型网关，无法全部删除');
-      return false;
-    }
     _bumpConfigRevision();
     try {
       final res = await api.request('/api/v2/settings/providers/${Uri.encodeComponent(id)}', method: 'DELETE');
@@ -2914,8 +3424,11 @@ class StudioStore extends ChangeNotifier {
       if (res['role_routes'] is JsonMap) {
         roleRoutes = Map<String, dynamic>.from(res['role_routes'] as JsonMap);
       }
+      if (res['experts'] is List) {
+        researchExperts = objects(res['experts']);
+      }
       await syncAllStatePreservingUi();
-      showToast('已删除 AI 模型网关「$name」（剩余 ${providers.length}/8，角色路由已自动校准）');
+      showToast('已删除模型卡「$name」并同步清空对应工位');
       return true;
     } catch (e) {
       showToast('$e');
@@ -2954,11 +3467,17 @@ class StudioStore extends ChangeNotifier {
         'clear_key': clearKey,
       });
       providers = objects(res['providers']);
+      if (res['role_routes'] is JsonMap) {
+        roleRoutes = Map<String, dynamic>.from(res['role_routes'] as JsonMap);
+      }
+      if (res['experts'] is List) {
+        researchExperts = objects(res['experts']);
+      }
       await syncAllStatePreservingUi();
       showToast(
         clearKey
-            ? '已清除该模型网关本机 API Key（状态已重置为待测试）'
-            : '✓ 模型网关配置已落盘本机（$secretStorageLabel · 请执行连通测试验证）',
+            ? '已清除该模型卡本机 API Key（状态已重置为待测试）'
+            : '✓ 模型卡配置已保存（$secretStorageLabel · 点击「测试」可验证连通）',
       );
       return true;
     } catch (e) {
@@ -3113,14 +3632,16 @@ class StudioStore extends ChangeNotifier {
     }
   }
 
-  Future<void> saveRoleRoutes(JsonMap routes) async {
+  Future<void> saveRoleRoutes(JsonMap routes, {bool silentToast = false}) async {
     final prev = Map<String, dynamic>.from(roleRoutes);
     roleRoutes = routes;
     notifyListeners();
     try {
       await api.request('/api/v2/settings/routes', method: 'POST', body: routes);
       await syncAllStatePreservingUi();
-      showToast('模型路由与门禁设置已保存');
+      if (!silentToast) {
+        showToast('AI 工位分工已保存并全站同步');
+      }
     } catch (e) {
       roleRoutes = prev;
       notifyListeners();
@@ -3400,6 +3921,21 @@ class StudioStore extends ChangeNotifier {
       showToast('已发送中止指令至后台有界研发任务');
     } catch (e) {
       showToast('中止任务失败：$e');
+    }
+  }
+
+  /// 一键重置策略工坊过关赛道与回测状态（若后台任务仍在运行则同步中止并停止轮询）。
+  Future<void> resetBoundedArena() async {
+    final id = '${activeBoundedJob?['id'] ?? ''}';
+    final wasRunning = isBoundedJobRunning;
+    _stopBoundedPoller();
+    activeBoundedJob = null;
+    lastBacktest = null;
+    notifyListeners();
+    if (wasRunning && id.isNotEmpty) {
+      try {
+        await api.request('/api/v2/lab/bounded-jobs/${Uri.encodeComponent(id)}/cancel', method: 'POST');
+      } catch (_) {}
     }
   }
 

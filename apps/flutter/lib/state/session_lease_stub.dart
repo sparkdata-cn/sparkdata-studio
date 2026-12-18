@@ -22,6 +22,12 @@ class StudioSessionLease {
   bool openPlansPopup(String url, {void Function()? onPopupClosed}) => false;
 
   void closePlansPopup({bool focusSelf = true}) {}
+
+  bool isBrowserFullscreen() => false;
+
+  void requestBrowserFullscreen() {}
+
+  void exitBrowserFullscreen() {}
 }
 
 StudioSessionLease createSessionLease() => StudioSessionLease();

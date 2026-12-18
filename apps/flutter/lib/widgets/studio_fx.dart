@@ -797,7 +797,9 @@ class HoloStrategyCardFrame extends StatefulWidget {
   final bool isS;
   final bool isArch;
   final bool isCrown;
+  final bool isRunning;
   final bool selected;
+  final EdgeInsetsGeometry contentPadding;
   final VoidCallback onTap;
   final Widget child;
 
@@ -808,7 +810,9 @@ class HoloStrategyCardFrame extends StatefulWidget {
     this.isS = false,
     this.isArch = false,
     this.isCrown = false,
+    this.isRunning = false,
     required this.selected,
+    this.contentPadding = const EdgeInsets.all(10),
     required this.onTap,
     required this.child,
   });
@@ -817,8 +821,9 @@ class HoloStrategyCardFrame extends StatefulWidget {
   State<HoloStrategyCardFrame> createState() => _HoloStrategyCardFrameState();
 }
 
-class _HoloStrategyCardFrameState extends State<HoloStrategyCardFrame> with SingleTickerProviderStateMixin {
+class _HoloStrategyCardFrameState extends State<HoloStrategyCardFrame> with TickerProviderStateMixin {
   late final AnimationController _holoCtrl;
+  late final AnimationController _runCtrl;
   bool _hovering = false;
   Offset _mouseNorm = const Offset(0.5, 0.5); // 0..1
 
@@ -846,7 +851,9 @@ class _HoloStrategyCardFrameState extends State<HoloStrategyCardFrame> with Sing
   void initState() {
     super.initState();
     _holoCtrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 5200));
+    _runCtrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 1150));
     if (_needsSweepAnim) _holoCtrl.repeat();
+    if (widget.isRunning) _runCtrl.repeat();
   }
 
   @override
@@ -868,11 +875,17 @@ class _HoloStrategyCardFrameState extends State<HoloStrategyCardFrame> with Sing
     } else if (_holoCtrl.isAnimating) {
       _holoCtrl.stop();
     }
+    if (widget.isRunning && !reduce) {
+      if (!_runCtrl.isAnimating) _runCtrl.repeat();
+    } else if (_runCtrl.isAnimating) {
+      _runCtrl.stop();
+    }
   }
 
   @override
   void dispose() {
     _holoCtrl.dispose();
+    _runCtrl.dispose();
     super.dispose();
   }
 
@@ -926,17 +939,55 @@ class _HoloStrategyCardFrameState extends State<HoloStrategyCardFrame> with Sing
               transformAlignment: Alignment.center,
               transform: matrix,
               child: AnimatedBuilder(
-                animation: _holoCtrl,
+                animation: Listenable.merge([_holoCtrl, _runCtrl]),
                 builder: (context, _) {
                   final phase = _holoCtrl.value;
-                  final borderPadding = crownActive
-                      ? (widget.selected ? 2.8 : 2.3)
-                      : (isSssLike
-                          ? (widget.selected ? 2.2 : 1.7)
-                          : (isSs ? (widget.selected ? 2.1 : 1.6) : (widget.selected ? 1.8 : 1.2)));
+                  final runPhase = _runCtrl.value;
+                  final running = widget.isRunning;
+                  final borderPadding = running
+                      ? 3.0
+                      : (crownActive
+                          ? (widget.selected ? 2.8 : 2.3)
+                          : (isSssLike
+                              ? (widget.selected ? 2.2 : 1.7)
+                              : (isSs ? (widget.selected ? 2.1 : 1.6) : (widget.selected ? 1.8 : 1.2))));
 
                   BoxDecoration borderDecoration;
-                  if (isSssLike) {
+                  if (running) {
+                    // 运行中卡片：外围高速旋转亮翠绿/青白能量流光框 + 明显外发光脉冲
+                    final runPulse = 0.55 + 0.45 * math.sin(runPhase * 2 * math.pi);
+                    borderDecoration = BoxDecoration(
+                      borderRadius: BorderRadius.circular(15),
+                      gradient: SweepGradient(
+                        transform: GradientRotation(runPhase * 2 * math.pi),
+                        colors: const [
+                          Color(0xFF065F46),
+                          Color(0xFF10B981),
+                          Color(0xFF6EE7B7),
+                          Color(0xFFFFFFFF),
+                          Color(0xFF34D399),
+                          Color(0xFF065F46),
+                          Color(0xFF22D3EE),
+                          Color(0xFF6EE7B7),
+                          Color(0xFFFFFFFF),
+                          Color(0xFF10B981),
+                          Color(0xFF065F46),
+                        ],
+                      ),
+                      boxShadow: [
+                        BoxShadow(
+                          color: const Color(0xFF10B981).withValues(alpha: 0.45 + runPulse * 0.35),
+                          blurRadius: 18 + runPulse * 14,
+                          spreadRadius: 1.0 + runPulse * 1.6,
+                        ),
+                        BoxShadow(
+                          color: const Color(0xFF34D399).withValues(alpha: 0.30 + runPulse * 0.22),
+                          blurRadius: 10,
+                          spreadRadius: 0.4,
+                        ),
+                      ],
+                    );
+                  } else if (isSssLike) {
                     borderDecoration = BoxDecoration(
                       borderRadius: BorderRadius.circular(15),
                       gradient: SweepGradient(
@@ -1077,48 +1128,61 @@ class _HoloStrategyCardFrameState extends State<HoloStrategyCardFrame> with Sing
                                             )
                                           : null);
 
-                  return Container(
-                    padding: EdgeInsets.all(borderPadding),
-                    decoration: borderDecoration,
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(13.5),
-                      child: Container(
-                        decoration: BoxDecoration(
-                          gradient: innerGradient,
-                          color: innerGradient == null ? StrategyCardTheme.archBg : null,
-                        ),
-                        child: Stack(
-                          children: [
-                            // SSS / 王冠 光学折射层（底层：绝不遮糊文字！）
-                            if (isSssLike)
-                              Positioned.fill(
-                                child: IgnorePointer(
-                                  child: CustomPaint(
-                                    painter: _SssHoloOverlayPainter(
-                                      phase: phase,
-                                      hovering: _hovering,
-                                      mouseNorm: _mouseNorm,
+                  return Stack(
+                    fit: StackFit.passthrough,
+                    children: [
+                      Container(
+                        padding: EdgeInsets.all(borderPadding),
+                        decoration: borderDecoration,
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(13.5),
+                          child: Container(
+                            decoration: BoxDecoration(
+                              gradient: innerGradient,
+                              color: innerGradient == null ? StrategyCardTheme.archBg : null,
+                            ),
+                            child: Stack(
+                              children: [
+                                // SSS / 王冠 光学折射层（底层：绝不遮糊文字！）
+                                if (isSssLike)
+                                  Positioned.fill(
+                                    child: IgnorePointer(
+                                      child: CustomPaint(
+                                        painter: _SssHoloOverlayPainter(
+                                          phase: phase,
+                                          hovering: _hovering,
+                                          mouseNorm: _mouseNorm,
+                                        ),
+                                      ),
+                                    ),
+                                  )
+                                else if (isSs)
+                                  Positioned.fill(
+                                    child: IgnorePointer(
+                                      child: CustomPaint(
+                                        painter: _SsNebulaOverlayPainter(
+                                          phase: phase,
+                                          hovering: _hovering,
+                                          mouseNorm: _mouseNorm,
+                                        ),
+                                      ),
                                     ),
                                   ),
-                                ),
-                              )
-                            else if (isSs)
-                              Positioned.fill(
-                                child: IgnorePointer(
-                                  child: CustomPaint(
-                                    painter: _SsNebulaOverlayPainter(
-                                      phase: phase,
-                                      hovering: _hovering,
-                                      mouseNorm: _mouseNorm,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            Padding(padding: const EdgeInsets.all(12), child: widget.child),
-                          ],
+                                Padding(padding: widget.contentPadding, child: widget.child),
+                              ],
+                            ),
+                          ),
                         ),
                       ),
-                    ),
+                      if (running)
+                        Positioned.fill(
+                          child: IgnorePointer(
+                            child: CustomPaint(
+                              painter: _RunningBorderCometPainter(phase: runPhase, radius: 15),
+                            ),
+                          ),
+                        ),
+                    ],
                   );
                 },
               ),
@@ -2080,7 +2144,7 @@ class _LiveIsolationTopologyCardState extends State<LiveIsolationTopologyCard> w
                                 const SizedBox(width: 6),
                                 Expanded(
                                   child: Text(
-                                    'Studio 本地信号引擎',
+                                    '本机模拟盘与规则引擎',
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(fontSize: 11.8, fontWeight: FontWeight.w800, color: p.textPrimary),
@@ -2090,7 +2154,7 @@ class _LiveIsolationTopologyCardState extends State<LiveIsolationTopologyCard> w
                             ),
                             const SizedBox(height: 4),
                               Text(
-                                '风控仲裁 · 影子盘 OMS 畅通',
+                                '防亏红线生效 · 模拟买卖运行中',
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(fontSize: 11.5, color: p.emerald, fontWeight: FontWeight.w600),
@@ -2168,11 +2232,11 @@ class _LiveIsolationTopologyCardState extends State<LiveIsolationTopologyCard> w
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   Text(
-                    '🔒 零密码托管 · 🛡 RiskGuard 熔断阀',
+                    '🔒 不存券商密码 · 🛡 自带防疯单刹车阀',
                     style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.textMuted),
                   ),
                   Text(
-                    '点击查看：实盘风险提示与 3 种合规衔接方式 ↗',
+                    '点此查看：实盘安全提醒与 3 种稳妥用法 ↗',
                     style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.textSecondary),
                   ),
                 ],
@@ -2408,7 +2472,7 @@ class TierPromotionRadar extends StatelessWidget {
                 runSpacing: 4,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  Text('🏆 稀有度晋升雷达', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: p.textPrimary)),
+                  Text('升级该策略', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: p.textPrimary)),
                   MiniTag.tone(
                     p,
                     StrategyTierSpec.shortLabel(curTier, isCrown: isCrown, isArchived: isArchived),
@@ -2422,7 +2486,7 @@ class TierPromotionRadar extends StatelessWidget {
                 ],
               ),
               Text(
-                '稀缺分 $score/100',
+                '综合评分 $score/100',
                 style: TextStyle(
                   fontSize: 12,
                   fontWeight: FontWeight.w700,
@@ -2435,7 +2499,7 @@ class TierPromotionRadar extends StatelessWidget {
           if (isCrown) ...[
             const SizedBox(height: 8),
             Text(
-              '👑 已达成最高阶位「王冠 SSS」（严苛回测 + 30 日影子盘双验）。',
+              '👑 已拿满最高级别「王冠 SSS」（严苛测算 + 30 天模拟实盘双过关）。',
               style: TextStyle(fontSize: 12.2, fontWeight: FontWeight.w700, color: p.isDark ? const Color(0xFFFEF08A) : p.gold),
             ),
           ],
@@ -2443,7 +2507,7 @@ class TierPromotionRadar extends StatelessWidget {
             const SizedBox(height: 10),
             StudioBtn(
               p: p,
-              label: '🛡 证据升阶 → 补齐研究短板${nextRaw.isNotEmpty ? '（目标 $nextRaw）' : ''}',
+              label: '✨ 让 AI 补齐短板${nextRaw.isNotEmpty ? '（目标 $nextRaw）' : ''}',
               variant: curTier == 'SS' ? 'gold' : (curTier == 'S' ? 'violet' : 'cta'),
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               onTap: onSprintUpgrade,
@@ -2453,8 +2517,8 @@ class TierPromotionRadar extends StatelessWidget {
             const SizedBox(height: 9),
             StudioDisclosure(
               p: p,
-              title: '查看晋升差距与门槛明细',
-              summary: missing.isNotEmpty ? '${missing.length} 项待补齐' : '含封顶说明',
+              title: '看看离升级还差哪几项',
+              summary: missing.isNotEmpty ? '还差 ${missing.length} 项' : '含封顶说明',
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
@@ -2467,7 +2531,7 @@ class TierPromotionRadar extends StatelessWidget {
                         border: Border.all(color: p.amberLine),
                       ),
                       child: Text(
-                        '⚖ 封顶说明：$capReason',
+                        '⚖ 评级上限说明：$capReason',
                         style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.amber, height: 1.45),
                       ),
                     ),
@@ -2557,4 +2621,367 @@ class ConceptTooltip extends StatelessWidget {
       ),
     );
   }
+}
+
+/// 13. 正在运行策略卡的外围双彗星高速绕框光效绘制器。
+class _RunningBorderCometPainter extends CustomPainter {
+  final double phase;
+  final double radius;
+
+  _RunningBorderCometPainter({required this.phase, required this.radius});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rect = Rect.fromLTWH(1.5, 1.5, math.max(1.0, size.width - 3.0), math.max(1.0, size.height - 3.0));
+    final path = Path()..addRRect(RRect.fromRectAndRadius(rect, Radius.circular(radius - 1.0)));
+    final metrics = path.computeMetrics().toList();
+    if (metrics.isEmpty) return;
+    final metric = metrics.first;
+    final len = metric.length;
+    if (len <= 1) return;
+
+    // 绘制两颗对角高速绕圈流光彗星，强对比白芯 + 翠绿尾迹
+    for (final offset in [0.0, 0.5]) {
+      final headFrac = (phase + offset) % 1.0;
+      const tailSpan = 0.16;
+      const segs = 10;
+      for (int i = 0; i < segs; i++) {
+        final f0 = (headFrac - tailSpan * ((segs - i) / segs) + 1.0) % 1.0;
+        final f1 = (headFrac - tailSpan * ((segs - i - 1) / segs) + 1.0) % 1.0;
+        final t = (i + 1) / segs;
+        final col = Color.lerp(const Color(0x0010B981), const Color(0xFF6EE7B7), t)!;
+        final p0 = metric.getTangentForOffset(f0 * len)?.position;
+        final p1 = metric.getTangentForOffset(f1 * len)?.position;
+        if (p0 != null && p1 != null && (p1 - p0).distance < 60) {
+          canvas.drawLine(
+            p0,
+            p1,
+            Paint()
+              ..color = col
+              ..strokeWidth = 2.0 + t * 2.4
+              ..strokeCap = StrokeCap.round,
+          );
+        }
+      }
+      final headPos = metric.getTangentForOffset(headFrac * len)?.position;
+      if (headPos != null) {
+        canvas.drawCircle(
+          headPos,
+          7.0,
+          Paint()
+            ..shader = const RadialGradient(
+              colors: [Color(0xEE6EE7B7), Color(0x0010B981)],
+            ).createShader(Rect.fromCircle(center: headPos, radius: 7.0)),
+        );
+        canvas.drawCircle(headPos, 2.7, Paint()..color = Colors.white);
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _RunningBorderCometPainter old) => old.phase != phase;
+}
+
+/// 14. 高亮高闪「运行中」大型指示灯（比普通指示灯更大更醒目，一眼锁定正在运行的策略）。
+class HighVisRunningBeacon extends StatefulWidget {
+  final double size;
+  final Color color;
+
+  const HighVisRunningBeacon({
+    super.key,
+    this.size = 11.5,
+    this.color = const Color(0xFF10FF9C),
+  });
+
+  @override
+  State<HighVisRunningBeacon> createState() => _HighVisRunningBeaconState();
+}
+
+class _HighVisRunningBeaconState extends State<HighVisRunningBeacon> with SingleTickerProviderStateMixin {
+  late final AnimationController _c;
+
+  @override
+  void initState() {
+    super.initState();
+    _c = AnimationController(vsync: this, duration: const Duration(milliseconds: 700))..repeat();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final reduce = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    if (reduce && _c.isAnimating) {
+      _c.stop();
+    } else if (!reduce && !_c.isAnimating) {
+      _c.repeat();
+    }
+  }
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = widget.size;
+    return SizedBox(
+      width: s * 2.1,
+      height: s * 2.1,
+      child: AnimatedBuilder(
+        animation: _c,
+        builder: (_, __) {
+          final v = _c.value;
+          final flash = 0.55 + 0.45 * math.sin(v * 2 * math.pi);
+          final ringScale = 1.0 + v * 1.15;
+          final ringAlpha = (1.0 - v) * 0.85;
+          return Stack(
+            alignment: Alignment.center,
+            children: [
+              Transform.scale(
+                scale: ringScale,
+                child: Container(
+                  width: s,
+                  height: s,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    border: Border.all(
+                      color: widget.color.withValues(alpha: ringAlpha),
+                      width: 2.0,
+                    ),
+                  ),
+                ),
+              ),
+              Container(
+                width: s,
+                height: s,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  gradient: RadialGradient(
+                    colors: [
+                      Color.lerp(widget.color, Colors.white, 0.45 + flash * 0.45)!,
+                      widget.color,
+                    ],
+                  ),
+                  boxShadow: [
+                    BoxShadow(
+                      color: widget.color.withValues(alpha: 0.65 + flash * 0.35),
+                      blurRadius: 8 + flash * 10,
+                      spreadRadius: 1.0 + flash * 1.6,
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+/// 15. 工位正在工作的微型机器人图标（用于投资研究部与策略工坊顶部工位卡片）：
+/// - 发光天线按连通状态变色（绿=就绪工作、黄=待测待命、红=异常告警）
+/// - 已排班工位带小手敲击电脑动效 + 眨眼荧光面罩；空工位呈温和待命呼吸态
+class WorkingRobotAvatar extends StatefulWidget {
+  final Color statusColor;
+  final bool working;
+  final bool isDark;
+  final double size;
+
+  const WorkingRobotAvatar({
+    super.key,
+    required this.statusColor,
+    required this.working,
+    this.isDark = true,
+    this.size = 28,
+  });
+
+  @override
+  State<WorkingRobotAvatar> createState() => _WorkingRobotAvatarState();
+}
+
+class _WorkingRobotAvatarState extends State<WorkingRobotAvatar> with SingleTickerProviderStateMixin {
+  late final AnimationController _ctrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 1400))..repeat();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final reduce = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    if (reduce && _ctrl.isAnimating) {
+      _ctrl.stop();
+    } else if (!reduce && !_ctrl.isAnimating) {
+      _ctrl.repeat();
+    }
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: widget.size,
+      height: widget.size,
+      child: AnimatedBuilder(
+        animation: _ctrl,
+        builder: (_, __) => CustomPaint(
+          painter: _WorkingRobotPainter(
+            phase: _ctrl.value,
+            statusColor: widget.statusColor,
+            working: widget.working,
+            isDark: widget.isDark,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _WorkingRobotPainter extends CustomPainter {
+  final double phase;
+  final Color statusColor;
+  final bool working;
+  final bool isDark;
+
+  _WorkingRobotPainter({
+    required this.phase,
+    required this.statusColor,
+    required this.working,
+    required this.isDark,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width;
+    final h = size.height;
+    final cx = w * 0.5;
+    final bob = working ? math.sin(phase * 2 * math.pi) * 0.8 : math.sin(phase * 2 * math.pi) * 0.3;
+    final typeL = working ? math.sin(phase * 4 * math.pi) * 1.1 : 0.0;
+    final typeR = working ? math.sin(phase * 4 * math.pi + math.pi) * 1.1 : 0.0;
+    final blink = working && (phase > 0.86 && phase < 0.93);
+    final pulse = 0.65 + 0.35 * math.sin(phase * 2 * math.pi);
+
+    // 1. 顶部天线与状态灯球
+    final antTop = Offset(cx, h * 0.11 + bob);
+    canvas.drawLine(
+      Offset(cx, h * 0.24 + bob),
+      antTop,
+      Paint()
+        ..color = isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B)
+        ..strokeWidth = 1.4
+        ..strokeCap = StrokeCap.round,
+    );
+    canvas.drawCircle(
+      antTop,
+      3.8,
+      Paint()
+        ..shader = RadialGradient(
+          colors: [statusColor.withValues(alpha: 0.72 * pulse), statusColor.withValues(alpha: 0.0)],
+        ).createShader(Rect.fromCircle(center: antTop, radius: 3.8)),
+    );
+    canvas.drawCircle(antTop, 2.0, Paint()..color = statusColor);
+
+    // 2. 机器人圆角头部外壳 + 两侧小耳麦
+    final headRect = RRect.fromRectAndRadius(
+      Rect.fromCenter(center: Offset(cx, h * 0.41 + bob), width: w * 0.64, height: h * 0.36),
+      const Radius.circular(4.5),
+    );
+    canvas.drawRRect(
+      headRect,
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: isDark
+              ? const [Color(0xFF334155), Color(0xFF1E293B)]
+              : const [Color(0xFFE2E8F0), Color(0xFFCBD5E1)],
+        ).createShader(headRect.outerRect),
+    );
+    canvas.drawRRect(
+      headRect,
+      Paint()
+        ..color = statusColor.withValues(alpha: working ? 0.85 : 0.45)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.2,
+    );
+    // 两侧耳罩
+    final earPaint = Paint()..color = isDark ? const Color(0xFF64748B) : const Color(0xFF94A3B8);
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(Rect.fromLTWH(w * 0.11, h * 0.33 + bob, 2.2, h * 0.15), const Radius.circular(1.2)),
+      earPaint,
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(Rect.fromLTWH(w * 0.89 - 2.2, h * 0.33 + bob, 2.2, h * 0.15), const Radius.circular(1.2)),
+      earPaint,
+    );
+
+    // 3. 深色护目面罩 + 灵动发光双眼
+    final visorRect = RRect.fromRectAndRadius(
+      Rect.fromCenter(center: Offset(cx, h * 0.42 + bob), width: w * 0.48, height: h * 0.20),
+      const Radius.circular(2.6),
+    );
+    canvas.drawRRect(visorRect, Paint()..color = const Color(0xFF070E1C));
+    final eyePaint = Paint()
+      ..color = working ? statusColor : statusColor.withValues(alpha: 0.72)
+      ..strokeWidth = 1.6
+      ..strokeCap = StrokeCap.round;
+    final eyeY = h * 0.42 + bob;
+    if (blink) {
+      canvas.drawLine(Offset(cx - 4.2, eyeY), Offset(cx - 1.8, eyeY), eyePaint);
+      canvas.drawLine(Offset(cx + 1.8, eyeY), Offset(cx + 4.2, eyeY), eyePaint);
+    } else {
+      canvas.drawCircle(Offset(cx - 3.0, eyeY), 1.45, eyePaint);
+      canvas.drawCircle(Offset(cx + 3.0, eyeY), 1.45, eyePaint);
+    }
+
+    // 4. 身体与左右敲键盘工作的机械小手
+    final bodyRect = RRect.fromRectAndRadius(
+      Rect.fromCenter(center: Offset(cx, h * 0.71), width: w * 0.46, height: h * 0.22),
+      const Radius.circular(3.0),
+    );
+    canvas.drawRRect(
+      bodyRect,
+      Paint()..color = isDark ? const Color(0xFF283548) : const Color(0xFF94A3B8),
+    );
+    final armPaint = Paint()
+      ..color = isDark ? const Color(0xFF94A3B8) : const Color(0xFF475569)
+      ..strokeWidth = 1.8
+      ..strokeCap = StrokeCap.round;
+    canvas.drawLine(Offset(cx - w * 0.24, h * 0.67), Offset(cx - w * 0.17, h * 0.79 + typeL), armPaint);
+    canvas.drawLine(Offset(cx + w * 0.24, h * 0.67), Offset(cx + w * 0.17, h * 0.79 + typeR), armPaint);
+
+    // 5. 工位前端发光小笔记本 / 操作台（工作时屏幕微光闪烁）
+    final deskY = h * 0.85;
+    canvas.drawLine(
+      Offset(w * 0.14, deskY + 1.8),
+      Offset(w * 0.86, deskY + 1.8),
+      Paint()
+        ..color = isDark ? const Color(0xFF475569) : const Color(0xFF64748B)
+        ..strokeWidth = 1.6
+        ..strokeCap = StrokeCap.round,
+    );
+    final laptopRect = RRect.fromRectAndRadius(
+      Rect.fromCenter(center: Offset(cx, deskY - 1.2), width: w * 0.42, height: 4.5),
+      const Radius.circular(1.5),
+    );
+    canvas.drawRRect(
+      laptopRect,
+      Paint()..color = working ? statusColor.withValues(alpha: 0.75 + 0.25 * pulse) : const Color(0xFF64748B),
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _WorkingRobotPainter old) =>
+      old.phase != phase || old.statusColor != statusColor || old.working != working || old.isDark != isDark;
 }

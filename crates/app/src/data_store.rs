@@ -80,7 +80,7 @@ impl Store {
           CREATE INDEX IF NOT EXISTS agent_memory_scope ON agent_memories(scope);
           CREATE VIRTUAL TABLE IF NOT EXISTS agent_memory_fts USING fts5(tokens);
           CREATE TABLE IF NOT EXISTS studio_kv(key TEXT PRIMARY KEY, value_json TEXT NOT NULL, updated_at TEXT NOT NULL);
-          CREATE TABLE IF NOT EXISTS symbol_pool(symbol TEXT PRIMARY KEY, name TEXT NOT NULL, category TEXT NOT NULL, source TEXT NOT NULL, price TEXT NOT NULL, chg TEXT NOT NULL, is_neg INTEGER NOT NULL DEFAULT 0, added_at TEXT NOT NULL, price_basis TEXT NOT NULL DEFAULT '', price_as_of TEXT NOT NULL DEFAULT '');
+          CREATE TABLE IF NOT EXISTS symbol_pool(symbol TEXT PRIMARY KEY, name TEXT NOT NULL, category TEXT NOT NULL, source TEXT NOT NULL, price TEXT NOT NULL, chg TEXT NOT NULL, is_neg INTEGER NOT NULL DEFAULT 0, added_at TEXT NOT NULL, price_basis TEXT NOT NULL DEFAULT '', price_as_of TEXT NOT NULL DEFAULT '', in_pool INTEGER NOT NULL DEFAULT 1);
           CREATE TABLE IF NOT EXISTS market_profiles(id TEXT PRIMARY KEY, body_json TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 0);
           CREATE TABLE IF NOT EXISTS llm_providers(id TEXT PRIMARY KEY, body_json TEXT NOT NULL, sort_order INTEGER NOT NULL DEFAULT 0);
           CREATE TABLE IF NOT EXISTS research_experts(id TEXT PRIMARY KEY, body_json TEXT NOT NULL, sort_order INTEGER NOT NULL DEFAULT 0);
@@ -139,6 +139,12 @@ impl Store {
                 "ALTER TABLE symbol_pool ADD COLUMN price_as_of TEXT NOT NULL DEFAULT '';",
             )
             .map_err(|_| "cannot upgrade symbol_pool price_as_of column")?;
+        }
+        if !pool_columns.iter().any(|c| c == "in_pool") {
+            db.execute_batch(
+                "ALTER TABLE symbol_pool ADD COLUMN in_pool INTEGER NOT NULL DEFAULT 1;",
+            )
+            .map_err(|_| "cannot upgrade symbol_pool in_pool column")?;
         }
         db.pragma_update(None, "user_version", 9)
             .map_err(|_| "cannot record runtime schema version")?;

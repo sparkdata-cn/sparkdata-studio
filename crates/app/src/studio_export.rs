@@ -1246,14 +1246,14 @@ mod tests {
         assert!(ptrade.content.contains("order(g.target_symbol,"));
 
         // 若本机存在 Python 3.10+，直接加载生成的 QMT / Ptrade 脚本校验语法与 L2 (-10.5%) vs L3 (-12.5%) / 黑名单 / 单笔金额上限 / ST 阻断行为！
-        assert!(qmt.content.contains("MAX_SINGLE_ORDER_YUAN = 25000.0"));
+        assert!(qmt.content.contains("MAX_SINGLE_ORDER_YUAN = 250000.0"));
         assert!(qmt.content.contains("MAX_DAILY_ORDERS = 4"));
-        assert!(ptrade.content.contains("MAX_SINGLE_ORDER_YUAN = 25000.0"));
+        assert!(ptrade.content.contains("MAX_SINGLE_ORDER_YUAN = 250000.0"));
         assert!(ptrade.content.contains("MAX_DAILY_ORDERS = 4"));
         if let Some(py_bin) = crate::studio_sandbox::detect_python_binary() {
             for script in [&qmt.content, &ptrade.content] {
                 let probe = format!(
-                    "{script}\nassert RiskGuard.clamp_weight(-10.5, 0.20, 0.25, '300750.SZ') == 0.20\nassert RiskGuard.clamp_weight(-10.5, 0.20, 0.10, '300750.SZ') == 0.10\nassert RiskGuard.clamp_weight(-10.5, 0.0, 0.25, '300750.SZ') == 0.0\nassert RiskGuard.clamp_weight(-12.5, 0.20, 0.25, '300750.SZ') == 0.0\nassert RiskGuard.clamp_weight(-1.0, 0.20, 0.25, BLACKLIST_SYMBOLS[0]) == 0.0\nassert RiskGuard.cap_buy_lots_by_notional(5000, 10.0) == 2500\nassert RiskGuard.is_st_blocked('600111.SH', '*ST样本') is True\nassert RiskGuard.is_st_blocked('300750.SZ', '宁德时代') is False\n"
+                    "{script}\nassert RiskGuard.clamp_weight(-10.5, 0.20, 0.25, '300750.SZ') == 0.20\nassert RiskGuard.clamp_weight(-10.5, 0.20, 0.10, '300750.SZ') == 0.10\nassert RiskGuard.clamp_weight(-10.5, 0.0, 0.25, '300750.SZ') == 0.0\nassert RiskGuard.clamp_weight(-12.5, 0.20, 0.25, '300750.SZ') == 0.0\nassert RiskGuard.clamp_weight(-1.0, 0.20, 0.25, BLACKLIST_SYMBOLS[0]) == 0.0\nassert RiskGuard.cap_buy_lots_by_notional(30000, 10.0) == 25000\nassert RiskGuard.is_st_blocked('600111.SH', '*ST样本') is True\nassert RiskGuard.is_st_blocked('300750.SZ', '宁德时代') is False\n"
                 );
                 let out = std::process::Command::new(&py_bin)
                     .arg("-I")

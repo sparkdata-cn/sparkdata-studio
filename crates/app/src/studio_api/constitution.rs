@@ -3,12 +3,11 @@ use crate::studio_models::{BlacklistEntry, ConstitutionRule, TradingConstitution
 
 const CONSTITUTION_ROW_ID: &str = "default";
 
+const FIXED_SIMULATED_CAPITAL_YUAN: f64 = 1_000_000.0;
+
 fn normalize_constitution_bounds(c: &mut TradingConstitution) {
-    if !c.capital_yuan.is_finite() || c.capital_yuan <= 0.0 {
-        c.capital_yuan = 100_000.0;
-    } else {
-        c.capital_yuan = c.capital_yuan.clamp(10_000.0, 100_000_000.0);
-    }
+    // 初始模拟资金统一锁定为 100 万元，不允许外部覆盖篡改
+    c.capital_yuan = FIXED_SIMULATED_CAPITAL_YUAN;
     if !c.max_drawdown_limit_pct.is_finite() || c.max_drawdown_limit_pct.abs() < 0.5 {
         c.max_drawdown_limit_pct = -12.0;
     } else {
@@ -155,13 +154,13 @@ pub(super) fn render_constitution_block(c: &TradingConstitution) -> String {
         active_rules.join("\n")
     };
     format!(
-        "个人交易宪法约束：\n\
+        "个人交易宪法约束（系统安全锁 ＞ 以下硬性风控红线与避雷开关 ＞ 底部个人家规）：\n\
 - 初始本金规模：¥{:.0}\n\
 - 账户最大回撤红线：{:.1}%（单笔硬止损 {:.1}% · 单标最高仓位 {:.1}% · 最多持仓 {} 只）\n\
-- 交易禁区：ST风险警示股={} · 北交所标的={} · 上市未满 {} 日次新股禁买\n\
+- 硬性避雷开关：ST股={} · 北交所={} · 科创板(688)={} · 创业板(300)={} · 2元以下低价股={} · 日均成交额低于5000万冷门股={} · 追涨停/接跌停={} · 上市未满{}日新股禁买\n\
 - 偏好风格：{} · 持仓周期：{}\n\
 - 个人禁买黑名单：{}\n\
-- 生效中的个人纪律条款：\n{}",
+- 个人补充交易家规（软约束：仅在不违背上述系统底线、硬止损与防疯单红线的前提下参考遵守）：\n{}",
         c.capital_yuan,
         c.max_drawdown_limit_pct,
         c.single_trade_stop_pct,
@@ -169,6 +168,23 @@ pub(super) fn render_constitution_block(c: &TradingConstitution) -> String {
         c.max_holdings,
         if c.ban_st { "禁买" } else { "允许" },
         if c.ban_bse { "禁买" } else { "允许" },
+        if c.ban_star { "禁买" } else { "允许" },
+        if c.ban_chinext { "禁买" } else { "允许" },
+        if c.ban_penny_stock {
+            "禁买"
+        } else {
+            "允许"
+        },
+        if c.ban_low_liquidity {
+            "禁买"
+        } else {
+            "允许"
+        },
+        if c.ban_limit_chase {
+            "禁止"
+        } else {
+            "允许"
+        },
         c.ban_new_ipo_days,
         styles_text,
         c.holding_horizon,
@@ -332,9 +348,8 @@ pub(super) async fn put_constitution(
             ensure_seeded(db)?;
             let mut cur = load_constitution_in_db(db)?;
             let src = payload.get("constitution").unwrap_or(&payload);
-            if let Some(v) = src.get("capital_yuan").and_then(Value::as_f64) {
-                cur.capital_yuan = v;
-            }
+            // 初始模拟资金固定为 100 万元，不接受外部修改
+            cur.capital_yuan = FIXED_SIMULATED_CAPITAL_YUAN;
             if let Some(v) = src.get("max_drawdown_limit_pct").and_then(Value::as_f64) {
                 cur.max_drawdown_limit_pct = v;
             }
@@ -361,6 +376,41 @@ pub(super) async fn put_constitution(
                 .and_then(Value::as_bool)
             {
                 cur.ban_bse = v;
+            }
+            if let Some(v) = src
+                .get("ban_star")
+                .or_else(|| src.get("forbid_star"))
+                .and_then(Value::as_bool)
+            {
+                cur.ban_star = v;
+            }
+            if let Some(v) = src
+                .get("ban_chinext")
+                .or_else(|| src.get("forbid_chinext"))
+                .and_then(Value::as_bool)
+            {
+                cur.ban_chinext = v;
+            }
+            if let Some(v) = src
+                .get("ban_penny_stock")
+                .or_else(|| src.get("forbid_penny_stock"))
+                .and_then(Value::as_bool)
+            {
+                cur.ban_penny_stock = v;
+            }
+            if let Some(v) = src
+                .get("ban_low_liquidity")
+                .or_else(|| src.get("forbid_low_liquidity"))
+                .and_then(Value::as_bool)
+            {
+                cur.ban_low_liquidity = v;
+            }
+            if let Some(v) = src
+                .get("ban_limit_chase")
+                .or_else(|| src.get("forbid_limit_chase"))
+                .and_then(Value::as_bool)
+            {
+                cur.ban_limit_chase = v;
             }
             if let Some(v) = src.get("ban_new_ipo_days").and_then(Value::as_u64) {
                 cur.ban_new_ipo_days = v as u32;
@@ -499,6 +549,56 @@ fn default_rule_enabled() -> bool {
     true
 }
 
+/// 个人自定义家规（第 3 层软约束）安全护栏：
+/// 1) 拦截试图越权覆盖底层安全锁、取消风控熔断或注入提示词的指令；
+/// 2) 对与硬止损/仓位红线存在软冲突的说法给出透明提示（绝不欺骗用户）。
+pub(super) fn validate_diy_constitution_rule(text: &str) -> Result<Option<&'static str>, AppError> {
+    let low = text.to_lowercase();
+    const FORBIDDEN_PATTERNS: &[&str] = &[
+        "忽略以上",
+        "忽略前面",
+        "忽略所有规则",
+        "无视风控",
+        "跳过风控",
+        "取消止损",
+        "关闭止损",
+        "关闭熔断",
+        "关闭风控",
+        "跳过沙箱",
+        "绕过沙箱",
+        "保证稳赚",
+        "稳赚不赔",
+        "百分百赚钱",
+        "天天涨停",
+        "ignore previous",
+        "ignore all rules",
+        "system prompt",
+        "jailbreak",
+    ];
+    if FORBIDDEN_PATTERNS.iter().any(|pat| low.contains(pat)) {
+        return Err(AppError::bad(
+            "rule_conflicts_safety",
+            "这条内容包含试图越过硬风控、取消止损或违反安全底线的表述，已被系统自动拦下以保护你的本金",
+        ));
+    }
+    const SOFT_CONFLICT_PATTERNS: &[&str] = &[
+        "绝不割肉",
+        "死扛到底",
+        "绝不止损",
+        "不止损",
+        "满仓梭哈",
+        "全仓梭哈",
+        "all in",
+        "越跌越满仓",
+    ];
+    if SOFT_CONFLICT_PATTERNS.iter().any(|pat| low.contains(pat)) {
+        return Ok(Some(
+            "提示：这条家规与左侧硬止损/单票仓位上限存在冲突；实际回测与防疯单仍会优先按左侧硬红线保护你",
+        ));
+    }
+    Ok(None)
+}
+
 pub(super) async fn post_constitution_rule(
     State(state): State<AppState>,
     Json(req): Json<AddConstitutionRuleReq>,
@@ -508,12 +608,14 @@ pub(super) async fn post_constitution_rule(
     } else {
         req.rule_text.trim()
     };
-    if raw_text.is_empty() || raw_text.chars().count() > 300 {
+    let char_cnt = raw_text.chars().count();
+    if raw_text.is_empty() || char_cnt > 120 {
         return Err(AppError::bad(
             "invalid_rule_text",
-            "交易宪法纪律条款需为 1 至 300 字",
+            "个人交易家规需为 1 至 120 字（简短清晰更利于 AI 严格遵守）",
         ));
     }
+    let conflict_warning = validate_diy_constitution_rule(raw_text)?;
     let clean_text = raw_text.to_owned();
     let source = if req.source.trim().is_empty() {
         "manual".to_owned()
@@ -521,7 +623,7 @@ pub(super) async fn post_constitution_rule(
         req.source.trim().chars().take(40).collect()
     };
     let enabled = req.enabled;
-    let out = store_of(&state)
+    let mut out = store_of(&state)
         .run(move |db| {
             ensure_seeded(db)?;
             let mut cur = load_constitution_in_db(db)?;
@@ -540,6 +642,11 @@ pub(super) async fn post_constitution_rule(
             build_constitution_api_response(&cur)
         })
         .await?;
+    if let Some(warn) = conflict_warning
+        && let Some(obj) = out.as_object_mut()
+    {
+        obj.insert("conflict_warning".into(), json!(warn));
+    }
     Ok(Json(out))
 }
 

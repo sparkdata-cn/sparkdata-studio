@@ -68,7 +68,6 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
     final positions = rawPos;
 
     final rawOrders = objects(ex['orders']);
-    final netExpPct = (s.risk['net_exposure_pct'] as num? ?? 0).toInt();
     final totalEqNum = (ex['total_equity_yuan'] as num? ?? s.overview['shadow_equity'] as num? ?? 0.0).toDouble();
     final cashNum = (ex['cash_yuan'] as num? ?? 0.0).toDouble();
     final cashRatio = totalEqNum > 0 ? (cashNum / totalEqNum * 100.0) : 100.0;
@@ -88,77 +87,26 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
     final schedWebhookSent = sched['webhook_sent'] == true;
 
     return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(20, 14, 20, 18),
+      padding: const EdgeInsets.fromLTRB(26, 18, 26, 26),
       child: Center(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 1400),
+          constraints: const BoxConstraints(maxWidth: 1360),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              // ==================== 第 1 段：5 节点执行流光总线 ====================
-              Container(
-                padding: const EdgeInsets.fromLTRB(16, 13, 16, 14),
-                decoration: BoxDecoration(
-                  gradient: RadialGradient(
-                    center: const Alignment(0.05, 0),
-                    radius: 0.9,
-                    colors: [p.cyanSoft.withValues(alpha: p.isDark ? 0.5 : 0.45), p.surface],
-                  ),
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: p.borderSubtle),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Wrap(
-                      spacing: 10,
-                      runSpacing: 6,
-                      alignment: WrapAlignment.spaceBetween,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text('交易执行与 OMS 总线', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: p.textPrimary)),
-                            const SizedBox(width: 6),
-                            StudioInfoTip(p: p, message: '按市场 Profile 自动适配 T+1、100 股整手、涨跌停与 ETF 免印花税撮合规则。'),
-                          ],
-                        ),
-                        Text('累计 ${orders.length} 笔影子撮合 · 0 废单', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.emerald)),
-                      ],
-                    ),
-                    const SizedBox(height: 11),
-                    Row(
-                      children: [
-                        Expanded(child: _busNode(p, '01', '安全目标权重', '风控仲裁 · 敞口 $netExpPct%', live: true)),
-                        FlowingBeamSegment(color: p.cyan, trackColor: p.borderSubtle, width: 22),
-                        Expanded(child: _busNode(p, '02', '市场规则拆单', '100 股/手 · 涨跌停校验', live: true)),
-                        FlowingBeamSegment(color: p.cyan, trackColor: p.borderSubtle, width: 22),
-                        Expanded(child: _busNode(p, '03', '影子盘仿真撮合', 'ETF 免印花税 · 含滑点', live: true)),
-                        FlowingBeamSegment(color: p.emerald, trackColor: p.borderSubtle, width: 22),
-                        Expanded(child: _busNode(p, '04', 'OMS 状态机', '已记录 ${orders.length} 笔 · 0 错单', live: false)),
-                        FlowingBeamSegment(color: p.emerald, trackColor: p.borderSubtle, width: 22),
-                        Expanded(child: _busNode(p, '05', '账本与归因落盘', '三因子归因 · 反哺宪法', live: false)),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 12),
-
-              // ==================== 第 2 段：左 36% 账本与合规出口 ｜ 右 64% 持仓/委托/归因 3 Tab ====================
+              // ==================== 纯净舒展双栏：左 34% 模拟盘账本与 3 步稳妥落地 ｜ 右 66% 宽敞主表区 ====================
               Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  // 左列 36%
+                  // 左列 34%
                   Expanded(
-                    flex: 92,
+                    flex: 34,
                     child: Column(
                       children: [
-                        // 影子盘资金账本 2×2 KPI
+                        // 模拟盘资金账本 2×2 KPI
                         StudioPanel(
                           p: p,
-                          padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+                          padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
@@ -168,12 +116,12 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
                                   alignment: WrapAlignment.spaceBetween,
                                   crossAxisAlignment: WrapCrossAlignment.center,
                                   children: [
-                                    Text('影子盘仿真账本', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: p.textPrimary)),
+                                    Text('模拟盘账本（假钱真行情）', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: p.textPrimary)),
                                     Wrap(
                                       spacing: 6,
                                       crossAxisAlignment: WrapCrossAlignment.center,
                                       children: [
-                                        MiniTag.tone(p, '$acceptDays / 30 验收日', acceptDays >= 30 ? 'gold' : 'green'),
+                                        MiniTag.tone(p, '试跑 $acceptDays / 30 天', acceptDays >= 30 ? 'gold' : 'green'),
                                         if (positions.isNotEmpty || orders.isNotEmpty)
                                           InkWell(
                                             onTap: () => s.resetShadowLedger(),
@@ -185,7 +133,7 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
                                                 borderRadius: BorderRadius.circular(6),
                                                 border: Border.all(color: p.borderSubtle),
                                               ),
-                                              child: Text('↺ 重置空白', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: p.textSecondary)),
+                                              child: Text('↺ 清空重来', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: p.textSecondary)),
                                             ),
                                           ),
                                       ],
@@ -195,17 +143,17 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
                                 const SizedBox(height: 11),
                                 Row(
                                   children: [
-                                    Expanded(child: _kTile(p, '总净值', fmtYuan(totalEqNum), '累计 ${totalRet >= 0 ? '+' : ''}${totalRet.toStringAsFixed(2)}%', subColor: totalRet >= 0 ? upCol : dnCol)),
+                                    Expanded(child: _kTile(p, '模拟总资产', fmtYuan(totalEqNum), '累计 ${totalRet >= 0 ? '+' : ''}${totalRet.toStringAsFixed(2)}%', subColor: totalRet >= 0 ? upCol : dnCol)),
                                     const SizedBox(width: 8),
-                                    Expanded(child: _kTile(p, '可用现金', fmtYuan(cashNum), '占比 ${cashRatio.toStringAsFixed(1)}%')),
+                                    Expanded(child: _kTile(p, '手头现金', fmtYuan(cashNum), '占总资产 ${cashRatio.toStringAsFixed(1)}%')),
                                   ],
                                 ),
                                 const SizedBox(height: 8),
                                 Row(
                                   children: [
-                                    Expanded(child: _kTile(p, '历史高水位', fmtYuan(highWater), '回撤 ${ddPct.toStringAsFixed(2)}%', subColor: ddPct < 0 ? dnCol : p.textSecondary)),
+                                    Expanded(child: _kTile(p, '历史最高资产', fmtYuan(highWater), '距高点 ${ddPct.toStringAsFixed(2)}%', subColor: ddPct < 0 ? dnCol : p.textSecondary)),
                                     const SizedBox(width: 8),
-                                    Expanded(child: _kTile(p, '当日盈亏', '${dayPnlYuan >= 0 ? '+' : ''}${fmtYuan(dayPnlYuan)}', '${dayPnlPct >= 0 ? '+' : ''}${dayPnlPct.toStringAsFixed(2)}%', valColor: dayPnlPct >= 0 ? upCol : dnCol, subColor: dayPnlPct >= 0 ? upCol : dnCol)),
+                                    Expanded(child: _kTile(p, '今天赚亏', '${dayPnlYuan >= 0 ? '+' : ''}${fmtYuan(dayPnlYuan)}', '${dayPnlPct >= 0 ? '+' : ''}${dayPnlPct.toStringAsFixed(2)}%', valColor: dayPnlPct >= 0 ? upCol : dnCol, subColor: dayPnlPct >= 0 ? upCol : dnCol)),
                                   ],
                                 ),
                             ],
@@ -222,9 +170,9 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
                             children: [
                               Row(
                                 children: [
-                                  Text('分级合规执行出口', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: p.textPrimary)),
+                                  Text('3 种稳妥落地方式（由浅入深）', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: p.textPrimary)),
                                   const SizedBox(width: 6),
-                                  StudioInfoTip(p: p, message: '架构物理隔离，不托管券商账号与密码。'),
+                                  StudioInfoTip(p: p, message: '绝不托管券商账号密码，绝不偷偷下真单。'),
                                 ],
                               ),
                               const SizedBox(height: 10),
@@ -233,13 +181,13 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
                                   final wh = s.webhookConfig;
                                   final whReady = wh['enabled'] == true && wh['configured'] == true;
                                   final whSub = whReady
-                                      ? '已配置（${wh['masked_url'] ?? '飞书/钉钉/企微'}）· 点击管理'
-                                      : '未配置 Webhook · 点击前往设置';
+                                      ? '已配好（${wh['masked_url'] ?? '飞书/钉钉/企微'}）· 点击管理'
+                                      : '还没配消息通知 · 点此去设置';
                                   return _tierRow(
                                     p,
-                                    title: 'L1 · 15:15 盘后孵化战报与信号卡',
+                                    title: '第 1 步 · 15:15 收盘发消息提醒',
                                     sub: whSub,
-                                    badge: schedWebhookSent ? '已推送' : (whReady ? '已启用' : '去配置'),
+                                    badge: schedWebhookSent ? '已推送' : (whReady ? '已开启' : '去配置'),
                                     tone: whReady ? 'green' : 'amber',
                                     borderColor: whReady ? p.emeraldLine : p.amberLine,
                                     onTap: () => s.selectNav(7),
@@ -249,9 +197,9 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
                               const SizedBox(height: 8),
                               _tierRow(
                                 p,
-                                title: 'L2 · 本机影子盘全真孵化',
-                                sub: '已实测 $acceptDays/30 日 · 点击模拟调仓',
-                                badge: acceptDays >= 30 ? '已满30日' : '孵化中',
+                                title: '第 2 步 · 本机模拟盘连跟 30 天',
+                                sub: '已模拟 $acceptDays/30 天 · 点击试跑今天收盘',
+                                badge: acceptDays >= 30 ? '满 30 天' : '试跑中',
                                 tone: acceptDays >= 30 ? 'gold' : 'cyan',
                                 borderColor: p.emeraldLine,
                                 onTap: () => s.runShadowRebalance(),
@@ -259,13 +207,28 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
                               const SizedBox(height: 8),
                               _tierRow(
                                 p,
-                                title: 'L3 · 合规终端模板导出',
-                                sub: 'QMT / Ptrade / JSON（含 RiskGuard 熔断阀）',
-                                badge: '🔒 待验收',
+                                title: '第 3 步 · 导出 QMT / Ptrade 防疯单模板',
+                                sub: '自带单笔限额、日内限次和刹车阀（默认人工确认）',
+                                badge: '🔒 点此导出',
                                 tone: 'amber',
                                 borderColor: p.amberLine,
                                 bgTint: p.amberSoft.withValues(alpha: p.isDark ? 0.45 : 0.75),
                                 onTap: () => _openExportDialog(context, s, p),
+                              ),
+                              const SizedBox(height: 8),
+                              InkWell(
+                                onTap: () => _openLiveIsolationDialog(context, s, p),
+                                borderRadius: BorderRadius.circular(8),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+                                  child: Row(
+                                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                    children: [
+                                      Text('🛡 不存券商密码 · 默认人工确认', style: TextStyle(fontSize: 11.8, fontWeight: FontWeight.w600, color: p.textSecondary)),
+                                      Text('安全说明 ↗', style: TextStyle(fontSize: 11.8, fontWeight: FontWeight.w700, color: p.brandAccent)),
+                                    ],
+                                  ),
+                                ),
                               ),
                               const SizedBox(height: 10),
                               // 内置 15:15 盘后自动孵化调度器状态条 + 一键开关
@@ -288,7 +251,7 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
                                             children: [
                                               Flexible(
                                                 child: Text(
-                                                  '15:15 盘后自动孵化调度',
+                                                  '15:15 收盘自动更新模拟盘',
                                                   overflow: TextOverflow.ellipsis,
                                                   style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: p.textPrimary),
                                                 ),
@@ -330,102 +293,62 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
                       ],
                     ),
                   ),
-                  const SizedBox(width: 12),
+                  const SizedBox(width: 18),
 
-                  // 右列 64%：OMS 账本明细与收盘归因（3-Tab） + 右下侧「🛡 实盘状态与安全锁」隔离拓扑动效卡
+                  // 右列 66%：宽敞主表区（模拟持股 / 买卖记录 / 赚亏从哪来 / 查实盘交割单）
                   Expanded(
-                    flex: 158,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        StudioPanel(
-                          p: p,
-                          padding: const EdgeInsets.fromLTRB(16, 14, 16, 15),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                    flex: 66,
+                    child: StudioPanel(
+                      p: p,
+                      padding: const EdgeInsets.fromLTRB(20, 18, 20, 18),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Wrap(
+                            spacing: 10,
+                            runSpacing: 8,
+                            alignment: WrapAlignment.spaceBetween,
+                            crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
-                              Wrap(
-                                spacing: 10,
-                                runSpacing: 8,
-                                alignment: WrapAlignment.spaceBetween,
-                                crossAxisAlignment: WrapCrossAlignment.center,
-                                children: [
-                                  Text('OMS 账本明细与收盘归因', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: p.textPrimary)),
-                                  Container(
-                                    padding: const EdgeInsets.all(3),
-                                    decoration: BoxDecoration(
-                                      color: p.input,
-                                      borderRadius: BorderRadius.circular(9),
-                                      border: Border.all(color: p.borderSubtle),
-                                    ),
-                                    child: Wrap(
-                                      spacing: 2,
-                                      runSpacing: 2,
-                                      children: [
-                                        _omsTab(p, 0, '当前持仓 (${positions.length})'),
-                                        _omsTab(p, 1, '委托流水 (${orders.length})'),
-                                        _omsTab(p, 2, '收盘归因 ↻'),
-                                        _omsTab(p, 3, '🧾 交割单复盘'),
-                                      ],
-                                    ),
-                                  ),
-                                ],
+                              Text('模拟盘明细与实盘复盘', style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w800, color: p.textPrimary)),
+                              Container(
+                                padding: const EdgeInsets.all(3),
+                                decoration: BoxDecoration(
+                                  color: p.input,
+                                  borderRadius: BorderRadius.circular(9),
+                                  border: Border.all(color: p.borderSubtle),
+                                ),
+                                child: Wrap(
+                                  spacing: 2,
+                                  runSpacing: 2,
+                                  children: [
+                                    _omsTab(p, 0, '模拟持股 (${positions.length})'),
+                                    _omsTab(p, 1, '买卖记录 (${orders.length})'),
+                                    _omsTab(p, 2, '赚亏从哪来 ↻'),
+                                    _omsTab(p, 3, '🧾 查实盘交割单'),
+                                  ],
+                                ),
                               ),
-                              const SizedBox(height: 12),
-                              if (_tab == 0)
-                                _buildPositionsTable(p, s, positions, upCol, dnCol)
-                              else if (_tab == 1)
-                                _buildOrdersTable(p, s, orders, upCol, upSoft, dnCol, dnSoft)
-                              else if (_tab == 2)
-                                _buildAttributionPane(p, s, upCol, dnCol)
-                              else
-                                _buildBrokerReconcilePane(p, s, orders, upCol, dnCol),
                             ],
                           ),
-                        ),
-                        const SizedBox(height: 12),
-                        // 右下侧实盘通道隔离拓扑动效卡（实盘状态与安全锁，点击弹出风险提示与持牌终端衔接说明）
-                        LiveIsolationTopologyCard(
-                          p: p,
-                          riskGearName: '${(s.risk['active_gear'] is JsonMap ? (s.risk['active_gear'] as JsonMap)['name'] : null) ?? '均衡标准档'}',
-                          onTap: () => _openLiveIsolationDialog(context, s, p),
-                        ),
-                      ],
+                          const SizedBox(height: 16),
+                          if (_tab == 0)
+                            _buildPositionsTable(p, s, positions, upCol, dnCol)
+                          else if (_tab == 1)
+                            _buildOrdersTable(p, s, orders, upCol, upSoft, dnCol, dnSoft)
+                          else if (_tab == 2)
+                            _buildAttributionPane(p, s, upCol, dnCol)
+                          else
+                            _buildBrokerReconcilePane(p, s, orders, upCol, dnCol),
+                        ],
+                      ),
                     ),
                   ),
                 ],
               ),
-              ComplianceDisclaimerBar(p: p),
             ],
           ),
         ),
-      ),
-    );
-  }
-
-  Widget _busNode(StudioPalette p, String step, String title, String sub, {required bool live}) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      decoration: BoxDecoration(
-        color: p.elevated,
-        borderRadius: BorderRadius.circular(11),
-        border: Border.all(color: live ? p.cyanLine : p.emeraldLine),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text(step, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: p.textMuted)),
-              StudioDot(color: live ? p.cyan : p.emerald, size: 7, glow: true),
-            ],
-          ),
-          const SizedBox(height: 5),
-          Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12.8, fontWeight: FontWeight.w700, color: p.textPrimary)),
-          const SizedBox(height: 2),
-          Text(sub, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11.5, color: p.textSecondary)),
-        ],
       ),
     );
   }
@@ -536,7 +459,7 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
   Widget _buildPositionsTable(StudioPalette p, StudioStore s, List<JsonMap> positions, Color upCol, Color dnCol) {
     return Column(
       children: [
-        _tableHeader(p, const ['标的与代码', '归属策略卡', '持仓股数', '现价 / 成本', '浮动盈亏', '追踪止损'], const [24, 23, 12, 17, 13, 11]),
+        _tableHeader(p, const ['股票与代码', '来自哪个策略', '持股数', '现价 / 成本', '浮盈浮亏', '止损警戒价'], const [24, 23, 12, 17, 13, 11]),
         ...positions.map((pos) {
           final lastP = (pos['last_price'] as num?)?.toDouble() ?? 3.98;
           final avgC = (pos['avg_cost'] as num?)?.toDouble() ?? 3.74;
@@ -621,7 +544,7 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _tableHeader(p, const ['时间', '标的 / 方向', '成交价 / 数量', '费用与滑点', 'OMS 状态'], const [14, 24, 22, 24, 16]),
+        _tableHeader(p, const ['时间', '股票 / 买卖', '成交价 / 股数', '手续费与价差', '成交状态'], const [14, 24, 22, 24, 16]),
         ...orders.map((ord) {
           final side = '${ord['side'] ?? '买入'}';
           final isBuy = side.contains('买') || side.contains('加');
@@ -663,7 +586,7 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
         const SizedBox(height: 12),
         Align(
           alignment: Alignment.centerRight,
-          child: StudioBtn(p: p, label: '▶ 触发一笔影子盘模拟调仓', variant: 'emerald', onTap: () => s.runShadowRebalance()),
+          child: StudioBtn(p: p, label: '▶ 模拟跑一笔今天调仓', variant: 'emerald', onTap: () => s.runShadowRebalance()),
         ),
       ],
     );
@@ -681,11 +604,11 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _attrRow(p, '1. 方向与市场贡献（$periodLabel）', (dirPct.abs() / 5.0).clamp(0.06, 1.0), '${dirPct >= 0 ? '+' : ''}${dirPct.toStringAsFixed(2)}%', dirPct >= 0 ? upCol.withValues(alpha: 0.78) : dnCol),
+        _attrRow(p, '1. 大盘行情带动的（$periodLabel）', (dirPct.abs() / 5.0).clamp(0.06, 1.0), '${dirPct >= 0 ? '+' : ''}${dirPct.toStringAsFixed(2)}%', dirPct >= 0 ? upCol.withValues(alpha: 0.78) : dnCol),
         const SizedBox(height: 11),
-        _attrRow(p, '2. 执行择时贡献', (execPct.abs() / 5.0).clamp(0.06, 1.0), '${execPct >= 0 ? '+' : ''}${execPct.toStringAsFixed(2)}%', execPct >= 0 ? upCol : dnCol),
+        _attrRow(p, '2. 买卖点挑得准不准', (execPct.abs() / 5.0).clamp(0.06, 1.0), '${execPct >= 0 ? '+' : ''}${execPct.toStringAsFixed(2)}%', execPct >= 0 ? upCol : dnCol),
         const SizedBox(height: 11),
-        _attrRow(p, '3. 税费与滑点摩擦', (costPct.abs() / 2.0).clamp(0.04, 1.0), '${costPct.toStringAsFixed(2)}%', dnCol),
+        _attrRow(p, '3. 佣金印花税和价差损耗', (costPct.abs() / 2.0).clamp(0.04, 1.0), '${costPct.toStringAsFixed(2)}%', dnCol),
         const SizedBox(height: 14),
         Container(
           padding: const EdgeInsets.all(13),
@@ -700,24 +623,24 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
               Row(
                 children: [
                   Text(
-                    '↻ 进化记忆回灌',
+                    '↻ 踩坑备忘录（自动提醒 AI 避坑）',
                     style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: p.isDark ? const Color(0xFFEDE9FE) : p.violet),
                   ),
                   const SizedBox(width: 6),
-                  StudioInfoTip(p: p, message: '存入本机 SQLite FTS5 记忆库，在 AI 策略工坊自动检索避坑。'),
+                  StudioInfoTip(p: p, message: '存在本机数据库（FTS5 记忆库），以后让 AI 写策略时会自动查你写过的避坑教训。'),
                 ],
               ),
               const SizedBox(height: 9),
-              _loopItem(p, '最新归因', 'green', summaryNote, '已归档', p.emerald),
+              _loopItem(p, '最近复盘', 'green', summaryNote, '已记下', p.emerald),
               const SizedBox(height: 7),
               if (s.failureMemories.isEmpty)
-                _loopItem(p, '待记录', 'muted', '暂无复盘教训，在下方输入后自动写入记忆库', '空库', p.textMuted)
+                _loopItem(p, '还没记', 'muted', '还没记过踩坑教训，在下面写一条以后 AI 就会帮你避开', '空本', p.textMuted)
               else
                 ...s.failureMemories.take(4).map((m) {
                   final ts = '${m['created'] ?? ''}'.split('T').first;
                   return Padding(
                     padding: const EdgeInsets.only(bottom: 6),
-                    child: _loopItem(p, 'FTS5 记忆', 'red', '${m['text'] ?? ''}', ts.isEmpty ? '已沉淀' : ts, p.textMuted),
+                    child: _loopItem(p, '踩坑记录', 'red', '${m['text'] ?? ''}', ts.isEmpty ? '已记住' : ts, p.textMuted),
                   );
                 }),
               const SizedBox(height: 10),
@@ -728,7 +651,7 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
                       controller: _memCtrl,
                       style: TextStyle(fontSize: 12, color: p.textPrimary),
                       decoration: InputDecoration(
-                        hintText: '补充一条收盘复盘教训，自动存入 FTS5 记忆库…',
+                        hintText: '写一条今天的炒股教训，以后 AI 写策略自动帮你避开…',
                         isDense: true,
                         filled: true,
                         fillColor: p.input,
@@ -740,7 +663,7 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
                   const SizedBox(width: 8),
                   StudioBtn(
                     p: p,
-                    label: '写入记忆库',
+                    label: '记进备忘录',
                     variant: 'violet',
                     onTap: () {
                       final tx = _memCtrl.text.trim();
@@ -1043,7 +966,7 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
                 ),
                 StudioBtn(
                   p: p,
-                  label: _reconciling ? '滑点对账中…' : '⚡ 执行影子盘偏差对账',
+                  label: _reconciling ? '核对中…' : '⚡ 开始核对我的交割单',
                   variant: 'cta',
                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                   onTap: _reconciling
@@ -1116,9 +1039,9 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
               Expanded(
                 child: _kTile(
                   p,
-                  '订单匹配率',
+                  '按计划执行率',
                   '${rep['match_rate_pct'] ?? 0}%',
-                  '${rep['matched_count'] ?? 0}/${rep['broker_rows'] ?? 0} 笔对齐',
+                  '${rep['matched_count'] ?? 0}/${rep['broker_rows'] ?? 0} 笔对得上',
                   valColor: p.emerald,
                 ),
               ),
@@ -1127,11 +1050,12 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
                 child: Builder(
                   builder: (_) {
                     final slip = (rep['avg_slippage_bps'] as num? ?? 0).toDouble();
+                    final slipPct = slip / 100.0;
                     return _kTile(
                       p,
-                      '平均滑点偏差',
-                      '${slip >= 0 ? '+' : ''}${slip.toStringAsFixed(1)} bps',
-                      slip > 12 ? '偏高 · 建议提高压测' : '贴合实盘摩擦',
+                      '买贵卖贱价差损耗',
+                      '${slipPct >= 0 ? '+' : ''}${slipPct.toStringAsFixed(2)}%',
+                      '${slip >= 0 ? '+' : ''}${slip.toStringAsFixed(1)} bps · ${slip > 12 ? '追高偏贵' : '贴近计划价'}',
                       valColor: slip > 12 ? p.coral : (slip <= 0 ? p.emerald : p.amber),
                     );
                   },
@@ -1144,9 +1068,9 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
                     final fd = (rep['fee_diff_yuan'] as num? ?? 0).toDouble();
                     return _kTile(
                       p,
-                      '实盘 vs 影子费用差',
+                      '多花的手续费',
                       '${fd >= 0 ? '+' : ''}¥${fd.toStringAsFixed(2)}',
-                      '实盘 ¥${rep['total_broker_fee'] ?? 0}',
+                      '实盘共花 ¥${rep['total_broker_fee'] ?? 0}',
                       valColor: fd > 0 ? p.amber : p.emerald,
                     );
                   },
@@ -1156,9 +1080,9 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
               Expanded(
                 child: _kTile(
                   p,
-                  '漏单 / 额外实盘',
+                  '漏买 / 乱买笔数',
                   '${rep['missed_shadow_count'] ?? 0} / ${rep['unmatched_broker_count'] ?? 0}',
-                  '影子漏单 / 额外成交',
+                  '该买没买 / 计划外手痒',
                   valColor: ((rep['missed_shadow_count'] as num? ?? 0) > 0) ? p.amber : p.textPrimary,
                 ),
               ),
@@ -1187,7 +1111,7 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Text(
-                    '🧭 行为偏差四维诊断（支柱 ⑤ 实战执行剖析）',
+                    '🧭 查查实盘坏习惯（4 项行为体检）',
                     style: TextStyle(fontSize: 12.2, fontWeight: FontWeight.w800, color: p.textPrimary),
                   ),
                   const SizedBox(height: 6),

@@ -107,7 +107,8 @@ pub(super) fn search_builtin_symbols(query: &str, existing_pool: &[SymbolPoolIte
     let q_low = q_trim.to_ascii_lowercase();
     let mut seen = std::collections::BTreeSet::new();
     let mut results: Vec<(i32, Value)> = Vec::new();
-    let in_pool = |sym: &str| existing_pool.iter().any(|p| p.symbol == sym);
+    let in_watchlist = |sym: &str| existing_pool.iter().any(|p| p.symbol == sym);
+    let in_pool = |sym: &str| existing_pool.iter().any(|p| p.symbol == sym && p.in_pool);
 
     for &(sym, name, cat, py) in BUILTIN_CN_SYMBOLS {
         let code = sym.split(':').next_back().unwrap_or(sym);
@@ -134,6 +135,7 @@ pub(super) fn search_builtin_symbols(query: &str, existing_pool: &[SymbolPoolIte
                     "code": code,
                     "name": name,
                     "category": cat,
+                    "in_watchlist": in_watchlist(sym),
                     "in_pool": in_pool(sym),
                     "source": "builtin_directory",
                 }),
@@ -203,7 +205,8 @@ pub(super) async fn search_symbol_pool(
                 } else {
                     "A股个股"
                 };
-                let in_pool = existing_pool.iter().any(|p| p.symbol == sym);
+                let in_watchlist = existing_pool.iter().any(|p| p.symbol == sym);
+                let in_pool = existing_pool.iter().any(|p| p.symbol == sym && p.in_pool);
                 items.insert(
                     0,
                     json!({
@@ -211,6 +214,7 @@ pub(super) async fn search_symbol_pool(
                         "code": digits,
                         "name": name,
                         "category": cat,
+                        "in_watchlist": in_watchlist,
                         "in_pool": in_pool,
                         "source": "sparkdata_live",
                     }),
@@ -224,12 +228,14 @@ pub(super) async fn search_symbol_pool(
     if !q.is_empty() && analytics::valid_symbol(&norm) && !seen.contains(&norm) {
         let code = norm.split(':').next_back().unwrap_or(&norm);
         let is_etf = code.starts_with('5') || code.starts_with("15");
-        let in_pool = existing_pool.iter().any(|p| p.symbol == norm);
+        let in_watchlist = existing_pool.iter().any(|p| p.symbol == norm);
+        let in_pool = existing_pool.iter().any(|p| p.symbol == norm && p.in_pool);
         items.push(json!({
             "symbol": norm,
             "code": code,
             "name": if is_etf { format!("场内ETF {code}") } else { format!("A股 {code}") },
             "category": if is_etf { "ETF主仓" } else { "自选个股" },
+            "in_watchlist": in_watchlist,
             "in_pool": in_pool,
             "source": "direct_code",
         }));
@@ -250,6 +256,11 @@ pub(super) struct AddSymbolReq {
     category: String,
     #[serde(default = "default_src")]
     source: String,
+    #[serde(default = "default_in_pool_true")]
+    in_pool: bool,
+}
+pub(super) fn default_in_pool_true() -> bool {
+    true
 }
 pub(super) fn default_cat() -> String {
     "自选标的".into()
@@ -283,14 +294,15 @@ pub(super) async fn add_symbol_pool(
     } else {
         "manual".to_owned()
     };
+    let in_pool_int = i32::from(req.in_pool);
     let items = store_of(&state)
         .run(move |db| {
             ensure_seeded(db)?;
             db.execute(
-                "INSERT INTO symbol_pool(symbol,name,category,source,price,chg,is_neg,added_at)
-                 VALUES(?1,?2,?3,?4,'—','0.00%',0,?5)
-                 ON CONFLICT(symbol) DO UPDATE SET name=excluded.name, category=excluded.category, source=excluded.source",
-                params![sym, name, cat, src, now_date()],
+                "INSERT INTO symbol_pool(symbol,name,category,source,price,chg,is_neg,added_at,in_pool)
+                 VALUES(?1,?2,?3,?4,'—','0.00%',0,?5,?6)
+                 ON CONFLICT(symbol) DO UPDATE SET name=excluded.name, category=excluded.category, source=excluded.source, in_pool=excluded.in_pool",
+                params![sym, name, cat, src, now_date(), in_pool_int],
             )
             .map_err(|_| failure())?;
             load_symbol_pool(db)

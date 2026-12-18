@@ -62,59 +62,59 @@ class CompiledLegoResult {
 }
 
 const legoRegimeOptions = <LegoSlotOption>[
-  LegoSlotOption(id: 'all_weather', label: '全天候运行', desc: '不设趋势滤网，全周期跟踪信号'),
-  LegoSlotOption(id: 'ma60_bull', label: '60日均线多头过滤', desc: '站上 MA60 才开主仓，弱市缩至低仓'),
-  LegoSlotOption(id: 'low_vol_zone', label: '低波动安全区', desc: 'HV20 < 28% 正常建仓，高波自动减半'),
-  LegoSlotOption(id: 'defensive_switch', label: '弱市自动收缩', desc: '跌破 40 日均线自动切换 25% 防守仓'),
+  LegoSlotOption(id: 'all_weather', label: '不挑行情，有信号就买', desc: '不管大盘好坏，只要触发买点就按规则出手'),
+  LegoSlotOption(id: 'ma60_bull', label: '站稳 60 日线才多买', desc: '股价在 60 日均线上才正常买，跌破缩成轻仓'),
+  LegoSlotOption(id: 'low_vol_zone', label: '走势平稳时才重仓', desc: '股价大起大落时自动减半仓，少挨打'),
+  LegoSlotOption(id: 'defensive_switch', label: '走弱自动缩到轻仓', desc: '跌破 40 日均线自动降到 25% 轻仓防守'),
 ];
 
 const legoEntryOptions = <LegoSlotOption>[
-  LegoSlotOption(id: 'mom_20', label: '20日趋势动量突破', desc: '基础行情 · 动量正向且量价顺畅'),
-  LegoSlotOption(id: 'ma_cross', label: '短中期均线多头排列', desc: '基础行情 · 10/30 均线金叉顺势'),
-  LegoSlotOption(id: 'oversold_dip', label: '均线多头超卖低吸', desc: '基础行情 · 中期趋势向上时回踩低吸'),
-  LegoSlotOption(id: 'dividend_guard', label: '低波红利均线守护', desc: '基础行情 · 趋势守护、严控回撤'),
+  LegoSlotOption(id: 'mom_20', label: '近 20 天越走越强买', desc: '免费基础行情 · 价格走强且成交顺畅就跟进'),
+  LegoSlotOption(id: 'ma_cross', label: '短线均线上穿长线买', desc: '免费基础行情 · 10 日线上穿 30 日线顺势买'),
+  LegoSlotOption(id: 'oversold_dip', label: '大势向上时回踩低吸', desc: '免费基础行情 · 中期趋势没坏时逢回调低买'),
+  LegoSlotOption(id: 'dividend_guard', label: '稳健股守着均线拿', desc: '免费基础行情 · 趋势不破就稳稳拿着，少折腾'),
   LegoSlotOption(
     id: 'fin_pit_shield',
-    label: '财报 PIT 现金流排雷',
-    desc: '财务与基本面 · 公告日对齐质量滤网',
+    label: '看真财报避开雷股',
+    desc: '需「财报基本面」· 只用当时已公开财报，不搞马后炮',
     requiredModule: 'financial',
     fallbackId: 'dividend_guard',
   ),
   LegoSlotOption(
     id: 'val_pe_quantile',
-    label: '估值 PE/PB 低分位加权',
-    desc: '估值与因子 · 历史低估分位增强',
+    label: '股价便宜时多买点',
+    desc: '需「贵不贵与波动」· 市盈率/市净率偏低时加仓',
     requiredModule: 'valuation',
     fallbackId: 'oversold_dip',
   ),
   LegoSlotOption(
     id: 'cap_flow_confirm',
-    label: '主力资金流共振确认',
-    desc: '资金与交易 · 量价共振 + net_inflow 扩展字段钩子（缺省回退量价）',
+    label: '主力资金流入确认买',
+    desc: '需「主力资金与两融」· 放量且大资金流入才买',
     requiredModule: 'capital',
     fallbackId: 'ma_cross',
   ),
   LegoSlotOption(
     id: 'res_consensus_up',
-    label: '一致预期上修催化',
-    desc: '一致预期与评级 · 财务 PIT + consensus_eps_rev 扩展字段钩子（缺省回退动量）',
+    label: '机构上调业绩预期买',
+    desc: '需「机构预期与评级」· 机构看好业绩上调时顺势买',
     requiredModule: 'research',
     fallbackId: 'mom_20',
   ),
 ];
 
 const legoSizingOptions = <LegoSlotOption>[
-  LegoSlotOption(id: 'inv_vol', label: '波动率倒数定权 (18%)', desc: '按 20 日波动率自适应缩放目标仓位'),
-  LegoSlotOption(id: 'fixed_80', label: '标准主仓定权 (80%)', desc: '信号触发稳定配置 80% 主仓'),
-  LegoSlotOption(id: 'half_kelly', label: '保守半仓定权 (55%)', desc: '上限 55% 仓位，严格控回撤'),
-  LegoSlotOption(id: 'step_scale', label: '分档渐进建仓', desc: '强信号 85% / 温和信号 45% 平滑切换'),
+  LegoSlotOption(id: 'inv_vol', label: '稳股多买 · 波动大少买', desc: '按近期涨跌幅度自动调仓，波动越剧烈买得越轻'),
+  LegoSlotOption(id: 'fixed_80', label: '看好就买 8 成仓', desc: '触发买点稳定买 8 成仓，留 2 成备用金'),
+  LegoSlotOption(id: 'half_kelly', label: '最多只买半仓 (55%)', desc: '仓位封顶 55%，永远留足现金防突然大跌'),
+  LegoSlotOption(id: 'step_scale', label: '分批慢慢加仓', desc: '信号强买 8.5 成，信号一般只买 4.5 成'),
 ];
 
 const legoExitOptions = <LegoSlotOption>[
-  LegoSlotOption(id: 'sl_8', label: '固定 8% 硬止损', desc: '单波段回撤超 8% 强制降仓离场'),
-  LegoSlotOption(id: 'sl_5', label: '严苛 5% 紧止损', desc: '高敏感回撤护栏，快速截断亏损'),
-  LegoSlotOption(id: 'atr_trail', label: '2.0×波动率追踪止损', desc: '随价格创新高动态上移保护线'),
-  LegoSlotOption(id: 'ma20_exit', label: '跌破 20 日均线离场', desc: '趋势破位无条件收缩防守'),
+  LegoSlotOption(id: 'sl_8', label: '跌超 8% 立刻止损', desc: '从高点回落超 8% 果断降仓保本'),
+  LegoSlotOption(id: 'sl_5', label: '跌超 5% 快速止损', desc: '苗头不对立刻认赔，绝不深套'),
+  LegoSlotOption(id: 'atr_trail', label: '赚了往上移保护线', desc: '股价创新高后自动上移止损线，锁住利润'),
+  LegoSlotOption(id: 'ma20_exit', label: '跌破 20 日线就撤', desc: '短线走势走坏无条件减仓防守'),
 ];
 
 /// 5 张鲜明策略流派原型卡（100% 适配中国 A 股与 ETF 中性研究口径）。
@@ -122,8 +122,8 @@ const builtInArchetypes = <StrategyArchetypeSpec>[
   StrategyArchetypeSpec(
     code: '#P-015',
     icon: '⚡',
-    name: '动量猎手',
-    tagline: '顺势突破 · 快进快出',
+    name: '追涨强趋势',
+    tagline: '走强跟进 · 走弱就撤',
     strategyKind: 'cross_asset_momentum',
     regimeFilter: 'ma60_bull',
     entrySignal: 'mom_20',
@@ -134,8 +134,8 @@ const builtInArchetypes = <StrategyArchetypeSpec>[
   StrategyArchetypeSpec(
     code: '#P-016',
     icon: '🐢',
-    name: '低波龟派',
-    tagline: '回踩低吸 · 严控回撤',
+    name: '回调低吸派',
+    tagline: '跌回均线买 · 少亏稳拿',
     strategyKind: 'mean_reversion',
     regimeFilter: 'low_vol_zone',
     entrySignal: 'oversold_dip',
@@ -146,8 +146,8 @@ const builtInArchetypes = <StrategyArchetypeSpec>[
   StrategyArchetypeSpec(
     code: '#P-018',
     icon: '🛡',
-    name: '红利守卫',
-    tagline: '趋势守护 · 回撤克制',
+    name: '稳健高分红',
+    tagline: '趋势向上拿 · 跌破就减仓',
     strategyKind: 'dividend_defense',
     regimeFilter: 'defensive_switch',
     entrySignal: 'dividend_guard',
@@ -158,28 +158,28 @@ const builtInArchetypes = <StrategyArchetypeSpec>[
   StrategyArchetypeSpec(
     code: '#P-017',
     icon: '🔍',
-    name: '财报排雷侦探',
-    tagline: 'PIT 质选 · 排雷稳持',
+    name: '避雷挑好公司',
+    tagline: '看真实财报 · 避开绩差股',
     strategyKind: 'dividend_defense',
     regimeFilter: 'ma60_bull',
     entrySignal: 'fin_pit_shield',
     sizingMode: 'inv_vol',
     exitRule: 'atr_trail',
     dataTags: ['basic', 'financial'],
-    paidModuleHint: '财务与基本面',
+    paidModuleHint: '财报基本面',
   ),
   StrategyArchetypeSpec(
     code: '#P-019',
     icon: '🌊',
-    name: '筹码资金猎手',
-    tagline: '量价共振 · 资金择时',
+    name: '跟着大资金买',
+    tagline: '资金进场买 · 流出就躲',
     strategyKind: 'cross_asset_momentum',
     regimeFilter: 'all_weather',
     entrySignal: 'cap_flow_confirm',
     sizingMode: 'step_scale',
     exitRule: 'sl_8',
     dataTags: ['basic', 'capital'],
-    paidModuleHint: '资金与交易',
+    paidModuleHint: '主力资金与两融',
   ),
 ];
 

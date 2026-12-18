@@ -19,7 +19,7 @@ use tao::{
     dpi::LogicalSize,
     event::{Event, WindowEvent},
     event_loop::{ControlFlow, EventLoopBuilder},
-    window::{Icon, WindowBuilder},
+    window::{Fullscreen, Icon, WindowBuilder},
 };
 use wry::{NewWindowResponse, WebContext, WebViewBuilder};
 
@@ -62,6 +62,7 @@ enum DesktopEvent {
     BackendReady(String),
     BackendFailed(String),
     FocusWindow,
+    SetFullscreen(bool),
     LoadLocalUrl(String),
     ShutdownRequested,
 }
@@ -247,6 +248,10 @@ pub fn run_desktop(
     lifecycle.set_window_focus_hook(Arc::new(move || {
         let _ = proxy_for_focus.send_event(DesktopEvent::FocusWindow);
     }));
+    let proxy_for_mode = proxy.clone();
+    lifecycle.set_window_mode_hook(Arc::new(move |fullscreen| {
+        let _ = proxy_for_mode.send_event(DesktopEvent::SetFullscreen(fullscreen));
+    }));
 
     let port = address.port();
     let listen_url = format!("http://{address}");
@@ -256,11 +261,12 @@ pub fn run_desktop(
 
     let win_builder = WindowBuilder::new()
         .with_title(format!(
-            "SparkData Studio v{} — 个人开源 AI 量化与投研工作台",
+            "SparkData Studio v{} — 策略验真 · 量化闭环",
             env!("CARGO_PKG_VERSION")
         ))
         .with_inner_size(LogicalSize::new(1440.0, 920.0))
         .with_min_inner_size(LogicalSize::new(1120.0, 720.0))
+        .with_fullscreen(Some(Fullscreen::Borderless(None)))
         .with_window_icon(build_brand_icon());
 
     let window = win_builder
@@ -429,6 +435,13 @@ pub fn run_desktop(
                 window.set_minimized(false);
                 window.set_visible(true);
                 window.set_focus();
+            }
+            Event::UserEvent(DesktopEvent::SetFullscreen(full)) => {
+                window.set_fullscreen(if full {
+                    Some(Fullscreen::Borderless(None))
+                } else {
+                    None
+                });
             }
             Event::UserEvent(DesktopEvent::ShutdownRequested) => {
                 window.set_visible(false);

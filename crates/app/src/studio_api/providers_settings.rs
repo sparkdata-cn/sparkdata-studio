@@ -2,6 +2,8 @@ use super::*;
 
 #[derive(Deserialize)]
 pub(super) struct AddProviderReq {
+    #[serde(default)]
+    #[allow(dead_code)]
     name: String,
     base_url: String,
     model_id: String,
@@ -34,6 +36,109 @@ pub(super) fn validate_provider_base_url(raw: &str) -> Result<(String, bool), Ap
 
 pub(super) const MAX_LLM_PROVIDERS: usize = 8;
 
+/// 当模型被删除时，仅清空已指派给该模型的策略工位与投研岗位（不擅自替用户改绑其他模型）。
+pub(super) fn vacate_assignments_for_deleted_provider(
+    db: &Connection,
+    deleted_name: &str,
+    deleted_model_id: &str,
+) -> Result<Value, AppError> {
+    let mut routes = get_kv(
+        db,
+        "role_routes",
+        json!({
+            "orch_mode": "dual",
+            "writer": "",
+            "reviewer": "",
+            "optimizer": "",
+            "forbid_same_family": true,
+        }),
+    )?;
+    let matches_deleted = |val: &str| -> bool {
+        let v = val.trim();
+        !v.is_empty()
+            && (v.eq_ignore_ascii_case(deleted_name.trim())
+                || v.eq_ignore_ascii_case(deleted_model_id.trim()))
+    };
+    if let Some(obj) = routes.as_object_mut() {
+        for field in ["writer", "reviewer", "optimizer"] {
+            let cur = obj.get(field).and_then(Value::as_str).unwrap_or("");
+            if matches_deleted(cur) {
+                obj.insert(field.into(), Value::String(String::new()));
+            }
+        }
+    }
+    set_kv(db, "role_routes", &routes)?;
+
+    let experts = load_json_rows::<ResearchExpert>(
+        db,
+        "SELECT body_json FROM research_experts ORDER BY sort_order ASC, id ASC",
+    )?;
+    for mut exp in experts {
+        if matches_deleted(&exp.model) {
+            exp.model.clear();
+            let raw = serde_json::to_string(&exp).map_err(|_| failure())?;
+            db.execute(
+                "UPDATE research_experts SET body_json=?2 WHERE id=?1",
+                params![exp.id, raw],
+            )
+            .map_err(|_| failure())?;
+        }
+    }
+    Ok(routes)
+}
+
+/// 当模型卡在「配置」中修改了模型 ID，自动将已指派的策略工位与投研岗位同步更名，保持全站拉齐。
+pub(super) fn rename_assignments_for_provider(
+    db: &Connection,
+    old_name: &str,
+    old_model_id: &str,
+    new_label: &str,
+) -> Result<Value, AppError> {
+    let mut routes = get_kv(
+        db,
+        "role_routes",
+        json!({
+            "orch_mode": "dual",
+            "writer": "",
+            "reviewer": "",
+            "optimizer": "",
+            "forbid_same_family": true,
+        }),
+    )?;
+    let matches_old = |val: &str| -> bool {
+        let v = val.trim();
+        !v.is_empty()
+            && (v.eq_ignore_ascii_case(old_name.trim())
+                || v.eq_ignore_ascii_case(old_model_id.trim()))
+    };
+    if let Some(obj) = routes.as_object_mut() {
+        for field in ["writer", "reviewer", "optimizer"] {
+            let cur = obj.get(field).and_then(Value::as_str).unwrap_or("");
+            if matches_old(cur) {
+                obj.insert(field.into(), Value::String(new_label.to_owned()));
+            }
+        }
+    }
+    set_kv(db, "role_routes", &routes)?;
+
+    let experts = load_json_rows::<ResearchExpert>(
+        db,
+        "SELECT body_json FROM research_experts ORDER BY sort_order ASC, id ASC",
+    )?;
+    for mut exp in experts {
+        if matches_old(&exp.model) {
+            exp.model = new_label.to_owned();
+            let raw = serde_json::to_string(&exp).map_err(|_| failure())?;
+            db.execute(
+                "UPDATE research_experts SET body_json=?2 WHERE id=?1",
+                params![exp.id, raw],
+            )
+            .map_err(|_| failure())?;
+        }
+    }
+    Ok(routes)
+}
+
 pub(super) fn repair_role_routes_for_providers(
     db: &Connection,
     providers: &[LlmProvider],
@@ -42,21 +147,22 @@ pub(super) fn repair_role_routes_for_providers(
         db,
         "role_routes",
         json!({
-            "writer": "DeepSeek-R1",
-            "reviewer": "Gemini 2.5 Pro",
-            "optimizer": "Qwen-Max（通义千问）",
+            "orch_mode": "dual",
+            "writer": "",
+            "reviewer": "",
+            "optimizer": "",
             "forbid_same_family": true,
         }),
     )?;
-    let names: Vec<&str> = providers.iter().map(|p| p.name.as_str()).collect();
-    if let Some(first_name) = names.first().copied()
-        && let Some(obj) = routes.as_object_mut()
-    {
-        for (idx, field) in ["writer", "reviewer", "optimizer"].iter().enumerate() {
-            let cur = obj.get(*field).and_then(Value::as_str).unwrap_or("");
-            if !names.contains(&cur) {
-                let fallback = names.get(idx).copied().unwrap_or(first_name);
-                obj.insert((*field).into(), Value::String(fallback.into()));
+    let names: Vec<String> = providers
+        .iter()
+        .flat_map(|p| [p.name.to_lowercase(), p.model_id.to_lowercase()])
+        .collect();
+    if let Some(obj) = routes.as_object_mut() {
+        for field in ["writer", "reviewer", "optimizer"] {
+            let cur = obj.get(field).and_then(Value::as_str).unwrap_or("").trim();
+            if !cur.is_empty() && !names.iter().any(|n| n == &cur.to_lowercase()) {
+                obj.insert(field.into(), Value::String(String::new()));
             }
         }
     }
@@ -73,23 +179,18 @@ pub(super) fn delete_provider_in_db(
         db,
         "SELECT body_json FROM llm_providers ORDER BY sort_order ASC, id ASC",
     )?;
-    if existing.len() <= 1 {
-        return Err(AppError::bad(
-            "min_provider_required",
-            "至少须保留 1 个 AI 模型网关，无法全部删除",
-        ));
-    }
     let Some(target) = existing.iter().find(|p| p.id == id) else {
         return Err(AppError::bad("not_found", "模型接口不存在"));
     };
     let deleted_name = target.name.clone();
+    let deleted_model_id = target.model_id.clone();
     db.execute("DELETE FROM llm_providers WHERE id=?1", params![id])
         .map_err(|_| failure())?;
     let remaining = load_json_rows::<LlmProvider>(
         db,
         "SELECT body_json FROM llm_providers ORDER BY sort_order ASC, id ASC",
     )?;
-    let routes = repair_role_routes_for_providers(db, &remaining)?;
+    let routes = vacate_assignments_for_deleted_provider(db, &deleted_name, &deleted_model_id)?;
     Ok((remaining, routes, deleted_name))
 }
 
@@ -121,17 +222,12 @@ pub(super) async fn post_provider(
     Json(req): Json<AddProviderReq>,
 ) -> Result<Json<Value>, AppError> {
     let (base_url, local) = validate_provider_base_url(&req.base_url)?;
-    let name = req.name.trim().to_owned();
-    if name.is_empty() || name.chars().count() > 48 {
-        return Err(AppError::bad(
-            "invalid_name",
-            "模型展示名称需为 1 至 48 个字符",
-        ));
-    }
     let model_id = req.model_id.trim().to_owned();
     if model_id.is_empty() || model_id.len() > 120 {
         return Err(AppError::bad("invalid_model_id", "请填写有效的模型 ID"));
     }
+    // 统一约定：用了什么模型 ID，模型卡即显示什么名称
+    let name = model_id.clone();
     let existing_cnt: i64 = store_of(&state)
         .run(|db| {
             ensure_seeded(db)?;
@@ -305,6 +401,9 @@ pub(super) async fn put_provider_credentials(
         })
         .await?;
 
+    let old_name = prov.name.clone();
+    let old_model_id = prov.model_id.clone();
+
     if let Some(ref b) = req.base_url
         && !b.trim().is_empty()
     {
@@ -318,7 +417,10 @@ pub(super) async fn put_provider_credentials(
         if m.trim().len() > 120 || m.chars().any(char::is_control) {
             return Err(AppError::bad("invalid_model_id", "模型 ID 格式无效"));
         }
-        prov.model_id = m.trim().to_owned();
+        let clean_mid = m.trim().to_owned();
+        prov.model_id = clean_mid.clone();
+        // 用了什么模型 ID，模型卡名称同步更新为该模型 ID
+        prov.name = clean_mid;
     }
 
     if req.clear_key || prov.is_local {
@@ -340,7 +442,8 @@ pub(super) async fn put_provider_credentials(
 
     let market_cfg = state.config.has_market_auth();
     let cfg = (*state.config).clone();
-    let (list, experts) = store_of(&state)
+    let new_label = updated_prov.name.clone();
+    let (list, experts, routes) = store_of(&state)
         .run(move |db| {
             ensure_seeded(db)?;
             let raw = serde_json::to_string(&updated_prov).map_err(|_| failure())?;
@@ -349,6 +452,23 @@ pub(super) async fn put_provider_credentials(
                 params![updated_prov.id, raw],
             )
             .map_err(|_| failure())?;
+            let routes = if !new_label.eq_ignore_ascii_case(&old_name)
+                || !new_label.eq_ignore_ascii_case(&old_model_id)
+            {
+                rename_assignments_for_provider(db, &old_name, &old_model_id, &new_label)?
+            } else {
+                get_kv(
+                    db,
+                    "role_routes",
+                    json!({
+                        "orch_mode": "dual",
+                        "writer": "",
+                        "reviewer": "",
+                        "optimizer": "",
+                        "forbid_same_family": true
+                    }),
+                )?
+            };
             let mut prs = load_json_rows::<LlmProvider>(
                 db,
                 "SELECT body_json FROM llm_providers ORDER BY sort_order ASC, id ASC",
@@ -360,10 +480,14 @@ pub(super) async fn put_provider_credentials(
                 "SELECT body_json FROM research_experts ORDER BY sort_order ASC, id ASC",
             )?;
             let annotated = annotate_experts_with_hub_and_providers(&exps, &hub, &prs);
-            Ok((prs, annotated))
+            Ok((prs, annotated, routes))
         })
         .await?;
-    Ok(Json(json!({ "providers": list, "experts": experts })))
+    Ok(Json(json!({
+        "providers": list,
+        "experts": experts,
+        "role_routes": routes,
+    })))
 }
 
 pub(super) async fn ping_provider(
@@ -710,15 +834,54 @@ pub(super) async fn post_preferences(
     } else {
         "cn"
     };
-    let val = json!({ "theme": theme, "pnl_scheme": pnl });
-    let copy = val.clone();
-    store_of(&state)
+    let onboarding_dismissed = req.onboarding_dismissed;
+    let journey_completed = req.journey_completed;
+    let collab_mode = req.collab_mode.and_then(|m| match m.trim() {
+        "ai_full" | "ai_assist" | "manual" => Some(m.trim().to_owned()),
+        _ => None,
+    });
+    let window_mode = req.window_mode.and_then(|m| match m.trim() {
+        "fullscreen" | "windowed" => Some(m.trim().to_owned()),
+        _ => None,
+    });
+    let saved = store_of(&state)
         .run(move |db| {
             ensure_seeded(db)?;
-            set_kv(db, "preferences", &copy)
+            let mut merged = get_kv(
+                db,
+                "preferences",
+                json!({
+                    "theme": "dark",
+                    "pnl_scheme": "cn",
+                    "journey_completed": false,
+                    "collab_mode": "ai_full",
+                    "window_mode": "fullscreen"
+                }),
+            )?;
+            if !merged.is_object() {
+                merged = json!({});
+            }
+            if let Some(obj) = merged.as_object_mut() {
+                obj.insert("theme".into(), json!(theme));
+                obj.insert("pnl_scheme".into(), json!(pnl));
+                if let Some(v) = onboarding_dismissed {
+                    obj.insert("onboarding_dismissed".into(), json!(v));
+                }
+                if let Some(v) = journey_completed {
+                    obj.insert("journey_completed".into(), json!(v));
+                }
+                if let Some(v) = collab_mode {
+                    obj.insert("collab_mode".into(), json!(v));
+                }
+                if let Some(v) = window_mode {
+                    obj.insert("window_mode".into(), json!(v));
+                }
+            }
+            set_kv(db, "preferences", &merged)?;
+            Ok(merged)
         })
         .await?;
-    Ok(Json(val))
+    Ok(Json(saved))
 }
 
 #[derive(Deserialize)]

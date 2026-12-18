@@ -409,6 +409,46 @@ class StudioSessionLease {
       } catch (_) {}
     }
   }
+
+  /// 查询当前浏览器文档是否处于全屏状态。
+  bool isBrowserFullscreen() {
+    try {
+      final doc = globalContext.getProperty<JSObject?>('document'.toJS);
+      if (doc == null) return false;
+      final el = doc.getProperty<JSAny?>('fullscreenElement'.toJS);
+      return el != null && !el.isUndefinedOrNull;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 在用户手势中尝试进入浏览器原生全屏（被策略拦截或不支持时静默跳过）。
+  void requestBrowserFullscreen() {
+    if (_stopped || isNativeDesktopWindow()) return;
+    try {
+      final doc = globalContext.getProperty<JSObject?>('document'.toJS);
+      final root = doc?.getProperty<JSObject?>('documentElement'.toJS);
+      if (root == null) return;
+      final promise = root.callMethod<JSObject?>('requestFullscreen'.toJS);
+      if (promise != null && promise.hasProperty('catch'.toJS).toDart) {
+        promise.callMethod<JSAny?>('catch'.toJS, ((JSAny? _) {}).toJS);
+      }
+    } catch (_) {}
+  }
+
+  /// 退出浏览器原生全屏（未处于全屏时静默跳过）。
+  void exitBrowserFullscreen() {
+    if (_stopped || isNativeDesktopWindow()) return;
+    try {
+      if (!isBrowserFullscreen()) return;
+      final doc = globalContext.getProperty<JSObject?>('document'.toJS);
+      if (doc == null) return;
+      final promise = doc.callMethod<JSObject?>('exitFullscreen'.toJS);
+      if (promise != null && promise.hasProperty('catch'.toJS).toDart) {
+        promise.callMethod<JSAny?>('catch'.toJS, ((JSAny? _) {}).toJS);
+      }
+    } catch (_) {}
+  }
 }
 
 StudioSessionLease createSessionLease() => StudioSessionLease();

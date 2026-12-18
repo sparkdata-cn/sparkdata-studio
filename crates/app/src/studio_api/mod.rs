@@ -63,13 +63,14 @@ pub fn ensure_seeded(db: &mut Connection) -> Result<(), AppError> {
         migrate_v5_experts_if_needed(db)?;
         migrate_v6_seed_tiers_if_needed(db)?;
         migrate_v7_builtin_examples_if_needed(db)?;
+        migrate_v8_capital_1m_and_public_pool_if_needed(db)?;
         return Ok(());
     }
 
     let ts = now_iso();
     for item in default_symbol_pool() {
         db.execute(
-            "INSERT OR IGNORE INTO symbol_pool(symbol,name,category,source,price,chg,is_neg,added_at,price_basis,price_as_of) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+            "INSERT OR IGNORE INTO symbol_pool(symbol,name,category,source,price,chg,is_neg,added_at,price_basis,price_as_of,in_pool) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
             params![
                 item.symbol,
                 item.name,
@@ -80,7 +81,8 @@ pub fn ensure_seeded(db: &mut Connection) -> Result<(), AppError> {
                 i32::from(item.is_neg),
                 item.added_at,
                 item.price_basis,
-                item.price_as_of
+                item.price_as_of,
+                i32::from(item.in_pool)
             ],
         )
         .map_err(|_| failure())?;
@@ -153,22 +155,27 @@ pub fn ensure_seeded(db: &mut Connection) -> Result<(), AppError> {
     let kv_defaults = [
         (
             "preferences",
-            json!({ "theme": "light", "pnl_scheme": "cn" }).to_string(),
+            json!({ "theme": "dark", "pnl_scheme": "cn" }).to_string(),
         ),
         ("risk_gear_id", json!("balanced").to_string()),
         (
             "role_routes",
             json!({
-                "writer": "DeepSeek-R1",
-                "reviewer": "Gemini 2.5 Pro",
+                "orch_mode": "dual",
+                "writer": "",
+                "reviewer": "",
+                "optimizer": "",
                 "forbid_same_family": true,
                 "monthly_budget_yuan": 200.0,
                 "used_yuan": 0.0
             })
             .to_string(),
         ),
-        ("shadow_cash_yuan", json!(100_000.0).to_string()),
-        ("shadow_initial_capital_yuan", json!(100_000.0).to_string()),
+        ("shadow_cash_yuan", json!(1_000_000.0).to_string()),
+        (
+            "shadow_initial_capital_yuan",
+            json!(1_000_000.0).to_string(),
+        ),
         ("enabled_hub_modules", json!(["basic"]).to_string()),
         (
             "data_hub_sync",
@@ -191,6 +198,7 @@ pub fn ensure_seeded(db: &mut Connection) -> Result<(), AppError> {
         ("seeded_v5_experts", json!(true).to_string()),
         ("seeded_v6_tiers", json!(true).to_string()),
         ("seeded_v7_examples", json!(true).to_string()),
+        ("seeded_v8_capital_1m_pool", json!(true).to_string()),
     ];
     for (k, v) in kv_defaults {
         db.execute(
@@ -319,6 +327,33 @@ fn migrate_v7_builtin_examples_if_needed(db: &mut Connection) -> Result<(), AppE
         }
     }
     set_kv(db, "seeded_v7_examples", &json!(true))?;
+    Ok(())
+}
+
+/// 幂等平滑迁移旧本地库：将未动用过的 10 万初始模拟金升级为固定 100 万元，并确保交易铁律同步锁定 100 万元。
+fn migrate_v8_capital_1m_and_public_pool_if_needed(db: &mut Connection) -> Result<(), AppError> {
+    let done: Option<String> = db
+        .query_row(
+            "SELECT value_json FROM studio_kv WHERE key='seeded_v8_capital_1m_pool'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|_| failure())?;
+    if done.is_some() {
+        return Ok(());
+    }
+    let pos_cnt: i64 = db
+        .query_row("SELECT COUNT(*) FROM shadow_positions", [], |r| r.get(0))
+        .unwrap_or(0);
+    let ord_cnt: i64 = db
+        .query_row("SELECT COUNT(*) FROM shadow_orders", [], |r| r.get(0))
+        .unwrap_or(0);
+    if pos_cnt == 0 && ord_cnt == 0 {
+        set_kv(db, "shadow_initial_capital_yuan", &json!(1_000_000.0))?;
+        set_kv(db, "shadow_cash_yuan", &json!(1_000_000.0))?;
+    }
+    set_kv(db, "seeded_v8_capital_1m_pool", &json!(true))?;
     Ok(())
 }
 
@@ -552,7 +587,7 @@ fn set_kv(db: &Connection, key: &str, val: &Value) -> Result<(), AppError> {
 
 fn load_symbol_pool(db: &Connection) -> Result<Vec<SymbolPoolItem>, AppError> {
     let mut stmt = db
-        .prepare("SELECT symbol,name,category,source,price,chg,is_neg,added_at,price_basis,price_as_of FROM symbol_pool ORDER BY added_at DESC, symbol ASC")
+        .prepare("SELECT symbol,name,category,source,price,chg,is_neg,added_at,price_basis,price_as_of,COALESCE(in_pool,1) FROM symbol_pool ORDER BY added_at DESC, symbol ASC")
         .map_err(|_| failure())?;
     let rows = stmt
         .query_map([], |r| {
@@ -567,6 +602,7 @@ fn load_symbol_pool(db: &Connection) -> Result<Vec<SymbolPoolItem>, AppError> {
                 added_at: r.get(7)?,
                 price_basis: r.get::<_, String>(8).unwrap_or_default(),
                 price_as_of: r.get::<_, String>(9).unwrap_or_default(),
+                in_pool: r.get::<_, i32>(10).unwrap_or(1) != 0,
             })
         })
         .map_err(|_| failure())?
@@ -1028,11 +1064,7 @@ fn build_bootstrap_snapshot(
     data_dir_display: &str,
 ) -> Result<Value, AppError> {
     ensure_seeded(db)?;
-    let preferences = get_kv(
-        db,
-        "preferences",
-        json!({"theme":"light","pnl_scheme":"cn"}),
-    )?;
+    let preferences = get_kv(db, "preferences", json!({"theme":"dark","pnl_scheme":"cn"}))?;
     let symbol_pool = load_symbol_pool(db)?;
     let market_profiles: Vec<MarketProfile> = load_json_rows(
         db,
@@ -1666,6 +1698,49 @@ async fn post_system_focus(State(state): State<AppState>) -> Result<Json<Value>,
     })))
 }
 
+#[derive(Deserialize)]
+struct WindowModeReq {
+    fullscreen: bool,
+}
+
+/// `POST /api/v2/system/window-mode`：全屏 / 窗口化模式切换（原生桌面窗体即时响应，并同步记录偏好）。
+async fn post_system_window_mode(
+    State(state): State<AppState>,
+    Json(req): Json<WindowModeReq>,
+) -> Result<Json<Value>, AppError> {
+    let applied_native = state.lifecycle.trigger_window_mode(req.fullscreen);
+    let mode_str = if req.fullscreen {
+        "fullscreen"
+    } else {
+        "windowed"
+    };
+    let _ = store_of(&state)
+        .run(move |db| {
+            ensure_seeded(db)?;
+            let mut prefs = get_kv(
+                db,
+                "preferences",
+                json!({
+                    "theme": "dark",
+                    "pnl_scheme": "cn",
+                    "journey_completed": false,
+                    "collab_mode": "ai_full",
+                    "window_mode": "fullscreen"
+                }),
+            )?;
+            if let Some(obj) = prefs.as_object_mut() {
+                obj.insert("window_mode".into(), json!(mode_str));
+            }
+            set_kv(db, "preferences", &prefs)
+        })
+        .await;
+    Ok(Json(json!({
+        "ok": true,
+        "fullscreen": req.fullscreen,
+        "applied_native": applied_native
+    })))
+}
+
 pub fn routes() -> Router<ServerState> {
     Router::new()
         .route("/api/v2/bootstrap", get(get_bootstrap))
@@ -1882,6 +1957,7 @@ pub fn routes() -> Router<ServerState> {
         )
         .route("/api/v2/system/shutdown", post(post_system_shutdown))
         .route("/api/v2/system/focus", post(post_system_focus))
+        .route("/api/v2/system/window-mode", post(post_system_window_mode))
 }
 
 #[cfg(test)]
@@ -1898,8 +1974,10 @@ mod tests {
             .await
             .expect("bootstrap");
 
-        assert_eq!(snap["preferences"]["theme"], "light");
-        assert_eq!(snap["symbol_pool"].as_array().unwrap().len(), 6);
+        assert_eq!(snap["preferences"]["theme"], "dark");
+        assert_eq!(snap["symbol_pool"].as_array().unwrap().len(), 8);
+        assert_eq!(snap["constitution"]["capital_yuan"], 1_000_000.0);
+        assert_eq!(snap["execution"]["total_equity_yuan"], 1_000_000.0);
         assert_eq!(snap["strategies"].as_array().unwrap().len(), 6);
         assert_eq!(snap["default_gates"].as_array().unwrap().len(), 6);
         // 5 位原料绑定专家：免 Key 模式下仅「量价与技术分析师(basic)」唤醒，其余 4 位休眠待解锁
@@ -2534,34 +2612,40 @@ def generate_weights(universe_bars, params):
     async fn provider_crud_enforces_1_to_8_bounds_and_resets_defaults() {
         let dir = std::env::temp_dir().join(format!("sd_prov_bounds_{}", Uuid::new_v4().simple()));
         let store = Store::open(&dir).expect("open store");
-        // 默认 4 个，删到 1 个后禁止继续删除，且角色路由自动重指向剩余模型
+        // 默认 2 张卡（deepseek-reasoner / qwen-max），支持全部删除并自动清空已指派工位
         let (list, routes, deleted) = store
             .run(|db| {
+                ensure_seeded(db)?;
+                set_kv(
+                    db,
+                    "role_routes",
+                    &json!({
+                        "orch_mode": "dual",
+                        "writer": "deepseek-reasoner",
+                        "reviewer": "qwen-max",
+                        "optimizer": ""
+                    }),
+                )?;
                 let _ = delete_provider_in_db(db, "deepseek")?;
-                let _ = delete_provider_in_db(db, "gemini")?;
                 delete_provider_in_db(db, "qwen")
             })
             .await
-            .expect("delete down to 1");
-        assert_eq!(deleted, "Qwen-Max（通义千问）");
-        assert_eq!(list.len(), 1);
-        assert_eq!(list[0].id, "ollama");
-        assert_eq!(routes["writer"], "Ollama 本地零费用");
+            .expect("delete both defaults");
+        assert_eq!(deleted, "qwen-max");
+        assert!(list.is_empty());
+        assert_eq!(routes["writer"], "");
+        assert_eq!(routes["reviewer"], "");
 
-        // 尝试删除最后 1 个模型必须报错
-        let err = store
-            .run(|db| delete_provider_in_db(db, "ollama"))
-            .await
-            .unwrap_err();
-        assert_eq!(err.code, "min_provider_required");
-
-        // 一键恢复默认应恢复 4 个内置模型并校准路由
+        // 一键恢复默认应恢复 2 张内置模型卡
         let (restored, restored_routes) = store
             .run(reset_providers_in_db)
             .await
             .expect("reset providers");
-        assert_eq!(restored.len(), 4);
+        assert_eq!(restored.len(), 2);
         assert_eq!(restored[0].id, "deepseek");
+        assert_eq!(restored[0].name, "deepseek-reasoner");
+        assert_eq!(restored[1].id, "qwen");
+        assert_eq!(restored[1].name, "qwen-max");
         assert!(restored_routes["writer"].as_str().is_some());
     }
 
@@ -2875,6 +2959,10 @@ def generate_weights(universe_bars, params):
             .await
             .unwrap();
         let mut experts = default_research_experts();
+        // 默认工位为空，模拟用户将 qwen-max 拖入 e_cap 岗位
+        if let Some(cap) = experts.iter_mut().find(|e| e.id == "e_cap") {
+            cap.model = "qwen-max".into();
+        }
         experts.push(ResearchExpert {
             id: "e_dual".into(),
             name: "异构首席裁判".into(),
@@ -2889,8 +2977,8 @@ def generate_weights(universe_bars, params):
         let ann_untested = annotate_experts_with_hub_and_providers(&experts, &hub_all, &provs);
         let qwen_exp = ann_untested
             .iter()
-            .find(|e| e["model"] == "Qwen-Max")
-            .expect("Qwen-Max expert");
+            .find(|e| e["id"] == "e_cap")
+            .expect("qwen-max expert");
         assert_eq!(qwen_exp["provider_id"], "qwen");
         assert_eq!(qwen_exp["model_status"], "untested");
         assert_eq!(qwen_exp["ready_for_live_debate"], false);
@@ -3958,15 +4046,16 @@ def generate_weights(universe_bars, params):
             .await
             .unwrap();
 
-        // 在交易宪法中将单票仓位上限设为 18%
-        let _ = put_constitution(
+        // 在交易宪法中将单票仓位上限设为 18%（初始模拟资金强制锁定 100 万元，不允许改小）
+        let Json(saved_c) = put_constitution(
             State(state.clone()),
             Json(json!({"capital_yuan": 100000.0, "single_position_cap_pct": 18.0})),
         )
         .await
         .unwrap();
+        assert_eq!(saved_c["capital_yuan"], 1_000_000.0);
 
-        // 激活绑定 XSHG:600036 的 div_v1 并设配额 50%（经宪法 18% 裁顶后市值不得超过 18,000 元）
+        // 激活绑定 XSHG:600036 的 div_v1 并设配额 50%（经宪法 18% 裁顶后市值不得超过 180,000 元）
         let _ = toggle_strategy(State(state.clone()), Path("div_v1".into()))
             .await
             .unwrap();
@@ -3984,7 +4073,7 @@ def generate_weights(universe_bars, params):
         assert!(shares >= 100 && shares % 100 == 0);
         let mv = shares as f64 * pos["last_price"].as_f64().unwrap();
         assert!(
-            mv <= 18_000.0 + 1e-6,
+            mv <= 180_000.0 + 1e-6,
             "单票市值 {mv} 必须遵守交易宪法 18% 上限"
         );
 
@@ -4085,7 +4174,7 @@ def generate_weights(universe_bars, params):
             .await
             .unwrap();
         let c = &snap["constitution"];
-        assert_eq!(c["capital_yuan"], 100_000.0);
+        assert_eq!(c["capital_yuan"], 1_000_000.0);
         assert_eq!(c["max_drawdown_limit_pct"], -12.0);
         assert_eq!(c["single_trade_stop_pct"], -6.0);
         assert_eq!(c["single_position_cap_pct"], 25.0);
@@ -4110,7 +4199,7 @@ def generate_weights(universe_bars, params):
         )
         .await
         .unwrap();
-        assert_eq!(put_res["constitution"]["capital_yuan"], 260_000.0);
+        assert_eq!(put_res["constitution"]["capital_yuan"], 1_000_000.0);
         assert_eq!(put_res["constitution"]["ban_bse"], true);
 
         let bl_req: AddBlacklistReq = serde_json::from_value(json!({
@@ -4173,7 +4262,7 @@ def generate_weights(universe_bars, params):
         );
 
         let Json(reloaded) = get_constitution(State(state)).await.unwrap();
-        assert_eq!(reloaded["constitution"]["capital_yuan"], 260_000.0);
+        assert_eq!(reloaded["constitution"]["capital_yuan"], 1_000_000.0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -4301,7 +4390,7 @@ def generate_weights(universe_bars, params):
         let Json(v_def) = post_backtest(State(state.clone()), Json(req_default))
             .await
             .unwrap();
-        assert_eq!(v_def["initial_capital_yuan"], 180_000.0);
+        assert_eq!(v_def["initial_capital_yuan"], 1_000_000.0);
 
         let req_override: BacktestReq = serde_json::from_value(json!({
             "symbol": "XSHG:600036",

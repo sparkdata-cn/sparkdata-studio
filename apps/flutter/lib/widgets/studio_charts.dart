@@ -43,7 +43,7 @@ class _LineCurveChartState extends State<LineCurveChart> {
           border: Border.all(color: p.borderSubtle),
         ),
         child: Text(
-          '— · 暂无真实历史回测净值曲线（运行回测后自动呈现）',
+          '— · 还没跑过历史测算（跑一次验真后自动画出收益曲线）',
           textAlign: TextAlign.center,
           style: TextStyle(fontSize: 11.8, color: p.textMuted),
         ),
@@ -508,12 +508,12 @@ class Regime90Chart extends StatelessWidget {
               Icon(Icons.show_chart_rounded, size: 24, color: p.textMuted),
               const SizedBox(height: 6),
               Text(
-                '尚未采集 90 日基准行情与影子净值',
+                '还没有 90 天行情和模拟盘收益记录',
                 style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: p.textSecondary),
               ),
               const SizedBox(height: 5),
               Text(
-                '同步行情或推进首日孵化后自动绘制曲线',
+                '去更新一次行情，或开跑模拟盘后自动画曲线',
                 textAlign: TextAlign.center,
                 style: TextStyle(fontSize: 12, color: p.textMuted, height: 1.4),
               ),
@@ -530,7 +530,7 @@ class Regime90Chart extends StatelessWidget {
                       border: Border.all(color: p.emeraldLine),
                     ),
                     child: Text(
-                      '前往数据枢纽同步行情 ›',
+                      '去行情数据包更新 ›',
                       style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.emerald),
                     ),
                   ),
@@ -546,15 +546,15 @@ class Regime90Chart extends StatelessWidget {
     final refVals = hasEq ? (hasBench ? benchmark : const <double>[]) : const <double>[];
     final primaryColor = hasEq ? lineColor : p.cyan;
     final regimeHint = switch (regimeCode) {
-      'bull' => '多头趋势（当前）',
-      'bear' => '弱市防守（当前）',
-      'volatile' => '高波震荡（当前）',
-      'sideways' => '低波盘整（当前）',
-      _ => '实时追踪中',
+      'bull' => '偏强上涨（当前）',
+      'bear' => '偏弱防守（当前）',
+      'volatile' => '大起大落（当前）',
+      'sideways' => '横盘震荡（当前）',
+      _ => '实时跟踪中',
     };
     final legendText = hasEq
-        ? '实线：影子盘净值 · 虚线：基准参考'
-        : '真实基准走势（${benchmarkSymbol.isEmpty ? '已同步行情' : benchmarkSymbol} · 影子盘 0/30 日待推进）';
+        ? '实线：模拟盘收益 · 虚线：对比股走势'
+        : '参考股走势（${benchmarkSymbol.isEmpty ? '已更新行情' : benchmarkSymbol} · 模拟盘 0/30 天）';
 
     return Column(
       children: [
@@ -756,7 +756,7 @@ class ResearchZoneChart extends StatelessWidget {
             ),
             const SizedBox(height: 4),
             Text(
-              '待采数 · 点击「启动投研」拉取历史日线与支撑压力',
+              '还没拉行情 · 点击上方「开始研究」自动加载近 90 天走势',
               textAlign: TextAlign.center,
               style: TextStyle(fontSize: 12, color: p.textMuted),
             ),

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import '../api.dart';
 import '../state/studio_store.dart';
 import '../theme/studio_theme.dart';
+import '../widgets/manual_ai_helper_dialog.dart';
 import '../widgets/share_card_exporter.dart';
 import '../widgets/strategy_lego_compiler.dart';
 import '../widgets/studio_charts.dart';
@@ -88,21 +89,16 @@ class _ChatEntry {
 }
 
 class _AiLabPageState extends State<AiLabPage> with TickerProviderStateMixin {
-  String _orchMode = 'multi'; // single | dual | multi
   String _dnaMode = 'lego'; // lego | prompt
   int _activePreset = 2; // 默认「🛡 红利守卫」
   int _nextDnaSeq = 20;
-  String _writerModel = 'DeepSeek-R1';
-  String _auditModel = 'Gemini 2.5 Pro';
-  String _optModel = 'Qwen-Max';
   // 默认对准公开免 Key 示例标的池（贵州茅台），零 Key 冷启动首次实测即可直接拉取真实日线
   String _selectedSymbol = 'XSHG:600519';
   String _strategyKind = 'dividend_defense';
   int _defaultLookback = 20;
   double _defaultStopLoss = 0.06;
 
-  // 顶部 4 步导流定位锚点（点击步骤条平滑滚动定位）
-  final _stepKey1 = GlobalKey();
+  // 定位锚点（仅用于平滑滚到验真区）
   final _stepKey2 = GlobalKey();
   final _stepKey3 = GlobalKey();
   final _stepKey4 = GlobalKey();
@@ -121,11 +117,11 @@ class _AiLabPageState extends State<AiLabPage> with TickerProviderStateMixin {
   bool _lastRunSssCapped = false;
   String? _lastFailedGateId;
   String? _lastDefeatSummary;
-  String _boundedStatusLine = '就绪 · 点击启动有界研发（后台持久执行）';
+  String _boundedStatusLine = '准备就绪 · 点击「启动策略生成」按 A 股真实行情跑完 6 项过关检查';
   String? _syncedJobId;
   int _syncedEventCount = 0;
   int _syncedOutcomeRound = 0;
-  final Set<int> _expandedDiffIndices = {};
+  // ignore: unused_field
   List<JsonMap> _latestCodeDiff = const [];
 
   // 数据原料消融 A/B 对比面板状态（默认折叠，独立运行绝不污染 lastBacktest 与编辑框）
@@ -165,8 +161,11 @@ def generate_signals(bars, params):
     return signals
 ''';
 
-  final _hcNameCtrl = TextEditingController(text: '手搓均线守卫 v1');
+  final _hcNameCtrl = TextEditingController(text: '均线守卫策略 v1');
   late final TextEditingController _hcCodeCtrl;
+  final FocusNode _hcCodeFocusNode = FocusNode();
+  bool _hcCodeUnlocked = false;
+  bool _hcCodeWasFocused = false;
   int _hcLookback = 20;
   double _hcStopLoss = 0.08;
   bool _hcAutoMint = true;
@@ -223,6 +222,9 @@ def generate_weights(universe_bars, params):
   bool _pfSearching = false;
   final _pfNameCtrl = TextEditingController(text: '宽基红利黄金 ETF 轮动 v1');
   late final TextEditingController _pfCodeCtrl;
+  final FocusNode _pfCodeFocusNode = FocusNode();
+  bool _pfCodeUnlocked = false;
+  bool _pfCodeWasFocused = false;
   int _pfLookback = 20;
   int _pfTopK = 2;
   int _pfRebalDays = 5;
@@ -233,11 +235,12 @@ def generate_weights(universe_bars, params):
   int _pfRevealNonce = 0;
 
   late final AnimationController _beamCtrl;
+  late final AnimationController _idleCableCtrl;
   late final AnimationController _celebrateCtrl;
   late final AnimationController _shakeCtrl;
 
   final _chatCtrl = TextEditingController();
-  final _nameCtrl = TextEditingController(text: '红利守卫 v2');
+  final _nameCtrl = TextEditingController(text: '稳健高分红策略 v1');
   late final TextEditingController _codeCtrl;
 
   late final List<_PromptDnaItem> _dnaList = builtInArchetypes
@@ -275,28 +278,37 @@ def generate_weights(universe_bars, params):
   final List<_ChatEntry> _chatLog = [
     _ChatEntry(
       role: 'user',
-      text: '按积木原型编译 Python 策略，验证回撤与 DSR。',
+      text: '按上面选好的买卖条件生成策略，并按 A 股真实行情检查抗跌与稳定性。',
     ),
   ];
+
+  String _lastCollabMode = '';
 
   @override
   void initState() {
     super.initState();
-    _beamCtrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 580));
+    _lastCollabMode = widget.store.collabMode;
+    _beamCtrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 620));
+    _idleCableCtrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 5200))..repeat();
     _celebrateCtrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 1450));
     _shakeCtrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 380));
     _codeCtrl = TextEditingController();
     _hcCodeCtrl = TextEditingController(text: _handcraftTemplate);
     _pfCodeCtrl = TextEditingController(text: _portfolioTemplate);
+    _hcCodeFocusNode.addListener(_onHcCodeFocusChange);
+    _pfCodeFocusNode.addListener(_onPfCodeFocusChange);
     if (!widget.store.marketConfigured) {
       _selectedSymbol = 'XSHG:600519';
       _pfSelectedSymbols
         ..clear()
-        ..addAll(const ['XSHG:600519', 'XSHG:600036', 'XSHG:600900']);
+        ..addAll(const ['XSHG:600519', 'XSHG:600036', 'XSHE:300750']);
       _pfNameCtrl.text = '白名单蓝筹红利轮动 v1';
     }
     _hydrateSavedPromptTemplates();
     _syncAllArchetypePrompts();
+    if (widget.store.collabMode == 'manual' && widget.store.pendingLabMode == null) {
+      _dnaMode = 'handcraft';
+    }
     _compileCurrentLego(updateCode: true);
     _consumePendingLabTransfer();
     _bindStoreCallbacks();
@@ -409,10 +421,48 @@ def generate_weights(universe_bars, params):
       _hcError = null;
       s.pendingLabCode = null;
     }
+    if (s.pendingLabArchetypeIndex != null) {
+      final idx = s.pendingLabArchetypeIndex!.clamp(0, _dnaList.length - 1);
+      s.pendingLabArchetypeIndex = null;
+      _activePreset = idx;
+      final item = _dnaList[idx];
+      _strategyKind = item.strategyKind;
+      _nameCtrl.text = item.isCustom ? item.name : '${item.name} v1';
+      if (!item.isCustom) {
+        _compileCurrentLego(updateCode: true);
+      }
+    }
     if (s.pendingLabMode != null && s.pendingLabMode!.isNotEmpty) {
       final rawMode = s.pendingLabMode!;
       _dnaMode = (rawMode == 'ai' || rawMode == 'lego') ? 'lego' : rawMode;
       s.pendingLabMode = null;
+    }
+    final shouldAutoRun = s.pendingLabAutoRun;
+    if (shouldAutoRun) {
+      s.pendingLabAutoRun = false;
+    }
+    if (s.pendingLabFocusCode) {
+      s.pendingLabFocusCode = false;
+      _dnaMode = 'handcraft';
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _scrollToStep(_stepKey2);
+        if (!_hcCodeLocked) {
+          _hcCodeFocusNode.requestFocus();
+          if (_hcCodeCtrl.text == _handcraftTemplate) {
+            _hcCodeCtrl.selection = TextSelection(baseOffset: 0, extentOffset: _hcCodeCtrl.text.length);
+          }
+        }
+        if (shouldAutoRun) {
+          _runHandcraftEvaluate(widget.store);
+        }
+      });
+    } else if (shouldAutoRun) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _scrollToStep(_stepKey3);
+        _dispatchPrimaryRun();
+      });
     }
   }
 
@@ -499,8 +549,33 @@ def generate_weights(universe_bars, params):
       oldWidget.store.removeListener(_syncFromActiveBoundedJob);
       widget.store.addListener(_syncFromActiveBoundedJob);
     }
+    _syncCollabModeChange();
     _consumePendingLabTransfer();
     _bindStoreCallbacks();
+  }
+
+  void _syncCollabModeChange() {
+    final cur = widget.store.collabMode;
+    if (cur == _lastCollabMode) return;
+    _lastCollabMode = cur;
+    if (cur == 'ai_full') {
+      _hcCodeUnlocked = false;
+      _hcCodeWasFocused = false;
+      _pfCodeUnlocked = false;
+      _pfCodeWasFocused = false;
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final reduce = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    if (reduce) {
+      if (_idleCableCtrl.isAnimating) _idleCableCtrl.stop();
+      if (_beamCtrl.isAnimating) _beamCtrl.stop();
+    } else {
+      if (!_idleCableCtrl.isAnimating) _idleCableCtrl.repeat();
+    }
   }
 
   @override
@@ -514,6 +589,7 @@ def generate_weights(universe_bars, params):
       widget.store.onStartBoundedResearch = null;
     }
     _beamCtrl.dispose();
+    _idleCableCtrl.dispose();
     _celebrateCtrl.dispose();
     _shakeCtrl.dispose();
     _chatCtrl.dispose();
@@ -521,8 +597,12 @@ def generate_weights(universe_bars, params):
     _codeCtrl.dispose();
     _hcNameCtrl.dispose();
     _hcCodeCtrl.dispose();
+    _hcCodeFocusNode.removeListener(_onHcCodeFocusChange);
+    _hcCodeFocusNode.dispose();
     _pfNameCtrl.dispose();
     _pfCodeCtrl.dispose();
+    _pfCodeFocusNode.removeListener(_onPfCodeFocusChange);
+    _pfCodeFocusNode.dispose();
     _pfSearchCtrl.dispose();
     _btStartCtrl.dispose();
     _btEndCtrl.dispose();
@@ -568,24 +648,29 @@ def generate_weights(universe_bars, params):
     return models.isNotEmpty ? models.first : fallbackHint;
   }
 
+  String get _orchMode {
+    final saved = '${widget.store.roleRoutes['orch_mode'] ?? 'dual'}'.trim();
+    return (saved == 'single' || saved == 'dual' || saved == 'multi') ? saved : 'dual';
+  }
+
   String get _effectiveWriter => _resolveModelName(
         widget.store,
         widget.store.roleRoutes['writer']?.toString(),
-        _writerModel,
+        '',
         'DeepSeek',
       );
 
   String get _effectiveAudit => _resolveModelName(
         widget.store,
         widget.store.roleRoutes['reviewer']?.toString(),
-        _auditModel,
+        '',
         'Qwen',
       );
 
   String get _effectiveOpt => _resolveModelName(
         widget.store,
         widget.store.roleRoutes['optimizer']?.toString(),
-        _optModel,
+        '',
         'Qwen',
       );
 
@@ -649,16 +734,17 @@ def generate_weights(universe_bars, params):
       _codeCtrl.text = codeFromJob;
     }
 
+    final hasNewRoundOutcome = job['last_outcome'] is JsonMap && curRound > _syncedOutcomeRound;
+    final outcome = job['last_outcome'] is JsonMap ? job['last_outcome'] as JsonMap : null;
+    final allPassed = outcome?['all_gates_passed'] == true;
+    final hasBlockedGate = !running && outcome != null && !allPassed;
+
     final reduceAnim = mounted ? (MediaQuery.maybeDisableAnimationsOf(context) ?? false) : false;
-    if (running && !reduceAnim) {
+    if ((running || hasBlockedGate) && !reduceAnim) {
       if (!_beamCtrl.isAnimating) _beamCtrl.repeat();
     } else {
       if (_beamCtrl.isAnimating) _beamCtrl.stop();
     }
-
-    final hasNewRoundOutcome = job['last_outcome'] is JsonMap && curRound > _syncedOutcomeRound;
-    final outcome = job['last_outcome'] is JsonMap ? job['last_outcome'] as JsonMap : null;
-    final allPassed = outcome?['all_gates_passed'] == true;
 
     if (hasNewRoundOutcome) {
       _syncedOutcomeRound = curRound;
@@ -736,21 +822,22 @@ def generate_weights(universe_bars, params):
     }
 
     final baseName = _nameCtrl.text.trim().isEmpty ? _currentDna.name : _nameCtrl.text.trim();
+    final isManual = s.collabMode == 'manual';
     final started = await s.startBoundedJob(
       symbol: _selectedSymbol,
       strategyName: baseName,
       promptDna: s.compilePromptDna(_currentDna.prompt),
-      userInstruction: userMsg,
+      userInstruction: isManual ? '' : userMsg,
       currentCode: _codeCtrl.text,
       strategyKind: _strategyKind,
       dataModules: activeModCodes,
-      orchMode: _orchMode,
+      orchMode: isManual ? 'single' : _orchMode,
       writerModel: _effectiveWriter,
       reviewerModel: _effectiveAudit,
-      optimizerModel: _orchMode == 'multi' ? _effectiveOpt : '',
-      modelsLabel: _modelsLabel(),
+      optimizerModel: (!isManual && _orchMode == 'multi') ? _effectiveOpt : '',
+      modelsLabel: isManual ? '人工为主（本机 6 关检验）' : _modelsLabel(),
       dataDeps: _formatEffectiveDataDeps(),
-      maxRounds: _maxRounds,
+      maxRounds: isManual ? 1 : _maxRounds,
       stopOnPass: _stopOnPass,
       lookback: _defaultLookback,
       stopLoss: _defaultStopLoss,
@@ -767,6 +854,30 @@ def generate_weights(universe_bars, params):
         _revealedGateCount = -1;
       });
     }
+  }
+
+  /// 无论当前是否正在运行或已通过/未通过，一键重置过关赛道与进度回到初始静默黄灯态。
+  Future<void> _resetBoundedArena() async {
+    _beamCtrl.stop();
+    _celebrateCtrl.stop();
+    _shakeCtrl.stop();
+    await widget.store.resetBoundedArena();
+    if (!mounted) return;
+    setState(() {
+      _boundedRunning = false;
+      _currentRound = 0;
+      _activeGateIndex = -1;
+      _revealedGateCount = -1;
+      _celebratingPass = false;
+      _lastFailedGateId = null;
+      _lastDefeatSummary = null;
+      _lastRunSssCapped = false;
+      _syncedJobId = null;
+      _syncedEventCount = 0;
+      _syncedOutcomeRound = 0;
+      _boundedStatusLine = '准备就绪 · 点击「启动策略生成」按 A 股真实行情跑完 6 项过关检查';
+    });
+    widget.store.showToast('✓ 已重置过关状态，可重新启动策略生成');
   }
 
   @override
@@ -803,14 +914,9 @@ def generate_weights(universe_bars, params):
         .map((m) => '${m['code']}')
         .toSet();
 
-    // 动态同步交易标的池 + 免 Key 模式优先保证公开白名单标的（XSHG:600519）可选且默认选中
+    // 动态同步「我的股票池」（仅已确认加入股票池的标的联动策略执行）
     final symbolOptions = <String, String>{};
-    if (!s.marketConfigured) {
-      symbolOptions['XSHG:600519'] = '贵州茅台';
-      symbolOptions['XSHG:600036'] = '招商银行';
-      symbolOptions['XSHG:600900'] = '长江电力';
-    }
-    for (final item in s.symbolPool) {
+    for (final item in s.stockPoolSymbols) {
       final sym = '${item['symbol'] ?? ''}';
       final nm = '${item['name'] ?? sym}';
       if (sym.isNotEmpty) symbolOptions[sym] = nm;
@@ -819,10 +925,13 @@ def generate_weights(universe_bars, params):
     if (symbolOptions.isEmpty) {
       symbolOptions.addAll(const {
         'XSHG:600519': '贵州茅台',
+        'XSHE:300750': '宁德时代',
+        'XSHE:002594': '比亚迪',
+        'XSHG:601318': '中国平安',
         'XSHG:600036': '招商银行',
-        'XSHG:600900': '长江电力',
-        'XSHG:510300': '沪深300ETF',
-        'XSHE:159915': '创业板ETF',
+        'XSHG:688981': '中芯国际',
+        'XSHG:600276': '恒瑞医药',
+        'XSHE:300059': '东方财富',
       });
     }
     if (!symbolOptions.containsKey(_selectedSymbol)) {
@@ -831,110 +940,27 @@ def generate_weights(universe_bars, params):
           : symbolOptions.keys.first;
     }
 
+    final isFocusedSingleTool = _dnaMode == 'handcraft' || _dnaMode == 'portfolio';
     final isDefeatState = !_boundedRunning && hasRun && !allPassed && _lastDefeatSummary != null;
 
     return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(24, 16, 24, 34),
+      padding: const EdgeInsets.fromLTRB(26, 18, 26, 30),
       child: Center(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 1380),
+          constraints: const BoxConstraints(maxWidth: 1360),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              // ==================== 顶部 4 步结构化导流条（以版面引导步骤，零文字噪音） ====================
-              _buildStepProgressRail(p, hasRun: hasRun, allPassed: allPassed),
-              const SizedBox(height: 14),
+              // ==================== 顶部策略工坊 AI 员工只读卡片（与前面旅程工位配置拉齐 + 更换员工跳转） ====================
+              _buildWorkshopStaffBar(p, s),
+              const SizedBox(height: 16),
 
-              // ==================== STEP 01：AI 模型协作编排栏 ====================
-              Container(
-                key: _stepKey1,
-                padding: const EdgeInsets.fromLTRB(20, 15, 20, 15),
-                decoration: BoxDecoration(
-                  gradient: RadialGradient(
-                    center: const Alignment(-0.55, 0),
-                    radius: 1.05,
-                    colors: [p.violetSoft.withValues(alpha: p.isDark ? 0.56 : 0.40), p.surface],
-                  ),
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: p.borderSubtle),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        _stepBadge(p, '01'),
-                        const SizedBox(width: 9),
-                        Text('AI 模型协作编排', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: p.textPrimary)),
-                        const SizedBox(width: 6),
-                        StudioInfoTip(p: p, message: '自动同步设置页模型网关，支持云端模型与 Ollama 本地免费模型。'),
-                      ],
-                    ),
-                    const SizedBox(height: 13),
-                    Wrap(
-                      spacing: 12,
-                      runSpacing: 10,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        Container(
-                          padding: const EdgeInsets.all(4),
-                          decoration: BoxDecoration(
-                            color: p.input,
-                            borderRadius: BorderRadius.circular(10),
-                            border: Border.all(color: p.borderSubtle),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              _modeTab(p, 'single', '单模型'),
-                              _modeTab(p, 'dual', '双模型攻防'),
-                              _modeTab(p, 'multi', '多模型协作'),
-                            ],
-                          ),
-                        ),
-                        _agentChip(p, s, '策略撰稿', _effectiveWriter, p.violet, p.violetLine, (v) {
-                          setState(() => _writerModel = v);
-                          s.saveRoleRoutes({...s.roleRoutes, 'writer': v});
-                        }),
-                        if (_orchMode != 'single') ...[
-                          Text('→', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: p.textMuted)),
-                          _agentChip(p, s, '红队挑刺', _effectiveAudit, p.emerald, p.emeraldLine, (v) {
-                            setState(() => _auditModel = v);
-                            s.saveRoleRoutes({...s.roleRoutes, 'reviewer': v});
-                          }),
-                        ],
-                        if (_orchMode == 'multi') ...[
-                          Text('→', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: p.textMuted)),
-                          _agentChip(p, s, '精简压参', _effectiveOpt, p.cyan, p.cyanLine, (v) {
-                            setState(() => _optModel = v);
-                            s.saveRoleRoutes({...s.roleRoutes, 'optimizer': v});
-                          }),
-                        ],
-                        InkWell(
-                          onTap: () => s.selectNav(7),
-                          borderRadius: BorderRadius.circular(10),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7.5),
-                            decoration: BoxDecoration(
-                              borderRadius: BorderRadius.circular(10),
-                              border: Border.all(color: p.borderStrong),
-                            ),
-                            child: Text('＋ 配置模型网关', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.textSecondary)),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-              _stepFlowDivider(p, active: true),
-
-              // ==================== STEP 02：100% 全页通栏策略共创工坊（固定三区顶栏零跳位、无代号徽章） ====================
+              // ==================== 主专注工作区（粘代码 / 轮动独享纯净一屏；AI 写策略保留招牌蛇形过关动画！） ====================
               KeyedSubtree(
                 key: _stepKey2,
                 child: StudioPanel(
                   p: p,
-                  padding: const EdgeInsets.all(20),
+                  padding: const EdgeInsets.all(22),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
@@ -982,8 +1008,8 @@ def generate_weights(universe_bars, params):
                           const SizedBox(height: 12),
                           StudioDisclosure(
                             p: p,
-                            title: '实时编译 DNA 预览',
-                            summary: '展开查看',
+                            title: '查看发给 AI 的完整策略说明',
+                            summary: '已自动带入你的交易铁律',
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
@@ -996,7 +1022,7 @@ def generate_weights(universe_bars, params):
                                   alignment: Alignment.centerRight,
                                   child: InkWell(
                                     onTap: () => setState(() => _dnaMode = 'prompt'),
-                                    child: Text('切换自由 Prompt 编辑 ›', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.brandAccent)),
+                                    child: Text('切去「打字提要求」自己改 ›', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.brandAccent)),
                                   ),
                                 ),
                               ],
@@ -1020,11 +1046,11 @@ def generate_weights(universe_bars, params):
                                 children: [
                                   Row(
                                     children: [
-                                      Text('实时宪法编译 DNA', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: p.violet)),
+                                      Text('我的买卖规则说明', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: p.violet)),
                                       const SizedBox(width: 6),
-                                      StudioInfoTip(p: p, message: '已将个人交易宪法、风控红线与生效市场规则自动注入 Prompt 上下文。'),
+                                      StudioInfoTip(p: p, message: '已自动把你定好的止损红线、禁买黑名单和 A 股规则带给 AI。'),
                                       const Spacer(),
-                                      Text('点击编辑 ›', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.brandAccent)),
+                                      Text('点击修改 ›', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.brandAccent)),
                                     ],
                                   ),
                                   const SizedBox(height: 8),
@@ -1034,16 +1060,6 @@ def generate_weights(universe_bars, params):
                                   ),
                                 ],
                               ),
-                            ),
-                          ),
-                          const SizedBox(height: 8),
-                          Align(
-                            alignment: Alignment.centerRight,
-                            child: StudioBtn(
-                              p: p,
-                              label: '✎ 编辑 Prompt 正文',
-                              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
-                              onTap: () => _openPromptDnaDialog(context, p, createNew: false),
                             ),
                           ),
                         ],
@@ -1057,17 +1073,17 @@ def generate_weights(universe_bars, params):
                               child: Row(
                                 children: [
                                   Text(
-                                    '绑定数据原料（${effectiveDeps.length}/${enabledCodes.length}）',
+                                    '用到的行情数据包（${effectiveDeps.length}/${enabledCodes.length}）',
                                     style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.textSecondary),
                                   ),
                                   const SizedBox(width: 5),
-                                  StudioInfoTip(p: p, message: '实时同步数据枢纽已开通且点亮的 SparkData 模块。'),
+                                  StudioInfoTip(p: p, message: '自动同步「数据采集」页已开通并开启的数据包。'),
                                 ],
                               ),
                             ),
                             InkWell(
                               onTap: () => s.selectNav(1),
-                              child: Text('管理原料卡 ↗', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.brandAccent)),
+                              child: Text('去数据采集开通 ↗', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.brandAccent)),
                             ),
                           ],
                         ),
@@ -1122,15 +1138,11 @@ def generate_weights(universe_bars, params):
                 ),
               ),
 
-              // 挪至共创区正下方的 100% 通栏「💬 对话共创与研发反馈」（仅积木/Prompt 共创模式展示）
-              if (_dnaMode == 'lego' || _dnaMode == 'prompt') ...[
-                const SizedBox(height: 12),
-                _buildCoCreationFeedbackPanel(p, symbolOptions),
-              ],
+              // 仅在「AI 写策略 · 闯关」模式下展示核心蛇形过关拓扑与回测成绩单（已移除「跟 AI 说怎么改」卡片）
+              if (!isFocusedSingleTool) ...[
+                const SizedBox(height: 16),
 
-              _stepFlowDivider(p, active: _boundedRunning || hasRun),
-
-              // ==================== STEP 03：高燃「策略闯关」蛇形双向流水线（支持大门敞开、拆除、恢复默认、SSS公平性） ====================
+                // ==================== 核心区：开始加工策略并进行过关检查（球形蛇形节点 + 加粗加长四态光缆） ====================
               AnimatedContainer(
                 key: _stepKey3,
                 duration: const Duration(milliseconds: 280),
@@ -1143,10 +1155,10 @@ def generate_weights(universe_bars, params):
                       _celebratingPass
                           ? const Color(0x40EAB308)
                           : (_boundedRunning
-                              ? p.cyanSoft.withValues(alpha: p.isDark ? 0.45 : 0.36)
+                              ? p.emeraldSoft.withValues(alpha: p.isDark ? 0.45 : 0.36)
                               : (isDefeatState
                                   ? p.coralSoft.withValues(alpha: p.isDark ? 0.34 : 0.28)
-                                  : p.goldSoft.withValues(alpha: p.isDark ? 0.32 : 0.25))),
+                                  : p.amberSoft.withValues(alpha: p.isDark ? 0.22 : 0.18))),
                       p.surface,
                     ],
                   ),
@@ -1155,150 +1167,144 @@ def generate_weights(universe_bars, params):
                     color: _celebratingPass
                         ? const Color(0xCCEAB308)
                         : (_boundedRunning
-                            ? p.cyan.withValues(alpha: 0.78)
+                            ? p.emerald.withValues(alpha: 0.82)
                             : (isDefeatState ? p.coralLine : p.borderSubtle)),
                     width: (_celebratingPass || _boundedRunning || isDefeatState) ? 1.6 : 1.0,
                   ),
                   boxShadow: _celebratingPass
                       ? const [BoxShadow(color: Color(0x3AEAB308), blurRadius: 26, offset: Offset(0, 6))]
                       : (_boundedRunning
-                          ? [BoxShadow(color: p.cyan.withValues(alpha: 0.20), blurRadius: 22, offset: const Offset(0, 5))]
+                          ? [BoxShadow(color: p.emerald.withValues(alpha: 0.24), blurRadius: 24, offset: const Offset(0, 5))]
                           : null),
                 ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    // 顶条：流水线标题 + SSS 公平性考场徽章 + 有界研发控制条 + 增删/恢复默认闸门
-                    Wrap(
-                      spacing: 12,
-                      runSpacing: 10,
-                      alignment: WrapAlignment.spaceBetween,
-                      crossAxisAlignment: WrapCrossAlignment.center,
+                    // 顶条：核心标题 + 测试标的 + 参数控制 + 核心大按钮「启动策略生成」
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
                       children: [
-                        Wrap(
-                          spacing: 9,
-                          runSpacing: 6,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          children: [
-                            _stepBadge(p, '03'),
-                            Text('策略闯关', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: p.textPrimary)),
-                            Tooltip(
-                              message: fair.sssEligible
-                                  ? '保留并闭合全部 6 道官方基准闸门（新增闭合自创闸门属加严考场），全过闸保底定 S 级，高夏普低回撤可直晋 SS / SSS 级'
-                                  : fair.reason,
-                              child: MiniTag.tone(
-                                p,
-                                fair.sssEligible
-                                    ? (displayGates.length > 6
-                                        ? '🏅 加严考场 · 过闸定 S · 可冲刺 SS / SSS ($closedGateCnt/${displayGates.length})'
-                                        : '🏅 标准考场 · 过闸定 S · 可冲刺 SS / SSS ($closedGateCnt/${displayGates.length})')
-                                    : '⚖ 降级考场 · 最高 A 级 ($closedGateCnt 闭合${openGateCnt > 0 ? ' / $openGateCnt 敞开' : ''})',
-                                fair.sssEligible ? 'gold' : 'amber',
+                        Expanded(
+                          child: Wrap(
+                            spacing: 10,
+                            runSpacing: 8,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              Text(
+                                '开始加工策略并进行过关检查',
+                                style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.w900, color: p.textPrimary),
                               ),
-                            ),
-                          ],
-                        ),
-
-                        // 有界研发控制条
-                        Wrap(
-                          spacing: 8,
-                          runSpacing: 6,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          children: [
-                            // 最多 ( N ) 轮
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-                              decoration: BoxDecoration(
-                                color: p.input,
-                                borderRadius: BorderRadius.circular(9),
-                                border: Border.all(color: p.borderStrong),
+                              Tooltip(
+                                message: fair.sssEligible
+                                    ? '全部 6 道标准检查开启：全过至少评 S 级，表现优异可冲 SS / SSS 级'
+                                    : fair.reason,
+                                child: MiniTag.tone(
+                                  p,
+                                  fair.sssEligible
+                                      ? '🏅 标准过关 ($closedGateCnt/${displayGates.length})'
+                                      : '⚖ 放宽标准 · 最高 A 级 ($closedGateCnt/${displayGates.length})',
+                                  fair.sssEligible ? 'gold' : 'amber',
+                                ),
                               ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Text('最多', style: TextStyle(fontSize: 11.8, color: p.textSecondary)),
-                                  const SizedBox(width: 6),
-                                  DropdownButtonHideUnderline(
-                                    child: DropdownButton<int>(
-                                      value: _maxRounds,
-                                      isDense: true,
-                                      dropdownColor: p.surface,
-                                      style: TextStyle(fontSize: 12.2, fontWeight: FontWeight.w800, color: p.textPrimary),
-                                      items: const [1, 2, 3, 5, 10, 15, 20]
-                                          .map((n) => DropdownMenuItem(value: n, child: Text('$n')))
-                                          .toList(),
-                                      onChanged: _boundedRunning
-                                          ? null
-                                          : (v) {
-                                              if (v != null) {
-                                                setState(() => _maxRounds = v);
-                                                if (v >= 10) {
-                                                  s.showToast('已设定最多 $v 轮策略闯关，建议保持勾选「过闸即停」以节省模型额度');
-                                                }
-                                              }
-                                            },
+                              // 测试标的下拉（联动「我的股票池」）
+                              SizedBox(
+                                width: 150,
+                                child: DropdownButtonFormField<String>(
+                                  initialValue: _selectedSymbol,
+                                  isExpanded: true,
+                                  isDense: true,
+                                  decoration: InputDecoration(
+                                    contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                    filled: true,
+                                    fillColor: p.input,
+                                    border: OutlineInputBorder(
+                                      borderRadius: BorderRadius.circular(8),
+                                      borderSide: BorderSide(color: p.borderStrong),
                                     ),
                                   ),
-                                  const SizedBox(width: 4),
-                                  Text('轮', style: TextStyle(fontSize: 11.8, color: p.textSecondary)),
-                                ],
+                                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.textPrimary),
+                                  items: symbolOptions.entries
+                                      .map((e) => DropdownMenuItem(value: e.key, child: Text(e.value, overflow: TextOverflow.ellipsis)))
+                                      .toList(),
+                                  onChanged: _boundedRunning
+                                      ? null
+                                      : (v) {
+                                          if (v != null) setState(() => _selectedSymbol = v);
+                                        },
+                                ),
                               ),
-                            ),
-
-                            // ☑ 过闸即停
-                            InkWell(
-                              onTap: _boundedRunning ? null : () => setState(() => _stopOnPass = !_stopOnPass),
-                              borderRadius: BorderRadius.circular(9),
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                              // 最多 ( N ) 轮
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
                                 decoration: BoxDecoration(
-                                  color: _stopOnPass ? p.violetSoft : p.input,
+                                  color: p.input,
                                   borderRadius: BorderRadius.circular(9),
-                                  border: Border.all(color: _stopOnPass ? p.violetLine : p.borderStrong),
+                                  border: Border.all(color: p.borderStrong),
                                 ),
                                 child: Row(
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
-                                    Icon(
-                                      _stopOnPass ? Icons.check_box_rounded : Icons.check_box_outline_blank_rounded,
-                                      size: 15,
-                                      color: _stopOnPass ? p.violet : p.textMuted,
-                                    ),
+                                    Text('最多', style: TextStyle(fontSize: 11.8, color: p.textSecondary)),
                                     const SizedBox(width: 5),
-                                    Text('过闸即停', style: TextStyle(fontSize: 11.8, fontWeight: FontWeight.w700, color: p.textPrimary)),
+                                    DropdownButtonHideUnderline(
+                                      child: DropdownButton<int>(
+                                        value: _maxRounds,
+                                        isDense: true,
+                                        dropdownColor: p.surface,
+                                        style: TextStyle(fontSize: 12.2, fontWeight: FontWeight.w800, color: p.textPrimary),
+                                        items: const [1, 2, 3, 5, 10, 15, 20]
+                                            .map((n) => DropdownMenuItem(value: n, child: Text('$n')))
+                                            .toList(),
+                                        onChanged: _boundedRunning
+                                            ? null
+                                            : (v) {
+                                                if (v != null) {
+                                                  setState(() => _maxRounds = v);
+                                                }
+                                              },
+                                      ),
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Text('轮', style: TextStyle(fontSize: 11.8, color: p.textSecondary)),
                                   ],
                                 ),
                               ),
-                            ),
-
-                            // ▶ 启动有界研发 / ⏹ 中止
-                            StudioBtn(
-                              p: p,
-                              label: _boundedRunning ? '⏹ 中止（第 $_currentRound/$_maxRounds 轮）' : '▶ 启动有界研发',
-                              variant: _boundedRunning ? 'coral' : 'cta',
-                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7.5),
-                              onTap: _startBoundedResearch,
-                            ),
-
-                            Tooltip(
-                              message: displayGates.length >= 10
-                                  ? '已达 10 道闸门上限，请先拆除任意闸门或恢复默认'
-                                  : '新增自定义硬闸门（上限 10 道，超出当前行自动折行向右下方反向衔接）',
-                              child: StudioBtn(
+                              // ☑ 全过就停
+                              InkWell(
+                                onTap: _boundedRunning ? null : () => setState(() => _stopOnPass = !_stopOnPass),
+                                borderRadius: BorderRadius.circular(9),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                  decoration: BoxDecoration(
+                                    color: _stopOnPass ? p.violetSoft : p.input,
+                                    borderRadius: BorderRadius.circular(9),
+                                    border: Border.all(color: _stopOnPass ? p.violetLine : p.borderStrong),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        _stopOnPass ? Icons.check_box_rounded : Icons.check_box_outline_blank_rounded,
+                                        size: 15,
+                                        color: _stopOnPass ? p.violet : p.textMuted,
+                                      ),
+                                      const SizedBox(width: 5),
+                                      Text('全过就停', style: TextStyle(fontSize: 11.8, fontWeight: FontWeight.w700, color: p.textPrimary)),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                              StudioBtn(
                                 p: p,
-                                label: '＋ 自创闸门 (${displayGates.length}/10)',
-                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                                label: '＋ 加检查项 (${displayGates.length}/10)',
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6.5),
                                 onTap: _boundedRunning ? null : () => _openAddGateDialog(context, p),
                               ),
-                            ),
-
-                            Tooltip(
-                              message: '一键还原全部 6 道官方标准闭合闸门，防止误删并重开 S / SS / SSS 冲刺资格',
-                              child: StudioBtn(
+                              StudioBtn(
                                 p: p,
-                                label: '↺ 恢复默认闸门',
+                                label: '↺ 恢复标准 6 关',
                                 variant: fair.isModifiedFromDefault ? 'gold' : 'ghost',
-                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6.5),
                                 onTap: _boundedRunning
                                     ? null
                                     : () {
@@ -1309,13 +1315,78 @@ def generate_weights(universe_bars, params):
                                         });
                                       },
                               ),
-                            ),
-
-                            if (_promotedCount > 0)
-                              Text(
-                                '🏆 已晋级 $_promotedCount',
-                                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: p.gold),
+                              if (_promotedCount > 0)
+                                Text(
+                                  '🏆 已晋级 $_promotedCount',
+                                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: p.gold),
+                                ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 14),
+                        // 核心大按钮：启动策略生成 + 紧跟其后的「重置」按钮
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            SizedBox(
+                              width: _boundedRunning ? 218 : 196,
+                              child: SheenHeroButton(
+                                key: const Key('lab_start_generate_hero_btn'),
+                                height: 46,
+                                padding: const EdgeInsets.symmetric(horizontal: 18),
+                                enabled: true,
+                                showSheen: !_boundedRunning,
+                                gradientColors: _boundedRunning
+                                    ? const [Color(0xFFDC2626), Color(0xFFEF4444), Color(0xFFF97316)]
+                                    : const [Color(0xFF10B981), Color(0xFF059669), Color(0xFF0284C7)],
+                                borderColor: _boundedRunning
+                                    ? const Color(0xCCFDA4AF)
+                                    : const Color(0xCC6EE7B7),
+                                shadowColor: _boundedRunning
+                                    ? const Color(0x77EF4444)
+                                    : const Color(0x8810B981),
+                                onTap: _startBoundedResearch,
+                                child: Text(
+                                  _boundedRunning
+                                      ? (s.collabMode == 'manual'
+                                          ? '⏹ 停止检验'
+                                          : '⏹ 停止生成（第 $_currentRound/$_maxRounds 轮）')
+                                      : (s.collabMode == 'manual' ? '⚡ 启动 6 关防坑检验' : '🚀 启动策略生成'),
+                                  style: const TextStyle(
+                                    fontSize: 15.5,
+                                    fontWeight: FontWeight.w900,
+                                    letterSpacing: 0.4,
+                                    color: Colors.white,
+                                  ),
+                                ),
                               ),
+                            ),
+                            const SizedBox(width: 8),
+                            SizedBox(
+                              height: 46,
+                              child: InkWell(
+                                key: const Key('lab_reset_arena_btn'),
+                                onTap: _resetBoundedArena,
+                                borderRadius: BorderRadius.circular(11),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 15),
+                                  alignment: Alignment.center,
+                                  decoration: BoxDecoration(
+                                    color: p.elevated,
+                                    borderRadius: BorderRadius.circular(11),
+                                    border: Border.all(color: p.borderStrong, width: 1.25),
+                                  ),
+                                  child: Text(
+                                    '↺ 重置',
+                                    style: TextStyle(
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w800,
+                                      color: p.textPrimary,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
                           ],
                         ),
                       ],
@@ -1381,7 +1452,7 @@ def generate_weights(universe_bars, params):
                           const SizedBox(width: 9),
                           Expanded(
                             child: Text(
-                              '闯关态势：$_boundedStatusLine',
+                              '测试进度：$_boundedStatusLine',
                               style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.textPrimary),
                             ),
                           ),
@@ -1391,6 +1462,23 @@ def generate_weights(universe_bars, params):
                           ],
                         ],
                       ),
+                    ),
+
+                    // 策略过关阶段的数据原因清晰提示（区别于运行启动的数据校验）
+                    Builder(
+                      builder: (_) {
+                        final dataIssue = s.diagnoseLabPassDataIssue(
+                          outcome: bt,
+                          outerRes: s.lastBacktest,
+                          errorText: _lastDefeatSummary,
+                          desiredModules: _currentDna.dataTags,
+                        );
+                        if (dataIssue == null) return const SizedBox.shrink();
+                        return Padding(
+                          padding: const EdgeInsets.only(top: 10),
+                          child: _buildLabPassDataNoticeBanner(p, s, dataIssue),
+                        );
+                      },
                     ),
 
                     // 🏆 过闸胜利喜报条（成功入库策略资产库时高光呈现）
@@ -1411,14 +1499,14 @@ def generate_weights(universe_bars, params):
                           children: [
                             Expanded(
                               child: Text(
-                                '🏆 破闸胜利！「$_lastPromotedName」评定 ${StrategyTierSpec.shortLabel(_lastPromotedTier)}${_lastRunSssCapped ? '（封顶 A 级）' : ''}，已入库',
+                                '🏆 全部通过！「$_lastPromotedName」评为 ${StrategyTierSpec.shortLabel(_lastPromotedTier)}${_lastRunSssCapped ? '（封顶 A 级）' : ''}，已存入运行中心',
                                 style: TextStyle(fontSize: 12.8, fontWeight: FontWeight.w900, color: p.textPrimary),
                               ),
                             ),
                             const SizedBox(width: 10),
                             StudioBtn(
                               p: p,
-                              label: '前往策略资产库查看 →',
+                              label: '去运行中心查看 →',
                               variant: 'gold',
                               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                               onTap: () => s.selectNav(3),
@@ -1453,21 +1541,21 @@ def generate_weights(universe_bars, params):
                               const SizedBox(width: 10),
                               Expanded(
                                 child: Text(
-                                  '💥 闯关受阻：$_lastDefeatSummary · 禁止铸卡',
+                                  '未全部通过：$_lastDefeatSummary · 暂未存入运行中心',
                                   style: TextStyle(fontSize: 12.2, fontWeight: FontWeight.w800, color: p.textPrimary),
                                 ),
                               ),
                               const SizedBox(width: 10),
                               StudioBtn(
                                 p: p,
-                                label: '↑ 回 02 调积木',
+                                label: '↑ 回去改条件',
                                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5.5),
                                 onTap: () => _scrollToStep(_stepKey2),
                               ),
                               const SizedBox(width: 6),
                               StudioBtn(
                                 p: p,
-                                label: '▶ 再冲一轮',
+                                label: '▶ 再测一轮',
                                 variant: 'coral',
                                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5.5),
                                 onTap: _startBoundedResearch,
@@ -1521,14 +1609,12 @@ def generate_weights(universe_bars, params):
                             runSpacing: 6,
                             crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
-                              _stepBadge(p, '04'),
-                              Text('本地沙箱实测', overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: p.textPrimary)),
-                              StudioInfoTip(p: p, message: '本机隔离 Python 沙箱 + Rust 确定性撮合（T+1/涨跌停/滑点），0 额度消耗；含 Holdout 盲测、PIT 与证据等级校验。'),
-                              MiniTag.tone(p, '${symbolOptions[_selectedSymbol] ?? _selectedSymbol} ($_selectedSymbol)', 'cyan'),
+                              Text('回测成绩单', overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w800, color: p.textPrimary)),
+                              StudioInfoTip(p: p, message: '完全在本机按 A 股 T+1、涨跌停和真实手续费算账（不扣额度）；包含新行情盲考与防多次试错蒙对检验（DSR）。'),
+                              MiniTag.tone(p, '${symbolOptions[_selectedSymbol] ?? _selectedSymbol}', 'cyan'),
                               _dataSourceBadge(p, bt?['data_source'] as String?),
                               if (bt != null && bt['lookahead_clean'] == false)
-                                MiniTag.tone(p, '✕ 拦截未来函数', 'red'),
-                              ConceptTooltip(p: p, term: 'DSR'),
+                                MiniTag.tone(p, '✕ 发现马后炮作弊', 'red'),
                             ],
                           ),
                         ),
@@ -1539,7 +1625,7 @@ def generate_weights(universe_bars, params):
                           children: [
                             StudioBtn(
                               p: p,
-                              label: _ablationExpanded ? '▾ 收起原料消融 A/B' : '⚗ 原料消融 A/B 对比',
+                              label: _ablationExpanded ? '▾ 收起加数据对比' : '⚗ 加数据前后对比',
                               variant: _ablationExpanded ? 'gold' : 'cta',
                               padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6.5),
                               onTap: () => setState(() => _ablationExpanded = !_ablationExpanded),
@@ -1582,13 +1668,13 @@ def generate_weights(universe_bars, params):
                           Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              Text('区间压测：', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.textMuted)),
+                              Text('挑哪段时间测：', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.textMuted)),
                               for (final wp in const [
-                                ('full', '全样本'),
-                                ('recent_1y', '近1年'),
-                                ('bear_stress', '熊市回撤段'),
-                                ('volatile_stress', '高波震荡段'),
-                                ('custom', '自定义日期'),
+                                ('full', '全部历史'),
+                                ('recent_1y', '最近 1 年'),
+                                ('bear_stress', '大跌熊市考验'),
+                                ('volatile_stress', '大起大落震荡'),
+                                ('custom', '自己选日期'),
                               ])
                                 Padding(
                                   padding: const EdgeInsets.only(right: 5),
@@ -1675,8 +1761,8 @@ def generate_weights(universe_bars, params):
                           if (bt != null && '${bt['corr_method'] ?? ''}'.isNotEmpty)
                             Text(
                               bt['corr_method'] == 'pearson_daily_returns'
-                                  ? '相关性：皮尔逊矩阵 (${bt['corr_peer_count'] ?? 0}卡)'
-                                  : '相关性：主动超额独立度',
+                                  ? '跟已有 ${bt['corr_peer_count'] ?? 0} 个策略对比独立度'
+                                  : '独立度检查已启用',
                               style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: p.cyan),
                             ),
                         ],
@@ -1700,18 +1786,18 @@ def generate_weights(universe_bars, params):
                         Expanded(
                           child: _miniKpi(
                             p,
-                            '年化收益',
+                            '平均一年赚多少（历史）',
                             cagr,
                             cagrNum == null ? p.textMuted : (cagrNum >= 0 ? p.emerald : p.coral),
                           ),
                         ),
                         const SizedBox(width: 12),
-                        Expanded(child: _miniKpi(p, '样本外 OOS 夏普', oos, hasRun ? p.textPrimary : p.textMuted)),
+                        Expanded(child: _miniKpi(p, '新行情盲考抗震分', oos, hasRun ? p.textPrimary : p.textMuted)),
                         const SizedBox(width: 12),
                         Expanded(
                           child: _miniKpi(
                             p,
-                            '历史最大回撤',
+                            '史上最惨跌多少（回撤）',
                             maxDd,
                             !hasRun
                                 ? p.textMuted
@@ -1724,10 +1810,10 @@ def generate_weights(universe_bars, params):
                         Expanded(
                           child: _miniKpi(
                             p,
-                            'DSR 防过拟合 / 参数',
+                            '防凑巧蒙对分 / 参数',
                             bt != null
-                                ? '${((bt['dsr_prob'] as num?) ?? 0.0).toStringAsFixed(2)} · ${bt['param_count'] ?? 2} 参'
-                                : '-- · 待实测',
+                                ? '${((bt['dsr_prob'] as num?) ?? 0.0).toStringAsFixed(2)} · ${bt['param_count'] ?? 2} 个条件'
+                                : '-- · 待验真',
                             bt == null
                                 ? p.textMuted
                                 : (((bt['dsr_prob'] as num?) ?? 0.0) >= 0.55 ? p.emerald : p.amber),
@@ -1884,21 +1970,8 @@ def generate_weights(universe_bars, params):
                             Icon(Icons.science_outlined, size: 32, color: p.textMuted),
                             const SizedBox(height: 10),
                             Text(
-                              '尚未运行本地沙箱实测（拒绝展示预设假曲线）',
+                              '还没跑过测试（这里只展示真实算出来的结果，绝不画假曲线）',
                               style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: p.textPrimary),
-                            ),
-                            const SizedBox(height: 5),
-                            Text(
-                              '点击启动后输出真实净值与基准对比',
-                              textAlign: TextAlign.center,
-                              style: TextStyle(fontSize: 12, color: p.textMuted),
-                            ),
-                            const SizedBox(height: 12),
-                            StudioBtn(
-                              p: p,
-                              label: '▶ 立即启动策略闯关实测',
-                              variant: 'cta',
-                              onTap: _boundedRunning ? null : _startBoundedResearch,
                             ),
                           ],
                         ),
@@ -1907,8 +1980,7 @@ def generate_weights(universe_bars, params):
                 ),
               ),
               ),
-              const SizedBox(height: 6),
-              ComplianceDisclaimerBar(p: p),
+              ],
             ],
           ),
         ),
@@ -1916,114 +1988,123 @@ def generate_weights(universe_bars, params):
     );
   }
 
-  void _update(VoidCallback fn) => setState(fn);
+  bool get _isAiPrimaryMode => widget.store.collabMode != 'manual';
+  bool get _hcCodeLocked => _isAiPrimaryMode && !_hcCodeUnlocked;
+  bool get _pfCodeLocked => _isAiPrimaryMode && !_pfCodeUnlocked;
 
-  /// 顶部 4 步结构化导流条：用清晰视觉步骤引导用户自上而下完成「选模型 → 配策略 → 策略闯关 → 沙箱实测」。
-  Widget _buildStepProgressRail(
+  void _onHcCodeFocusChange() {
+    if (_hcCodeFocusNode.hasFocus) {
+      _hcCodeWasFocused = true;
+    } else if (_hcCodeWasFocused) {
+      _hcCodeWasFocused = false;
+      if (_isAiPrimaryMode && _hcCodeUnlocked && mounted) {
+        setState(() => _hcCodeUnlocked = false);
+      }
+    }
+  }
+
+  void _onPfCodeFocusChange() {
+    if (_pfCodeFocusNode.hasFocus) {
+      _pfCodeWasFocused = true;
+    } else if (_pfCodeWasFocused) {
+      _pfCodeWasFocused = false;
+      if (_isAiPrimaryMode && _pfCodeUnlocked && mounted) {
+        setState(() => _pfCodeUnlocked = false);
+      }
+    }
+  }
+
+  void _relockCodeEditors({bool unfocus = false}) {
+    if (unfocus) {
+      if (_hcCodeFocusNode.hasFocus) _hcCodeFocusNode.unfocus();
+      if (_pfCodeFocusNode.hasFocus) _pfCodeFocusNode.unfocus();
+    }
+    _hcCodeWasFocused = false;
+    _pfCodeWasFocused = false;
+    if (_hcCodeUnlocked || _pfCodeUnlocked) {
+      setState(() {
+        _hcCodeUnlocked = false;
+        _pfCodeUnlocked = false;
+      });
+    }
+  }
+
+  /// AI 为主模式下，每次手动编辑策略代码前的二次确认开锁弹窗。
+  Future<bool> _confirmUnlockCodeEditor(
+    BuildContext context,
     StudioPalette p, {
-    required bool hasRun,
-    required bool allPassed,
-  }) {
-    final activeStep = _boundedRunning ? 3 : (hasRun ? 4 : 2);
-    final steps = <(int, String, String, GlobalKey)>[
-      (1, '01', '选模型', _stepKey1),
-      (2, '02', '配策略', _stepKey2),
-      (3, '03', '策略闯关', _stepKey3),
-      (4, '04', '沙箱实测', _stepKey4),
-    ];
-
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
-      decoration: BoxDecoration(
-        color: p.surface,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: p.borderSubtle),
-      ),
-      child: Row(
-        children: [
-          for (int i = 0; i < steps.length; i++) ...[
+    required bool isPortfolio,
+    bool focusAfterUnlock = true,
+  }) async {
+    final areaName = isPortfolio ? '多只股轮着买代码区' : '策略代码加工区';
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        key: const Key('ai_mode_code_unlock_dialog'),
+        backgroundColor: p.surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: BorderSide(color: p.amberLine, width: 1.2),
+        ),
+        title: Row(
+          children: [
+            Icon(Icons.lock_open_rounded, color: p.amber, size: 22),
+            const SizedBox(width: 8),
             Expanded(
-              child: InkWell(
-                onTap: () => _scrollToStep(steps[i].$4),
-                borderRadius: BorderRadius.circular(9),
-                child: Builder(
-                  builder: (_) {
-                    final idx = steps[i].$1;
-                    final done = idx == 1 ||
-                        (idx == 2 && (hasRun || _boundedRunning)) ||
-                        (idx == 3 && hasRun && allPassed) ||
-                        (idx == 4 && hasRun);
-                    final current = idx == activeStep;
-                    final accent = done ? p.emerald : (current ? p.brandAccent : p.textMuted);
-                    return Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6.5),
-                      decoration: BoxDecoration(
-                        color: current
-                            ? p.violetSoft.withValues(alpha: p.isDark ? 0.55 : 0.72)
-                            : (done ? p.emeraldSoft.withValues(alpha: p.isDark ? 0.28 : 0.42) : p.elevated),
-                        borderRadius: BorderRadius.circular(9),
-                        border: Border.all(
-                          color: current ? p.violetLine : (done ? p.emeraldLine : p.borderSubtle),
-                          width: current ? 1.25 : 1.0,
-                        ),
-                      ),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Container(
-                            width: 22,
-                            height: 20,
-                            alignment: Alignment.center,
-                            decoration: BoxDecoration(
-                              color: done
-                                  ? p.emerald
-                                  : (current ? p.brandAccent : p.input),
-                              borderRadius: BorderRadius.circular(6),
-                            ),
-                            child: Text(
-                              done && !current ? '✓' : steps[i].$2,
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w900,
-                                color: (done || current) ? Colors.white : p.textMuted,
-                                fontFeatures: const [FontFeature.tabularFigures()],
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 7),
-                          Flexible(
-                            child: Text(
-                              steps[i].$3,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 12.2,
-                                fontWeight: current ? FontWeight.w900 : FontWeight.w700,
-                                color: current ? p.textPrimary : (done ? p.textPrimary : accent),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    );
-                  },
-                ),
+              child: Text(
+                '确认解锁$areaName？',
+                style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w800, color: p.textPrimary),
               ),
             ),
-            if (i < steps.length - 1)
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 6),
-                child: Icon(
-                  Icons.chevron_right_rounded,
-                  size: 18,
-                  color: i + 1 < activeStep ? p.emerald : p.borderStrong,
-                ),
-              ),
           ],
+        ),
+        content: SizedBox(
+          width: 430,
+          child: Text(
+            'AI为主模式下，策略代码默认由 AI 员工统一生成与修改，已自动锁定以防误改语法或破坏交易规则。\n\n确认要临时开锁并手动修改当前代码吗？本次编辑完成（点击代码框外或运行测试）后将自动重新上锁，下次手动修改需再次确认开锁。',
+            style: TextStyle(fontSize: 13.2, color: p.textSecondary, height: 1.6),
+          ),
+        ),
+        actions: [
+          TextButton(
+            key: const Key('cancel_unlock_code_btn'),
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('保持锁定'),
+          ),
+          FilledButton.icon(
+            key: const Key('confirm_unlock_code_btn'),
+            style: FilledButton.styleFrom(backgroundColor: const Color(0xFFD97706)),
+            onPressed: () => Navigator.pop(ctx, true),
+            icon: const Icon(Icons.lock_open_rounded, size: 16),
+            label: const Text('确认开锁'),
+          ),
         ],
       ),
     );
+    if (ok != true || !mounted) return false;
+    if (focusAfterUnlock) {
+      setState(() {
+        if (isPortfolio) {
+          _pfCodeUnlocked = true;
+          _pfCodeWasFocused = false;
+        } else {
+          _hcCodeUnlocked = true;
+          _hcCodeWasFocused = false;
+        }
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        if (isPortfolio) {
+          _pfCodeFocusNode.requestFocus();
+        } else {
+          _hcCodeFocusNode.requestFocus();
+        }
+      });
+    }
+    return true;
   }
+
+  void _update(VoidCallback fn) => setState(fn);
 
   /// 步骤区块间极简垂直导流连接线（强化自上而下的视觉步骤感，不堆砌提示文字）。
   Widget _stepFlowDivider(StudioPalette p, {required bool active}) {
@@ -2054,47 +2135,19 @@ def generate_weights(universe_bars, params):
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          _dnaModeBtn(p, 'lego', '🧩 积木共创'),
-          _dnaModeBtn(p, 'prompt', '🧬 自由 Prompt'),
-          _dnaModeBtn(p, 'handcraft', '🛠 手搓卡牌'),
-          _dnaModeBtn(p, 'portfolio', '🌐 多标的轮动'),
+          _dnaModeBtn(p, 'lego', '🧩 策略模板'),
+          _dnaModeBtn(p, 'handcraft', '🛠 策略代码加工'),
+          _dnaModeBtn(p, 'prompt', '✍️ 给AI说要求'),
+          _dnaModeBtn(p, 'portfolio', '🌐 多只股轮着买'),
         ],
       ),
     );
 
-    final Widget rightAction = switch (_dnaMode) {
-      'handcraft' => StudioBtn(
-          p: p,
-          label: '📋 填入标准模板',
-          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
-          onTap: _hcRunning
-              ? null
-              : () {
-                  setState(() {
-                    _hcCodeCtrl.text = _handcraftTemplate;
-                    _hcError = null;
-                    _hcResult = null;
-                  });
-                  s.showToast('✓ 已填入 20 行标准因果策略模板');
-                },
-        ),
-      'portfolio' => StudioBtn(
-          p: p,
-          label: '📋 恢复动量模板',
-          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
-          onTap: _pfRunning
-              ? null
-              : () {
-                  setState(() {
-                    _pfCodeCtrl.text = _portfolioTemplate;
-                    _pfError = null;
-                  });
-                  s.showToast('✓ 已恢复多标的动量低波轮动标准模板');
-                },
-        ),
+    final Widget? rightAction = switch (_dnaMode) {
+      'handcraft' || 'portfolio' => null,
       _ => StudioBtn(
           p: p,
-          label: '＋ 空白自创',
+          label: '＋ 新建我的思路',
           variant: 'cta',
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
           onTap: () => _openPromptDnaDialog(context, p, createNew: true),
@@ -2106,17 +2159,17 @@ def generate_weights(universe_bars, params):
         if (constraints.maxWidth >= 860) {
           return Row(
             children: [
-              _stepBadge(p, '02'),
+              _stepBadge(p, '01'),
               const SizedBox(width: 9),
               Text(
-                '策略共创工坊',
+                '选一种方式打造策略',
                 softWrap: false,
                 style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: p.textPrimary),
               ),
               const SizedBox(width: 18),
               modeSwitcher,
               const Spacer(),
-              rightAction,
+              if (rightAction != null) rightAction,
             ],
           );
         }
@@ -2129,13 +2182,13 @@ def generate_weights(universe_bars, params):
             Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                _stepBadge(p, '02'),
+                _stepBadge(p, '01'),
                 const SizedBox(width: 9),
-                Text('策略共创工坊', softWrap: false, style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: p.textPrimary)),
+                Text('选一种方式打造策略', softWrap: false, style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: p.textPrimary)),
               ],
             ),
             modeSwitcher,
-            rightAction,
+            if (rightAction != null) rightAction,
           ],
         );
       },
@@ -2259,195 +2312,6 @@ def generate_weights(universe_bars, params):
     );
   }
 
-  /// 挪至共创区正下方的 100% 通栏「💬 对话共创与研发反馈」面板。
-  Widget _buildCoCreationFeedbackPanel(StudioPalette p, Map<String, String> symbolOptions) {
-    return StudioPanel(
-      p: p,
-      padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    Text('💬 对话共创与研发反馈', style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w800, color: p.textPrimary)),
-                    StudioInfoTip(p: p, message: '自动召回历史失败避坑记忆，记录每轮模型改写、红队审查与代码 Diff。'),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 10),
-              Text('验真标的：', style: TextStyle(fontSize: 12, color: p.textMuted)),
-              SizedBox(
-                width: 178,
-                child: DropdownButtonFormField<String>(
-                  initialValue: _selectedSymbol,
-                  isExpanded: true,
-                  isDense: true,
-                  decoration: InputDecoration(
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                    filled: true,
-                    fillColor: p.input,
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(8),
-                      borderSide: BorderSide(color: p.borderSubtle),
-                    ),
-                  ),
-                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.textPrimary),
-                  items: symbolOptions.entries
-                      .map((e) => DropdownMenuItem(value: e.key, child: Text(e.value, overflow: TextOverflow.ellipsis)))
-                      .toList(),
-                  onChanged: (v) {
-                    if (v != null) setState(() => _selectedSymbol = v);
-                  },
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 11),
-
-          // 最近 3 条对话与研发反馈流（全宽展示，代码 Diff 舒展易读）
-          ...List.generate(_chatLog.length, (i) => i).reversed.take(3).toList().reversed.map(
-            (idx) {
-              final m = _chatLog[idx];
-              final isSys = m.role == 'system';
-              final hasDiff = m.codeDiff.isNotEmpty;
-              final diffOpen = _expandedDiffIndices.contains(idx);
-              return Align(
-                alignment: isSys ? Alignment.centerLeft : Alignment.centerRight,
-                child: Container(
-                  width: isSys ? double.infinity : null,
-                  margin: const EdgeInsets.only(bottom: 8),
-                  padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
-                  decoration: BoxDecoration(
-                    color: isSys ? p.emeraldSoft.withValues(alpha: 0.42) : p.elevated,
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: isSys ? p.emeraldLine : p.borderStrong),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      if (isSys && (m.llmMode != null || m.memoryCount > 0 || hasDiff)) ...[
-                        Wrap(
-                          spacing: 10,
-                          runSpacing: 4,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          children: [
-                            if (m.llmMode == 'live_llm')
-                              Text('✦ 真模型 · ${m.providerUsed ?? ''}', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: p.violet))
-                            else if (m.llmMode == 'offline_heuristic')
-                              Text('⚙ 离线示范推演', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: p.amber)),
-                            if (m.memoryCount > 0)
-                              Text('🧠 避坑记忆 ×${m.memoryCount}', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: p.cyan)),
-                            if (hasDiff)
-                              InkWell(
-                                onTap: () => setState(() {
-                                  if (diffOpen) {
-                                    _expandedDiffIndices.remove(idx);
-                                  } else {
-                                    _expandedDiffIndices.add(idx);
-                                  }
-                                }),
-                                child: Text(
-                                  diffOpen
-                                      ? '▾ 收起 Diff (+${m.addedLines}/-${m.removedLines})'
-                                      : '± 查看 Diff (+${m.addedLines}/-${m.removedLines})',
-                                  style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: p.emerald),
-                                ),
-                              ),
-                          ],
-                        ),
-                        const SizedBox(height: 5),
-                      ],
-                      Text(m.text, style: TextStyle(fontSize: 12.5, color: p.textPrimary, height: 1.48)),
-                      if (m.reviewerNotes != null && m.reviewerNotes!.isNotEmpty) ...[
-                        const SizedBox(height: 4),
-                        Text(m.reviewerNotes!, style: TextStyle(fontSize: 12, color: p.textSecondary)),
-                      ],
-                      if (m.familyWarning != null && m.familyWarning!.isNotEmpty) ...[
-                        const SizedBox(height: 4),
-                        Text('⚠ ${m.familyWarning!}', style: TextStyle(fontSize: 12, color: p.amber)),
-                      ],
-                      if (hasDiff && diffOpen) ...[
-                        const SizedBox(height: 8),
-                        Container(
-                          width: double.infinity,
-                          constraints: const BoxConstraints(maxHeight: 165),
-                          padding: const EdgeInsets.all(9),
-                          decoration: BoxDecoration(
-                            color: p.codeBg,
-                            borderRadius: BorderRadius.circular(8),
-                            border: Border.all(color: p.borderStrong),
-                          ),
-                          child: SingleChildScrollView(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: m.codeDiff.map((d) {
-                                final kind = '${d['kind'] ?? 'ctx'}';
-                                final prefix = kind == 'add' ? '+ ' : (kind == 'del' ? '- ' : '  ');
-                                final col = kind == 'add'
-                                    ? const Color(0xFF6EE7B7)
-                                    : (kind == 'del' ? const Color(0xFFFCA5A5) : const Color(0xFF94A3B8));
-                                return Text(
-                                  '$prefix${d['line'] ?? ''}',
-                                  style: TextStyle(fontFamily: 'Consolas', fontSize: 11.5, color: col, height: 1.4),
-                                );
-                              }).toList(),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-              );
-            },
-          ),
-          const SizedBox(height: 4),
-
-          // 通栏共创指令输入框
-          Container(
-            padding: const EdgeInsets.fromLTRB(14, 7, 8, 7),
-            decoration: BoxDecoration(
-              color: p.input,
-              borderRadius: BorderRadius.circular(11),
-              border: Border.all(color: p.borderStrong),
-            ),
-            child: Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: _chatCtrl,
-                    style: TextStyle(fontSize: 13, color: p.textPrimary),
-                    decoration: InputDecoration(
-                      hintText: '输入改写指令或风控约束，送入策略闯关…',
-                      hintStyle: TextStyle(fontSize: 12.5, color: p.textMuted),
-                      border: InputBorder.none,
-                      isDense: true,
-                    ),
-                    onSubmitted: (_) => _startBoundedResearch(),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                StudioBtn(
-                  p: p,
-                  label: _boundedRunning ? '闯关中...' : '▶ 送入闯关',
-                  variant: 'cta',
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                  onTap: _boundedRunning ? null : _startBoundedResearch,
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
   Widget _stepBadge(StudioPalette p, String numText) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
@@ -2468,10 +2332,87 @@ def generate_weights(universe_bars, params):
     );
   }
 
+  Widget _buildLabPassDataNoticeBanner(
+    StudioPalette p,
+    StudioStore s,
+    ({String title, String detail, List<String> missingModules}) issue,
+  ) {
+    final isBlocked = issue.title.contains('受阻');
+    return Container(
+      key: const Key('lab_pass_data_issue_banner'),
+      padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 9.5),
+      decoration: BoxDecoration(
+        color: isBlocked
+            ? p.coralSoft.withValues(alpha: p.isDark ? 0.36 : 0.62)
+            : p.amberSoft.withValues(alpha: p.isDark ? 0.36 : 0.62),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: isBlocked ? p.coralLine : p.amberLine, width: 1.2),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            isBlocked ? Icons.warning_amber_rounded : Icons.info_outline_rounded,
+            size: 18,
+            color: isBlocked ? p.coral : p.amber,
+          ),
+          const SizedBox(width: 9),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  issue.title,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w800,
+                    color: isBlocked ? p.coral : p.textPrimary,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  issue.detail,
+                  style: TextStyle(fontSize: 11.8, color: p.textSecondary, height: 1.4),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 10),
+          StudioBtn(
+            p: p,
+            label: '⇶ 去数据采集接通 →',
+            variant: 'gold',
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5.5),
+            onTap: () => s.selectNav(1),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _dnaModeBtn(StudioPalette p, String key, String label) {
     final on = _dnaMode == key;
     return InkWell(
-      onTap: () => setState(() => _dnaMode = key),
+      key: Key('lab_mode_tab_$key'),
+      onTap: () async {
+        if (key == 'prompt' && widget.store.collabMode == 'manual' && !on) {
+          final ok = await confirmOrSetupTempAiAssist(
+            context,
+            p,
+            widget.store,
+            taskLabel: '让 AI 按你的要求生成策略',
+          );
+          if (!ok || !mounted) return;
+        }
+        if (_hcCodeFocusNode.hasFocus) _hcCodeFocusNode.unfocus();
+        if (_pfCodeFocusNode.hasFocus) _pfCodeFocusNode.unfocus();
+        setState(() {
+          _dnaMode = key;
+          _hcCodeUnlocked = false;
+          _hcCodeWasFocused = false;
+          _pfCodeUnlocked = false;
+          _pfCodeWasFocused = false;
+        });
+      },
       borderRadius: BorderRadius.circular(6),
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
@@ -2554,12 +2495,12 @@ def generate_weights(universe_bars, params):
     final v = raw.trim();
     if (v.isEmpty) return '待评定';
     return switch (v) {
-      'verified_python_real' || 'L3' || 'L3_VERIFIED' => 'L3 真实行情+Python沙箱实证',
-      'holdout_pit_verified' || 'L4' || 'L4_HOLDOUT_PIT' => 'L4 冻结盲测+PIT多模块实证',
-      'shadow_incubated_30d' || 'L5' => 'L5 30交易日影子盘模拟实证',
-      'public_whitelist_real' || 'L2' => 'L2 公开白名单真实日线',
-      'rust_fallback_real' || 'L1' => 'L1 真实日线·原生信号轨',
-      'synthetic_demo' || 'L0' => 'L0 离线演示合成（禁铸卡）',
+      'verified_python_real' || 'L3' || 'L3_VERIFIED' => '真实行情 · 本机实算',
+      'holdout_pit_verified' || 'L4' || 'L4_HOLDOUT_PIT' => '真实行情 + 盲考复核',
+      'shadow_incubated_30d' || 'L5' => '30 天模拟盘实证',
+      'public_whitelist_real' || 'L2' => '公开真实日线',
+      'rust_fallback_real' || 'L1' => '真实日线基础测算',
+      'synthetic_demo' || 'L0' => '演示数据（不能存库）',
       _ => v,
     };
   }
@@ -2603,15 +2544,15 @@ def generate_weights(universe_bars, params):
             children: [
               MiniTag.tone(
                 p,
-                '证据：${_formatEvidenceLevelLabel(evRaw)}',
+                '数据来源：${_formatEvidenceLevelLabel(evRaw)}',
                 mintable ? 'cyan' : 'amber',
               ),
-              _inlineKv(p, '样本', barCnt > 0 ? '$barCnt 根' : '—', barCnt >= 180 ? p.emerald : p.amber),
-              _inlineKv(p, '区间', dateRange.isEmpty ? '—' : dateRange, p.textSecondary),
+              _inlineKv(p, '测算天数', barCnt > 0 ? '$barCnt 个交易日' : '—', barCnt >= 180 ? p.emerald : p.amber),
+              _inlineKv(p, '时间段', dateRange.isEmpty ? '—' : dateRange, p.textSecondary),
               if (trialCnt != null && trialCnt > 0)
-                _inlineKv(p, '试验', '第 $trialCnt 次', p.violet),
+                _inlineKv(p, '测试次数', '第 $trialCnt 次', p.violet),
               if (holdoutSharpe is num)
-                _inlineKv(p, '盲测夏普', holdoutSharpe.toStringAsFixed(2), p.cyan),
+                _inlineKv(p, '盲考稳健分', holdoutSharpe.toStringAsFixed(2), p.cyan),
             ],
           ),
           if (capReason.isNotEmpty) ...[
@@ -2676,104 +2617,149 @@ def generate_weights(universe_bars, params):
     );
   }
 
-  Widget _modeTab(StudioPalette p, String key, String label) {
-    final on = _orchMode == key;
-    return InkWell(
-      onTap: () => setState(() => _orchMode = key),
-      borderRadius: BorderRadius.circular(7),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+  /// 顶部策略工坊工位卡片：AI为主展示 AI 员工机器人 +「更换员工」；人工为主收起为极简静默条 +「临时召唤 AI 帮改」。
+  Widget _buildWorkshopStaffBar(StudioPalette p, StudioStore s) {
+    if (s.collabMode == 'manual') {
+      return Container(
+        key: const Key('lab_staff_bar'),
+        padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 10),
         decoration: BoxDecoration(
-          color: on ? p.violetSoft : Colors.transparent,
-          borderRadius: BorderRadius.circular(7),
-          border: Border.all(color: on ? p.violetLine : Colors.transparent),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(fontSize: 12.2, fontWeight: FontWeight.w700, color: on ? (p.isDark ? const Color(0xFFDDD6FE) : p.violet) : p.textSecondary),
-        ),
-      ),
-    );
-  }
-
-  Widget _agentChip(StudioPalette p, StudioStore s, String role, String model, Color dotCol, Color borderCol, ValueChanged<String> onPick) {
-    final models = s.availableModelNames;
-    final curSt = s.resolveModelNameStatus(model);
-    final statusDotCol = curSt.status == 'passed'
-        ? p.emerald
-        : (curSt.status == 'failed' ? p.coral : p.amber);
-    return PopupMenuButton<String>(
-      tooltip: '$role · ${curSt.message.isNotEmpty ? curSt.message : curSt.shortTag}',
-      color: p.surface,
-      onSelected: onPick,
-      itemBuilder: (_) => models.map((m) {
-        final mst = s.resolveModelNameStatus(m);
-        final dCol = mst.status == 'passed'
-            ? p.emerald
-            : (mst.status == 'failed' ? p.coral : p.amber);
-        return PopupMenuItem(
-          value: m,
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Flexible(
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    StudioDot(color: dCol, size: 7),
-                    const SizedBox(width: 7),
-                    Flexible(child: Text(m, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12.2, color: p.textPrimary))),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 10),
-              Text(mst.shortTag, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: dCol)),
-            ],
-          ),
-        );
-      }).toList(),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
-        decoration: BoxDecoration(
-          color: p.elevated,
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: borderCol),
+          color: p.surface,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: p.amberLine),
         ),
         child: Row(
-          mainAxisSize: MainAxisSize.min,
           children: [
-            StudioDot(color: dotCol, size: 7.5),
-            const SizedBox(width: 6),
-            Text(role, style: TextStyle(fontSize: 12.2, fontWeight: FontWeight.w700, color: p.textPrimary)),
-            const SizedBox(width: 7),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-              decoration: BoxDecoration(
-                color: p.input,
-                borderRadius: BorderRadius.circular(6),
-                border: Border.all(color: p.borderSubtle),
+            StudioDot(color: p.amber, size: 7.5),
+            const SizedBox(width: 9),
+            Text(
+              '人工为主模式',
+              style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800, color: p.textPrimary),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                '代码区已自由解锁 · 本机按 A 股真实行情执行 6 关检验',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 12.6, color: p.textSecondary),
               ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  StudioDot(color: statusDotCol, size: 6.2),
-                  const SizedBox(width: 5),
-                  Text('$model ▾', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.textPrimary)),
-                  const SizedBox(width: 5),
-                  Text(
-                    curSt.shortTag,
-                    style: TextStyle(
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w700,
-                      color: statusDotCol,
-                      fontFeatures: const [FontFeature.tabularFigures()],
-                    ),
-                  ),
-                ],
-              ),
+            ),
+            const SizedBox(width: 10),
+            StudioBtn(
+              key: const Key('lab_temp_wake_ai_btn'),
+              p: p,
+              label: '🤖 临时召唤 AI 帮改',
+              variant: 'violet',
+              padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 7),
+              onTap: () async {
+                final ok = await confirmOrSetupTempAiAssist(
+                  context,
+                  p,
+                  s,
+                  taskLabel: '让 AI 协助编写或优化策略',
+                );
+                if (!ok || !mounted) return;
+                setState(() => _dnaMode = 'prompt');
+              },
             ),
           ],
         ),
+      );
+    }
+
+    final mode = _orchMode;
+    final modeLabel = mode == 'single' ? '单工位' : (mode == 'multi' ? '三工位' : '红蓝对抗');
+    final routes = s.roleRoutes;
+    final slots = <({String role, String assigned})>[
+      (role: '1号工位：策略编辑员', assigned: '${routes['writer'] ?? ''}'.trim()),
+      if (mode != 'single') (role: '2号工位：策略审查员', assigned: '${routes['reviewer'] ?? ''}'.trim()),
+      if (mode == 'multi') (role: '3号工位：优化精简员', assigned: '${routes['optimizer'] ?? ''}'.trim()),
+    ];
+
+    return Container(
+      key: const Key('lab_staff_bar'),
+      padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 10),
+      decoration: BoxDecoration(
+        color: p.surface,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: p.borderSubtle),
+      ),
+      child: Row(
+        children: [
+          Text(
+            '策略工坊工位',
+            style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800, color: p.textPrimary),
+          ),
+          const SizedBox(width: 8),
+          MiniTag.tone(p, modeLabel, 'violet'),
+          const SizedBox(width: 12),
+          Expanded(
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: slots.map((slot) {
+                  final assigned = slot.assigned;
+                  final st = assigned.isEmpty ? null : s.resolveModelNameStatus(assigned);
+                  final dotCol = assigned.isEmpty
+                      ? p.amber
+                      : (st!.status == 'passed'
+                          ? p.emerald
+                          : (st.status == 'failed' ? p.coral : p.amber));
+                  return Container(
+                    margin: const EdgeInsets.only(right: 8),
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                    decoration: BoxDecoration(
+                      color: p.elevated,
+                      borderRadius: BorderRadius.circular(9),
+                      border: Border.all(
+                        color: assigned.isEmpty
+                            ? p.borderSubtle
+                            : (st!.status == 'passed'
+                                ? p.emeraldLine
+                                : (st.status == 'failed' ? p.coralLine : p.amberLine)),
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        WorkingRobotAvatar(
+                          statusColor: dotCol,
+                          working: assigned.isNotEmpty && st?.status != 'failed',
+                          isDark: p.isDark,
+                          size: 26,
+                        ),
+                        const SizedBox(width: 7),
+                        Text(
+                          slot.role,
+                          style: TextStyle(fontSize: 12.2, fontWeight: FontWeight.w700, color: p.textPrimary),
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          assigned.isEmpty ? '待安排' : assigned,
+                          style: TextStyle(
+                            fontSize: 11.8,
+                            fontWeight: FontWeight.w600,
+                            color: assigned.isEmpty ? p.textMuted : p.brandAccent,
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                }).toList(),
+              ),
+            ),
+          ),
+          const SizedBox(width: 10),
+          StudioBtn(
+            key: const Key('lab_change_staff_btn'),
+            p: p,
+            label: '更换员工',
+            variant: 'cta',
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+            onTap: () => s.reopenJourney(stage: 2),
+          ),
+        ],
       ),
     );
   }

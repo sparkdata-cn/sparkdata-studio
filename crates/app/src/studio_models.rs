@@ -15,6 +15,9 @@ pub struct SymbolPoolItem {
     pub price_basis: String,
     #[serde(default)]
     pub price_as_of: String,
+    /// 是否纳入「我的股票池」（联动总览展示与策略执行）；`false` 表示仅保存在「我的自选股」。
+    #[serde(default = "default_true_bool")]
+    pub in_pool: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -199,7 +202,7 @@ pub struct ConstitutionRule {
 }
 
 fn default_capital_yuan() -> f64 {
-    100_000.0
+    1_000_000.0
 }
 fn default_max_dd_limit_pct() -> f64 {
     -12.0
@@ -230,15 +233,14 @@ fn default_constitution_rules() -> Vec<ConstitutionRule> {
     vec![
         ConstitutionRule {
             id: "rule_stop_loss".into(),
-            text: "单笔亏损触及止损红线无条件执行降仓，禁止向下摊平死扛。".into(),
+            text: "单笔亏到止损线就干脆认赔，绝不越跌越补硬扛。".into(),
             source: "手动立规".into(),
             enabled: true,
             created_at: "2026-12-08 09:00:00".into(),
         },
         ConstitutionRule {
             id: "rule_causal_pit".into(),
-            text: "所有基本面与估值因子必须严格遵守公告披露次日生效（PIT），严禁引入未来函数。"
-                .into(),
+            text: "绝不拿事后才公布的财报或收盘价做“马后炮”信号。".into(),
             source: "回测失败记忆提炼".into(),
             enabled: true,
             created_at: "2026-12-08 09:00:00".into(),
@@ -262,6 +264,16 @@ pub struct TradingConstitution {
     pub ban_st: bool,
     #[serde(default)]
     pub ban_bse: bool,
+    #[serde(default)]
+    pub ban_star: bool,
+    #[serde(default)]
+    pub ban_chinext: bool,
+    #[serde(default)]
+    pub ban_penny_stock: bool,
+    #[serde(default)]
+    pub ban_low_liquidity: bool,
+    #[serde(default = "default_true_bool")]
+    pub ban_limit_chase: bool,
     #[serde(default = "default_ban_new_ipo_days")]
     pub ban_new_ipo_days: u32,
     #[serde(default = "default_preferred_styles")]
@@ -286,6 +298,11 @@ impl Default for TradingConstitution {
             max_holdings: default_max_holdings(),
             ban_st: true,
             ban_bse: false,
+            ban_star: false,
+            ban_chinext: false,
+            ban_penny_stock: false,
+            ban_low_liquidity: false,
+            ban_limit_chase: true,
             ban_new_ipo_days: default_ban_new_ipo_days(),
             preferred_styles: default_preferred_styles(),
             holding_horizon: default_holding_horizon(),
@@ -358,12 +375,31 @@ pub struct AttributionLog {
     pub created_at: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct StudioPreferences {
-    pub theme: String,      // "dark" | "light"
-    pub pnl_scheme: String, // "cn" | "intl"
+fn default_pref_theme() -> String {
+    "dark".into()
 }
 
+fn default_pref_pnl() -> String {
+    "cn".into()
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct StudioPreferences {
+    #[serde(default = "default_pref_theme")]
+    pub theme: String, // "dark" | "light"
+    #[serde(default = "default_pref_pnl")]
+    pub pnl_scheme: String, // "cn" | "intl"
+    #[serde(default)]
+    pub onboarding_dismissed: Option<bool>,
+    #[serde(default)]
+    pub journey_completed: Option<bool>,
+    #[serde(default)]
+    pub collab_mode: Option<String>, // "ai_full" | "ai_assist" | "manual"
+    #[serde(default)]
+    pub window_mode: Option<String>, // "fullscreen" | "windowed"
+}
+
+/// 初始默认股票池：严格对齐 SparkData 免注册公开预览白名单的 8 只 A 股股票（免 Key 即可直接拉取真实日线）。
 pub fn default_symbol_pool() -> Vec<SymbolPoolItem> {
     vec![
         SymbolPoolItem {
@@ -377,6 +413,7 @@ pub fn default_symbol_pool() -> Vec<SymbolPoolItem> {
             added_at: "2026-12-08".into(),
             price_basis: String::new(),
             price_as_of: String::new(),
+            in_pool: true,
         },
         SymbolPoolItem {
             symbol: "XSHE:300750".into(),
@@ -386,57 +423,88 @@ pub fn default_symbol_pool() -> Vec<SymbolPoolItem> {
             price: "—".into(),
             chg: "0.00%".into(),
             is_neg: false,
-            added_at: "2026-12-07".into(),
+            added_at: "2026-12-08".into(),
             price_basis: String::new(),
             price_as_of: String::new(),
+            in_pool: true,
         },
         SymbolPoolItem {
-            symbol: "XSHG:510300".into(),
-            name: "沪深300ETF".into(),
-            category: "宽基主仓".into(),
-            source: "manual".into(),
+            symbol: "XSHE:002594".into(),
+            name: "比亚迪".into(),
+            category: "公开白名单".into(),
+            source: "research".into(),
             price: "—".into(),
             chg: "0.00%".into(),
             is_neg: false,
-            added_at: "2026-12-06".into(),
+            added_at: "2026-12-08".into(),
             price_basis: String::new(),
             price_as_of: String::new(),
+            in_pool: true,
         },
         SymbolPoolItem {
-            symbol: "XSHG:518880".into(),
-            name: "黄金ETF".into(),
-            category: "避险资产".into(),
-            source: "manual".into(),
+            symbol: "XSHG:601318".into(),
+            name: "中国平安".into(),
+            category: "公开白名单".into(),
+            source: "research".into(),
             price: "—".into(),
             chg: "0.00%".into(),
             is_neg: false,
-            added_at: "2026-12-06".into(),
+            added_at: "2026-12-08".into(),
             price_basis: String::new(),
             price_as_of: String::new(),
+            in_pool: true,
         },
         SymbolPoolItem {
-            symbol: "XSHG:510880".into(),
-            name: "红利ETF".into(),
-            category: "防守主仓".into(),
-            source: "manual".into(),
+            symbol: "XSHG:600036".into(),
+            name: "招商银行".into(),
+            category: "公开白名单".into(),
+            source: "research".into(),
             price: "—".into(),
             chg: "0.00%".into(),
             is_neg: false,
-            added_at: "2026-12-06".into(),
+            added_at: "2026-12-08".into(),
             price_basis: String::new(),
             price_as_of: String::new(),
+            in_pool: true,
         },
         SymbolPoolItem {
-            symbol: "XSHE:159915".into(),
-            name: "创业板ETF".into(),
-            category: "弹性卫星".into(),
-            source: "manual".into(),
+            symbol: "XSHG:688981".into(),
+            name: "中芯国际".into(),
+            category: "公开白名单".into(),
+            source: "research".into(),
             price: "—".into(),
             chg: "0.00%".into(),
             is_neg: false,
-            added_at: "2026-12-06".into(),
+            added_at: "2026-12-08".into(),
             price_basis: String::new(),
             price_as_of: String::new(),
+            in_pool: true,
+        },
+        SymbolPoolItem {
+            symbol: "XSHG:600276".into(),
+            name: "恒瑞医药".into(),
+            category: "公开白名单".into(),
+            source: "research".into(),
+            price: "—".into(),
+            chg: "0.00%".into(),
+            is_neg: false,
+            added_at: "2026-12-08".into(),
+            price_basis: String::new(),
+            price_as_of: String::new(),
+            in_pool: true,
+        },
+        SymbolPoolItem {
+            symbol: "XSHE:300059".into(),
+            name: "东方财富".into(),
+            category: "公开白名单".into(),
+            source: "research".into(),
+            price: "—".into(),
+            chg: "0.00%".into(),
+            is_neg: false,
+            added_at: "2026-12-08".into(),
+            price_basis: String::new(),
+            price_as_of: String::new(),
+            in_pool: true,
         },
     ]
 }
@@ -463,28 +531,13 @@ pub fn default_llm_providers() -> Vec<LlmProvider> {
     vec![
         LlmProvider {
             id: "deepseek".into(),
-            name: "DeepSeek-R1".into(),
+            name: "deepseek-reasoner".into(),
             base_url: "https://api.deepseek.com/v1".into(),
             model_id: "deepseek-reasoner".into(),
-            role_hint: "策略代码撰稿主脑 · 高性价比推理".into(),
+            role_hint: "策略代码撰稿与深度推理".into(),
             is_local: false,
             key_configured: false,
-            key_mask: "未配置（可点击编辑）".into(),
-            latency_ms: 0,
-            enabled: true,
-            test_status: "untested".into(),
-            last_tested_at: String::new(),
-            last_test_message: String::new(),
-        },
-        LlmProvider {
-            id: "gemini".into(),
-            name: "Gemini 2.5 Pro".into(),
-            base_url: "https://generativelanguage.googleapis.com/v1beta/openai".into(),
-            model_id: "gemini-2.5-pro".into(),
-            role_hint: "独立红队代码与合规审计".into(),
-            is_local: false,
-            key_configured: false,
-            key_mask: "未配置（可点击编辑）".into(),
+            key_mask: "未配置（点击配置）".into(),
             latency_ms: 0,
             enabled: true,
             test_status: "untested".into(),
@@ -493,28 +546,13 @@ pub fn default_llm_providers() -> Vec<LlmProvider> {
         },
         LlmProvider {
             id: "qwen".into(),
-            name: "Qwen-Max（通义千问）".into(),
+            name: "qwen-max".into(),
             base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1".into(),
             model_id: "qwen-max".into(),
-            role_hint: "投研部中文财报与多空辩论".into(),
+            role_hint: "中文财报与红队策略审查".into(),
             is_local: false,
             key_configured: false,
-            key_mask: "未配置（可点击编辑）".into(),
-            latency_ms: 0,
-            enabled: true,
-            test_status: "untested".into(),
-            last_tested_at: String::new(),
-            last_test_message: String::new(),
-        },
-        LlmProvider {
-            id: "ollama".into(),
-            name: "Ollama 本地零费用".into(),
-            base_url: "http://127.0.0.1:11434/v1".into(),
-            model_id: "qwen2.5-coder:14b".into(),
-            role_hint: "本机私有 · 离线兜底 · 0 成本".into(),
-            is_local: true,
-            key_configured: true,
-            key_mask: "本机免 Key".into(),
+            key_mask: "未配置（点击配置）".into(),
             latency_ms: 0,
             enabled: true,
             test_status: "untested".into(),
@@ -528,9 +566,9 @@ pub fn default_research_experts() -> Vec<ResearchExpert> {
     vec![
         ResearchExpert {
             id: "e_tech".into(),
-            name: "量价与技术分析师".into(),
-            role_desc: "均线动量 · 波动率与支撑压力".into(),
-            model: "DeepSeek-R1".into(),
+            name: "走势看盘员".into(),
+            role_desc: "看近期涨跌趋势、成交活跃度和抗跌能力".into(),
+            model: String::new(),
             enabled: true,
             is_custom: false,
             sort_order: 1,
@@ -538,9 +576,9 @@ pub fn default_research_experts() -> Vec<ResearchExpert> {
         },
         ResearchExpert {
             id: "e_fin".into(),
-            name: "财报 PIT 排雷专家".into(),
-            role_desc: "三表质量 · 公告日无前视排雷".into(),
-            model: "DeepSeek-R1".into(),
+            name: "财报体检排雷员".into(),
+            role_desc: "查公司赚钱真假、欠债多少，避开业绩暴雷".into(),
+            model: String::new(),
             enabled: true,
             is_custom: false,
             sort_order: 2,
@@ -548,9 +586,9 @@ pub fn default_research_experts() -> Vec<ResearchExpert> {
         },
         ResearchExpert {
             id: "e_val".into(),
-            name: "估值分位分析师".into(),
-            role_desc: "PE/PB 历史温度 · 风格因子".into(),
-            model: "Gemini 2.5 Pro".into(),
+            name: "股价贵不贵评估员".into(),
+            role_desc: "对比历史价位，判断现在买是偏便宜还是偏贵".into(),
+            model: String::new(),
             enabled: true,
             is_custom: false,
             sort_order: 3,
@@ -558,9 +596,9 @@ pub fn default_research_experts() -> Vec<ResearchExpert> {
         },
         ResearchExpert {
             id: "e_cap".into(),
-            name: "资金与筹码追踪官".into(),
-            role_desc: "主力资金流 · 融资融券与量价".into(),
-            model: "Qwen-Max".into(),
+            name: "主力资金盯盘员".into(),
+            role_desc: "看主力资金进出方向、两融借钱买多不多".into(),
+            model: String::new(),
             enabled: true,
             is_custom: false,
             sort_order: 4,
@@ -568,9 +606,9 @@ pub fn default_research_experts() -> Vec<ResearchExpert> {
         },
         ResearchExpert {
             id: "e_res".into(),
-            name: "机构预期辩论官".into(),
-            role_desc: "一致预期修正 · 多空异构交锋".into(),
-            model: "Gemini 2.5 Pro".into(),
+            name: "机构看法汇总员".into(),
+            role_desc: "汇总各家券商最新看法，拆解看涨看跌理由".into(),
+            model: String::new(),
             enabled: true,
             is_custom: false,
             sort_order: 5,
@@ -583,7 +621,7 @@ pub fn default_custom_gates() -> Vec<CustomGateSpec> {
     vec![
         CustomGateSpec {
             id: "g_ast".into(),
-            name: "AST 安全沙箱".into(),
+            name: "代码防毒与不作弊".into(),
             metric: "ast".into(),
             op: "pass".into(),
             threshold: 0.0,
@@ -592,7 +630,7 @@ pub fn default_custom_gates() -> Vec<CustomGateSpec> {
         },
         CustomGateSpec {
             id: "g_sharpe".into(),
-            name: "样本外 OOS 夏普".into(),
+            name: "新行情考得稳不稳".into(),
             metric: "oos_sharpe".into(),
             op: ">=".into(),
             threshold: 1.10,
@@ -601,7 +639,7 @@ pub fn default_custom_gates() -> Vec<CustomGateSpec> {
         },
         CustomGateSpec {
             id: "g_dd".into(),
-            name: "最大回撤红线".into(),
+            name: "最惨亏多少守住线".into(),
             metric: "max_dd".into(),
             op: "<=".into(),
             threshold: 12.0,
@@ -610,7 +648,7 @@ pub fn default_custom_gates() -> Vec<CustomGateSpec> {
         },
         CustomGateSpec {
             id: "g_slip".into(),
-            name: "偏严滑点压测收益".into(),
+            name: "扣完手续费还能赚".into(),
             metric: "slippage_cagr".into(),
             op: ">=".into(),
             threshold: 8.0,
@@ -619,7 +657,7 @@ pub fn default_custom_gates() -> Vec<CustomGateSpec> {
         },
         CustomGateSpec {
             id: "g_corr".into(),
-            name: "库内低相关性".into(),
+            name: "不跟老策略撞车".into(),
             metric: "corr".into(),
             op: "<=".into(),
             threshold: 0.45,
@@ -628,7 +666,7 @@ pub fn default_custom_gates() -> Vec<CustomGateSpec> {
         },
         CustomGateSpec {
             id: "g_dsr".into(),
-            name: "DSR 防过拟合".into(),
+            name: "防凑巧蒙对考分".into(),
             metric: "dsr_prob".into(),
             op: ">=".into(),
             threshold: 0.55,
@@ -1264,7 +1302,7 @@ pub fn default_research_report(symbol: &str, name: &str) -> Value {
         "roe": "—",
         "hv20": "—",
         "rv_days": "—",
-        "zone_tag": "待采数（点击「同步并开展辩论」实时拉取真实 K 线计算）",
+        "zone_tag": "待采数（点击「开始研究」实时拉取真实 K 线计算）",
         "total_score": 0,
         "debate_mode": "pending_sync",
         "data_source": "pending_sync",
@@ -1272,15 +1310,15 @@ pub fn default_research_report(symbol: &str, name: &str) -> Value {
         "sleeping_experts": ["财报 PIT 排雷专家", "估值分位分析师", "资金与筹码追踪官", "机构预期辩论官"],
         "scores": [],
         "pros": if is_etf {
-            "场内 ETF 交易摩擦低且天然规避单票非系统性风险，点击上方同步按钮即可基于真实 K 线实算量价结构与多空辩论。"
+            "场内 ETF 交易摩擦低且天然规避单票非系统性风险，点击上方「开始研究」即可基于真实 K 线实算量价结构与多空辩论。"
         } else {
-            "当前标的尚未拉取本机真实切片，请点击「同步并开展辩论」拉取真实行情；点亮财务/估值/一致预期模块后将自动注入真实财报与估值数据。"
+            "当前标的尚未拉取本机真实切片，请点击「开始研究」拉取真实行情；点亮财务/估值/一致预期模块后将自动注入真实财报与估值数据。"
         },
         "risks": "严禁在未拉取真实行情与财务切片前凭空预设估值结论；请以实采 K 线与公告日 PIT 财报为准。",
         "bulls": [
             {
                 "title": "待拉取真实 K 线实算量价结构 [基础行情]",
-                "body": "点击「同步并开展辩论」后将由后端实时计算 MA20 / MA60 / HV20 / 近 60 日客观高低区间。",
+                "body": "点击「开始研究」后将由后端实时计算 MA20 / MA60 / HV20 / 近 60 日客观高低区间。",
                 "module_code": "basic",
                 "module_name": "基础行情",
                 "expert": "量价与技术分析师"
@@ -1299,7 +1337,7 @@ pub fn default_research_report(symbol: &str, name: &str) -> Value {
                 "expert": "量价与技术分析师"
             }
         ],
-        "judge": "当前为初始待采数空态，不展示任何静态兜底估值或虚构曲线；点击「同步并开展辩论」后将基于实采数据生成客观研究结论。",
+        "judge": "当前为初始待采数空态，不展示任何静态兜底估值或虚构曲线；点击「开始研究」后将基于实采数据生成客观研究结论。",
         "fin_rows": fin_rows,
         "memo_thesis": "先同步真实历史行情与财务/估值切片，再结合个人交易宪法提取可量化规则。",
         "memo_quant_hint": "完成同步后可将实算趋势与波动参数一键送入 AI 策略工坊做样本外回测验真。",

@@ -318,7 +318,16 @@ pub(super) async fn post_backtest(
         .filter(|v| v.is_finite() && *v >= 1_000.0)
         .unwrap_or(constitution.capital_yuan);
     let ban_reason =
-        crate::ashare_rules::check_constitution_entry_ban(&sym, &sym_name, &constitution);
+        crate::ashare_rules::check_constitution_entry_ban(&sym, &sym_name, &constitution).or_else(
+            || {
+                crate::ashare_rules::check_constitution_bar_filters(
+                    &sym,
+                    &sym_name,
+                    &bars_for_exec,
+                    &constitution,
+                )
+            },
+        );
 
     let mut out = studio_backtest::run_backtest(studio_backtest::BacktestParams {
         symbol: &sym,
@@ -1571,7 +1580,16 @@ pub(super) async fn evaluate_strategy_in_sandbox_with_context(
         .filter(|v| v.is_finite() && *v >= 1_000.0)
         .unwrap_or(constitution.capital_yuan);
     let ban_reason =
-        crate::ashare_rules::check_constitution_entry_ban(sym, &sym_name, &constitution);
+        crate::ashare_rules::check_constitution_entry_ban(sym, &sym_name, &constitution).or_else(
+            || {
+                crate::ashare_rules::check_constitution_bar_filters(
+                    sym,
+                    &sym_name,
+                    &bars_for_run,
+                    &constitution,
+                )
+            },
+        );
     let eff_trial = trial_count_override.unwrap_or(db_trial_cnt).max(1);
 
     studio_backtest::run_backtest(studio_backtest::BacktestParams {
@@ -2002,6 +2020,12 @@ pub(super) async fn post_handcraft_evaluate(
         &enabled_hub_mods,
     )
     .await?;
+    let bar_ban_reason = crate::ashare_rules::check_constitution_bar_filters(
+        &sym,
+        &sym_name,
+        &bars_for_eval,
+        &constitution,
+    );
     let outcome = evaluate_strategy_in_sandbox_with_context(
         &state,
         &sym,
@@ -2021,7 +2045,8 @@ pub(super) async fn post_handcraft_evaluate(
     .await;
 
     let ban_reason =
-        crate::ashare_rules::check_constitution_entry_ban(&sym, &sym_name, &constitution);
+        crate::ashare_rules::check_constitution_entry_ban(&sym, &sym_name, &constitution)
+            .or(bar_ban_reason);
     let sandbox_rejection = crate::ashare_rules::classify_sandbox_rejection(
         &outcome.ast_audit,
         &outcome.signal_engine,

@@ -236,12 +236,12 @@ class StrategyTierSpec {
 
   static String fullLabel(dynamic rawTier, {bool isCrown = false, bool isArchived = false}) {
     return switch (normalize(rawTier, isCrown: isCrown, isArchived: isArchived)) {
-      'CROWN' => '👑 王冠 SSS',
-      'SSS' => '✦ SSS 传说',
-      'SS' => '◆ SS 史诗',
-      'S' => '◈ S 稀有',
-      'A' => 'A 精良',
-      'B' => 'B 原坯',
+      'CROWN' => '👑 王冠 SSS（30天实证）',
+      'SSS' => '✦ SSS 硬核全优',
+      'SS' => '◆ SS 稳健抗跌',
+      'S' => '◈ S 盲考过关',
+      'A' => 'A 长线初检',
+      'B' => 'B 初步试跑',
       _ => '已归档',
     };
   }
@@ -252,8 +252,8 @@ class StrategyTierSpec {
       'SSS' => '✦ SSS',
       'SS' => '◆ SS',
       'S' => '◈ S',
-      'A' => 'A 精良',
-      'B' => 'B 原坯',
+      'A' => 'A 初检',
+      'B' => 'B 试跑',
       _ => '已归档',
     };
   }
@@ -294,12 +294,12 @@ class StrategyTierSpec {
   static String unlockTooltip(String slotKey, {bool isCrown = false}) {
     final key = isCrown ? 'CROWN' : slotKey.toUpperCase();
     return switch (key) {
-      'B' => 'B 原坯：通过 AST 安全沙箱 + 零未来函数校验，或从外部/社区导入尚未在本机实测验真的初始策略卡',
-      'A' => 'A 精良：过闸 ≥ 4/6，且年化 ≥ 5.0%、OOS 夏普 ≥ 0.70、最大回撤 ≤ 16.0%（放宽官方基准闸门封顶最高 A 级）',
-      'S' => '◈ S 稀有：6 道官方基准闸门 100% 闭合通过（OOS 夏普 ≥ 1.10、年化 ≥ 8.0%、回撤 ≤ 12.0%、相关性 ≤ 0.45、DSR ≥ 0.55、成交 ≥ 4 笔）',
-      'SS' => '◆ SS 史诗：真实 SparkData 行情 + 样本 ≥ 180 根 + 成交 ≥ 6 笔 + 参数 ≤ 6 + OOS 夏普 ≥ 1.50 + 年化 ≥ 14.0% + 回撤 ≤ 9.5% + DSR ≥ 0.72 + WF 最弱折 ≥ 0.65',
-      'SSS' => '✦ SSS 传说：真实 SparkData 行情 + 样本 ≥ 240 根 + 成交 ≥ 10 笔 + 参数 ≤ 5 + OOS 夏普 ≥ 1.95 + 年化 ≥ 20.0% + 回撤 ≤ 7.5% + DSR ≥ 0.85 + WF 最弱折 ≥ 1.00 + 弱市抗跌 ≤ 7.5%',
-      'CROWN' => '👑 王冠 SSS：仅限 SSS 传说卡投入本机影子盘完成 30 个真实交易日盘后连续孵化且回撤守住 -12% 后自动加冕（S/SS 满 30 日获 🏅 30日实证勋章）',
+      'B' => 'B 初步试跑：通过代码安全检查且无“马后炮”作弊，但测试行情天数还短，或刚导入还没真测过（专业口径：AST 沙箱 + 无未来函数）',
+      'A' => 'A 长线初检：6 道防坑检查过了至少 4 道，平均年赚 ≥ 5%、赚得稳(夏普) ≥ 0.70、最惨跌 ≤ 16%',
+      'S' => '◈ S 盲考过关：6 道防坑检查全部通过（新行情盲考稳健分 ≥ 1.10、年赚 ≥ 8%、最惨跌 ≤ 12%、防凑巧蒙对 DSR ≥ 0.55、至少买卖 4 次）',
+      'SS' => '◆ SS 稳健抗跌：真实历史行情 ≥ 180 天、买卖 ≥ 6 次、规则参数 ≤ 6 个、年赚 ≥ 14%、最惨跌 ≤ 9.5%、盲考夏普 ≥ 1.50、DSR ≥ 0.72',
+      'SSS' => '✦ SSS 硬核全优：真实历史行情 ≥ 240 天、买卖 ≥ 10 次、参数 ≤ 5 个、年赚 ≥ 20%、最惨跌 ≤ 7.5%、盲考夏普 ≥ 1.95、DSR ≥ 0.85 且熊市抗跌',
+      'CROWN' => '👑 王冠 SSS：SSS 策略放进模拟盘收盘连跟 30 个交易日、期间最惨跌守住 -12% 后自动加冕（S/SS 满 30 天获 🏅 30天模拟实证）',
       _ => '',
     };
   }
@@ -326,44 +326,44 @@ class StrategyTierSpec {
     if (norm == 'B') {
       nextTier = 'A';
       score = 35;
-      if (sharpe < 0.70) missing.add('OOS 夏普 ${sharpe.toStringAsFixed(2)} / 0.70（差 +${(0.70 - sharpe).toStringAsFixed(2)}）');
-      if (cagr < 5.0) missing.add('年化收益 ${cagr.toStringAsFixed(1)}% / 5.0%（差 +${(5.0 - cagr).toStringAsFixed(1)}%）');
+      if (sharpe < 0.70) missing.add('盲考抗震分 ${sharpe.toStringAsFixed(2)} / 0.70（差 +${(0.70 - sharpe).toStringAsFixed(2)}）');
+      if (cagr < 5.0) missing.add('平均年赚 ${cagr.toStringAsFixed(1)}% / 5.0%（差 +${(5.0 - cagr).toStringAsFixed(1)}%）');
       if (ddAbs > 16.0 || ddAbs == 0.0) {
-        if (ddAbs > 16.0) missing.add('最大回撤 -${ddAbs.toStringAsFixed(1)}% / -16.0%（需收窄 ${(ddAbs - 16.0).toStringAsFixed(1)}%）');
+        if (ddAbs > 16.0) missing.add('史上最惨跌 -${ddAbs.toStringAsFixed(1)}% / -16.0%（需少跌 ${(ddAbs - 16.0).toStringAsFixed(1)}%）');
       }
-      if (missing.isEmpty) missing.add('需在本机真实行情沙箱完成完整回测验真以晋升 A / S 级');
+      if (missing.isEmpty) missing.add('请用本机真实行情跑完一次完整验真，即可升级 A / S 级');
     } else if (norm == 'A') {
       nextTier = 'S';
       score = 56;
-      if (sharpe < 1.10) missing.add('OOS 夏普 ${sharpe.toStringAsFixed(2)} / 1.10（差 +${(1.10 - sharpe).toStringAsFixed(2)}）');
-      if (cagr < 8.0) missing.add('年化收益 ${cagr.toStringAsFixed(1)}% / 8.0%（差 +${(8.0 - cagr).toStringAsFixed(1)}%）');
-      if (ddAbs > 12.0) missing.add('最大回撤 -${ddAbs.toStringAsFixed(1)}% / -12.0%（需压缩 ${(ddAbs - 12.0).toStringAsFixed(1)}%）');
-      if (corr > 0.45) missing.add('相关性 ${corr.toStringAsFixed(2)} / 0.45（需降低 ${(corr - 0.45).toStringAsFixed(2)}）');
-      if (missing.isEmpty) missing.add('需保持 6 道官方基准闸门全闭合且 DSR ≥ 0.55、成交 ≥ 4 笔');
+      if (sharpe < 1.10) missing.add('盲考抗震分 ${sharpe.toStringAsFixed(2)} / 1.10（差 +${(1.10 - sharpe).toStringAsFixed(2)}）');
+      if (cagr < 8.0) missing.add('平均年赚 ${cagr.toStringAsFixed(1)}% / 8.0%（差 +${(8.0 - cagr).toStringAsFixed(1)}%）');
+      if (ddAbs > 12.0) missing.add('史上最惨跌 -${ddAbs.toStringAsFixed(1)}% / -12.0%（需少跌 ${(ddAbs - 12.0).toStringAsFixed(1)}%）');
+      if (corr > 0.45) missing.add('跟其他策略撞车度 ${corr.toStringAsFixed(2)} / 0.45（需降低 ${(corr - 0.45).toStringAsFixed(2)}）');
+      if (missing.isEmpty) missing.add('需 6 道防坑检查全过、防蒙对分 DSR ≥ 0.55 且至少买卖 4 次');
     } else if (norm == 'S') {
       nextTier = 'SS';
       score = 74;
-      if (sharpe < 1.50) missing.add('OOS 夏普 ${sharpe.toStringAsFixed(2)} / 1.50（差 +${(1.50 - sharpe).toStringAsFixed(2)}）');
-      if (cagr < 14.0) missing.add('年化收益 ${cagr.toStringAsFixed(1)}% / 14.0%（差 +${(14.0 - cagr).toStringAsFixed(1)}%）');
-      if (ddAbs > 9.5) missing.add('最大回撤 -${ddAbs.toStringAsFixed(1)}% / -9.5%（需压缩 ${(ddAbs - 9.5).toStringAsFixed(1)}%）');
-      if (corr > 0.38) missing.add('相关性 ${corr.toStringAsFixed(2)} / 0.38（需降低 ${(corr - 0.38).toStringAsFixed(2)}）');
-      if (params > 6) missing.add('自由参数 $params 个 / ≤6 个（需精简 ${params - 6} 个）');
-      if (missing.isEmpty) missing.add('需满足真实行情样本 ≥180 根、DSR ≥ 0.72 且 Walk-Forward 最弱折夏普 ≥ 0.65');
+      if (sharpe < 1.50) missing.add('盲考抗震分 ${sharpe.toStringAsFixed(2)} / 1.50（差 +${(1.50 - sharpe).toStringAsFixed(2)}）');
+      if (cagr < 14.0) missing.add('平均年赚 ${cagr.toStringAsFixed(1)}% / 14.0%（差 +${(14.0 - cagr).toStringAsFixed(1)}%）');
+      if (ddAbs > 9.5) missing.add('史上最惨跌 -${ddAbs.toStringAsFixed(1)}% / -9.5%（需少跌 ${(ddAbs - 9.5).toStringAsFixed(1)}%）');
+      if (corr > 0.38) missing.add('策略撞车度 ${corr.toStringAsFixed(2)} / 0.38（需降低 ${(corr - 0.38).toStringAsFixed(2)}）');
+      if (params > 6) missing.add('规则参数 $params 个 / ≤6 个（防过度微调，需砍掉 ${params - 6} 个）');
+      if (missing.isEmpty) missing.add('需真实行情 ≥180 天、防蒙对 DSR ≥ 0.72 且分阶段盲考最差段 ≥ 0.65');
     } else if (norm == 'SS') {
       nextTier = 'SSS';
       score = 88;
-      if (sharpe < 1.95) missing.add('OOS 夏普 ${sharpe.toStringAsFixed(2)} / 1.95（差 +${(1.95 - sharpe).toStringAsFixed(2)}）');
-      if (cagr < 20.0) missing.add('年化收益 ${cagr.toStringAsFixed(1)}% / 20.0%（差 +${(20.0 - cagr).toStringAsFixed(1)}%）');
-      if (ddAbs > 7.5) missing.add('最大回撤 -${ddAbs.toStringAsFixed(1)}% / -7.5%（需压缩 ${(ddAbs - 7.5).toStringAsFixed(1)}%）');
-      if (corr > 0.30) missing.add('相关性 ${corr.toStringAsFixed(2)} / 0.30（需降低 ${(corr - 0.30).toStringAsFixed(2)}）');
-      if (params > 5) missing.add('自由参数 $params 个 / ≤5 个（需精简 ${params - 5} 个）');
-      if (missing.isEmpty) missing.add('需满足样本 ≥240 根、DSR ≥ 0.85、WF 最弱折 ≥ 1.00 及弱市回调段回撤 ≤ 7.5%');
+      if (sharpe < 1.95) missing.add('盲考抗震分 ${sharpe.toStringAsFixed(2)} / 1.95（差 +${(1.95 - sharpe).toStringAsFixed(2)}）');
+      if (cagr < 20.0) missing.add('平均年赚 ${cagr.toStringAsFixed(1)}% / 20.0%（差 +${(20.0 - cagr).toStringAsFixed(1)}%）');
+      if (ddAbs > 7.5) missing.add('史上最惨跌 -${ddAbs.toStringAsFixed(1)}% / -7.5%（需少跌 ${(ddAbs - 7.5).toStringAsFixed(1)}%）');
+      if (corr > 0.30) missing.add('策略撞车度 ${corr.toStringAsFixed(2)} / 0.30（需降低 ${(corr - 0.30).toStringAsFixed(2)}）');
+      if (params > 5) missing.add('规则参数 $params 个 / ≤5 个（防过度微调，需砍掉 ${params - 5} 个）');
+      if (missing.isEmpty) missing.add('需真实行情 ≥240 天、DSR ≥ 0.85、分阶段最差段 ≥ 1.00 且熊市跌 ≤ 7.5%');
     } else if (norm == 'SSS') {
       nextTier = '👑 王冠 SSS';
       score = 96;
       final remDays = (30 - incDays).clamp(0, 30);
       if (remDays > 0) {
-        missing.add('本机影子盘真实盘后连续孵化 $incDays / 30 交易日（尚需 $remDays 日且期间回撤守住 -12%）');
+        missing.add('放进模拟盘收盘连跟 $incDays / 30 个交易日（还差 $remDays 天，期间最惨跌守住 -12%）');
       }
     } else if (norm == 'CROWN') {
       nextTier = '';
@@ -607,7 +607,7 @@ class StudioDisclosure extends StatefulWidget {
     this.initiallyExpanded = false,
     this.autoExpandWhen = false,
     required this.child,
-    this.contentPadding = const EdgeInsets.only(top: 10),
+    this.contentPadding = const EdgeInsets.fromLTRB(12, 4, 12, 12),
   });
 
   @override
@@ -690,12 +690,7 @@ class _StudioDisclosureState extends State<StudioDisclosure> {
           ),
           if (_expanded)
             Padding(
-              padding: EdgeInsets.fromLTRB(
-                12,
-                widget.contentPadding.vertical > 0 ? 4 : 0,
-                12,
-                12,
-              ),
+              padding: widget.contentPadding,
               child: widget.child,
             ),
         ],
