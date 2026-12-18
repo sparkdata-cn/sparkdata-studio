@@ -543,13 +543,13 @@ class RiskGuard:
         digits = "".join(ch for ch in raw if ch.isdigit())[:6]
         if cls.BAN_BSE and (raw.endswith(".BJ") or raw.startswith("XBSE:") or digits.startswith(("8", "4", "92"))):
             return True
-        if cls.BAN_STAR and digits.startswith("688"):
+        if cls.BAN_STAR and digits.startswith(("688", "689")):
             return True
-        if cls.BAN_CHINEXT and digits.startswith("300"):
+        if cls.BAN_CHINEXT and digits.startswith(("300", "301")):
             return True
         if cls.BAN_PENNY_STOCK and price > 0.0 and price < 2.0:
             return True
-        if cls.BAN_NEW_IPO_DAYS > 0 and display_name and display_name[:1] in ("N", "C"):
+        if cls.BAN_NEW_IPO_DAYS > 0 and display_name and display_name[:1] in ("N", "C") and not digits.startswith(("5", "1")):
             return True
         return False
 
@@ -879,13 +879,13 @@ class RiskGuard:
         digits = "".join(ch for ch in raw if ch.isdigit())[:6]
         if cls.BAN_BSE and (raw.endswith(".BJ") or raw.startswith("XBSE:") or digits.startswith(("8", "4", "92"))):
             return True
-        if cls.BAN_STAR and digits.startswith("688"):
+        if cls.BAN_STAR and digits.startswith(("688", "689")):
             return True
-        if cls.BAN_CHINEXT and digits.startswith("300"):
+        if cls.BAN_CHINEXT and digits.startswith(("300", "301")):
             return True
         if cls.BAN_PENNY_STOCK and price > 0.0 and price < 2.0:
             return True
-        if cls.BAN_NEW_IPO_DAYS > 0 and display_name and display_name[:1] in ("N", "C"):
+        if cls.BAN_NEW_IPO_DAYS > 0 and display_name and display_name[:1] in ("N", "C") and not digits.startswith(("5", "1")):
             return True
         return False
 

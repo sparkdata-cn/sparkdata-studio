@@ -5,6 +5,20 @@ import '../theme/studio_theme.dart';
 import '../widgets/share_card_exporter.dart';
 import '../widgets/studio_fx.dart';
 
+/// 从本地 CSV 文件名中提取 6 位 A 股/ETF 代码并补全标准交易所前缀（北交所 92/8/4 优先于上交所 9）。
+String inferSymbolFromCsvFilename(String filename) {
+  final m = RegExp(r'(\d{6})').firstMatch(filename);
+  if (m == null) return '';
+  final code = m.group(1)!;
+  if (code.startsWith('92') || code.startsWith('8') || code.startsWith('4')) {
+    return 'XBSE:$code';
+  }
+  if (code.startsWith('6') || code.startsWith('5') || code.startsWith('9')) {
+    return 'XSHG:$code';
+  }
+  return 'XSHE:$code';
+}
+
 /// 第 2 幕（纯手工专属）：「配好你的本机验真考场」
 /// - 跳过所有 AI 模型与 API Key 配置，零打扰直达极客/手工策略玩家最关心的两件事：
 ///   1) 左区：A 股真实撮合成本（T+1 / 涨跌停 / 佣金 / 印花税 / 滑点）与本机零上传 CSV 行情挂载
@@ -62,23 +76,10 @@ class _JourneyAct2ManualLabState extends State<JourneyAct2ManualLab> {
     return '万分之 $clean';
   }
 
-  String _inferSymbolFromFilename(String filename) {
-    final m = RegExp(r'(\d{6})').firstMatch(filename);
-    if (m == null) return '';
-    final code = m.group(1)!;
-    if (code.startsWith('6') || code.startsWith('5') || code.startsWith('9')) {
-      return 'XSHG:$code';
-    }
-    if (code.startsWith('8') || code.startsWith('4') || code.startsWith('92')) {
-      return 'XBSE:$code';
-    }
-    return 'XSHE:$code';
-  }
-
   Future<void> _pickAndImportCsvWithConfirm(BuildContext context, StudioStore s) async {
     final picked = await pickLocalCsvFileText();
     if (picked == null || picked.text.isEmpty || !context.mounted) return;
-    final guessedSym = _inferSymbolFromFilename(picked.name);
+    final guessedSym = inferSymbolFromCsvFilename(picked.name);
     final guessedName = picked.name.replaceAll(RegExp(r'\.csv$', caseSensitive: false), '').trim();
     final symCtrl = TextEditingController(text: guessedSym);
     final nameCtrl = TextEditingController(text: guessedName);

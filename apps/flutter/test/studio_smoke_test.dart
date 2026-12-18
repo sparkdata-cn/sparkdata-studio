@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sparkdata_studio/api.dart';
 import 'package:sparkdata_studio/main.dart';
+import 'package:sparkdata_studio/pages/journey_act2_manual_lab.dart';
 import 'package:sparkdata_studio/state/nav_routes.dart';
 import 'package:sparkdata_studio/state/studio_store.dart';
 import 'package:sparkdata_studio/theme/studio_theme.dart';
@@ -979,6 +980,14 @@ void main() {
       'data_deps': 'SparkData (基础行情 · PE / PB 估值)',
     };
     expect(store.resolveStrategyRequiredModules(valCard), containsAll(['basic', 'valuation']));
+
+    // P1-R2-3: CSV 文件名代码推断（北交所 92/8/4 优先于上交所 9）
+    expect(inferSymbolFromCsvFilename('920001.csv'), 'XBSE:920001');
+    expect(inferSymbolFromCsvFilename('832566_daily.csv'), 'XBSE:832566');
+    expect(inferSymbolFromCsvFilename('430047.csv'), 'XBSE:430047');
+    expect(inferSymbolFromCsvFilename('600519_maotai.csv'), 'XSHG:600519');
+    expect(inferSymbolFromCsvFilename('900901.csv'), 'XSHG:900901');
+    expect(inferSymbolFromCsvFilename('300750.csv'), 'XSHE:300750');
 
     // 编译 8 项硬避雷 + 100 万默认本金
     final compiled = store.compilePromptDna('策略基线 {{交易宪法}}');

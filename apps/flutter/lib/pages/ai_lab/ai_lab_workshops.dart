@@ -62,7 +62,10 @@ extension _AiLabWorkshops on _AiLabPageState {
       _hcError = null;
     });
     try {
-      final res = await s.adaptHandcraftCodeStrict(rawCode: raw, targetModel: _effectiveWriter);
+      final adaptTarget = (s.collabMode == 'manual' && s.tempAiAssistModel.isNotEmpty)
+          ? s.tempAiAssistModel
+          : _effectiveWriter;
+      final res = await s.adaptHandcraftCodeStrict(rawCode: raw, targetModel: adaptTarget);
       if (!mounted) return;
       final adapted = '${res['adapted_code'] ?? ''}'.trim();
       _update(() {

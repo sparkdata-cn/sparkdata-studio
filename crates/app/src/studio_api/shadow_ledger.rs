@@ -332,6 +332,13 @@ pub(super) async fn post_shadow_rebalance(
         })
         .await?;
 
+    let held_symbols: std::collections::HashSet<String> = positions
+        .iter()
+        .filter(|p| p.shares > 0)
+        .map(|p| p.symbol.clone())
+        .collect();
+    let mut buy_blocked_symbols: std::collections::HashSet<String> =
+        std::collections::HashSet::new();
     let mut skipped_cards: Vec<Value> = Vec::new();
     let mut raw_target_pct: std::collections::BTreeMap<String, f64> =
         std::collections::BTreeMap::new();
@@ -468,25 +475,23 @@ pub(super) async fn post_shadow_rebalance(
                     continue;
                 }
                 if let Some((_, sym_bars)) = aligned.iter().find(|(s, _)| s == sym) {
-                    if crate::ashare_rules::check_constitution_bar_filters_with_source(
-                        sym,
-                        &nm,
-                        sym_bars,
-                        "",
-                        false,
-                        &constitution,
-                    )
-                    .is_some()
-                    {
-                        continue;
-                    }
-                    if sym_bars.len() >= 2 {
+                    let bar_filter_hit =
+                        crate::ashare_rules::check_constitution_bar_filters_with_source(
+                            sym,
+                            &nm,
+                            sym_bars,
+                            "",
+                            false,
+                            &constitution,
+                        )
+                        .is_some();
+                    let buy_bar_hit = if sym_bars.len() >= 2 {
                         let last_idx = sym_bars.len() - 1;
                         let sec_r = classify_ashare_security(sym, &nm);
                         let prev_c = sym_bars[last_idx - 1].close.max(0.001);
                         let exec_b = sym_bars[last_idx].close;
                         let chg = exec_b / prev_c - 1.0;
-                        if crate::ashare_rules::is_buy_blocked_by_constitution_on_bar(
+                        crate::ashare_rules::is_buy_blocked_by_constitution_on_bar(
                             sym,
                             &nm,
                             sym_bars,
@@ -497,7 +502,14 @@ pub(super) async fn post_shadow_rebalance(
                             &constitution,
                         )
                         .is_some()
-                        {
+                    } else {
+                        false
+                    };
+                    if bar_filter_hit || buy_bar_hit {
+                        buy_blocked_symbols.insert(sym.clone());
+                        // 未持仓标的在禁买日不写入 raw_target_pct（避免挤占持仓名额）；
+                        // 已持仓标的照常写入以维持目标权重，绝不触发卖出腿在涨停日反向强行清仓！
+                        if !held_symbols.contains(sym) {
                             continue;
                         }
                     }
@@ -530,20 +542,24 @@ pub(super) async fn post_shadow_rebalance(
                 }));
                 continue;
             };
-            if let Some(bar_ban) = crate::ashare_rules::check_constitution_bar_filters_with_source(
+            let bar_ban_opt = crate::ashare_rules::check_constitution_bar_filters_with_source(
                 &primary_sym,
                 &nm,
                 &bars,
                 ds,
                 true,
                 &constitution,
-            ) {
-                skipped_cards.push(json!({
-                    "id": card.id,
-                    "name": card.name,
-                    "reason": bar_ban,
-                }));
-                continue;
+            );
+            if let Some(bar_ban) = bar_ban_opt {
+                buy_blocked_symbols.insert(primary_sym.clone());
+                if !held_symbols.contains(&primary_sym) {
+                    skipped_cards.push(json!({
+                        "id": card.id,
+                        "name": card.name,
+                        "reason": bar_ban,
+                    }));
+                    continue;
+                }
             }
             let single_buy_blocked_today = if bars.len() >= 2 {
                 let last_idx = bars.len() - 1;
@@ -565,6 +581,9 @@ pub(super) async fn post_shadow_rebalance(
             } else {
                 false
             };
+            if single_buy_blocked_today {
+                buy_blocked_symbols.insert(primary_sym.clone());
+            }
             let bars_json = serde_json::to_value(&bars).unwrap_or(json!([]));
             let params_json = studio_export::extract_strategy_params_json(&card.code, false);
             let py =
@@ -605,7 +624,11 @@ pub(super) async fn post_shadow_rebalance(
                     ),
                 );
             }
-            if last_sig > 0.0001 && !single_buy_blocked_today {
+            // 仅对未持仓标的在禁买日跳过写入 raw_target_pct；已持仓标的照常写入以防卖出腿在涨停日误清仓
+            if last_sig > 0.0001
+                && (!buy_blocked_symbols.contains(&primary_sym)
+                    || held_symbols.contains(&primary_sym))
+            {
                 *raw_target_pct.entry(primary_sym.clone()).or_insert(0.0) += last_sig * quota_pct;
                 let tags = symbol_tags.entry(primary_sym).or_default();
                 if !tags.contains(&card.name) {
@@ -788,7 +811,10 @@ pub(super) async fn post_shadow_rebalance(
             let Some((nm, px, bar_dt)) = symbol_market.get(&sym).cloned() else {
                 continue;
             };
-            if px <= 0.0 || check_constitution_entry_ban(&sym, &nm, &constitution).is_some() {
+            if px <= 0.0
+                || buy_blocked_symbols.contains(&sym)
+                || check_constitution_entry_ban(&sym, &nm, &constitution).is_some()
+            {
                 continue;
             }
             let cur_shares = next_positions

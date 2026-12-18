@@ -1332,7 +1332,7 @@ fn build_bootstrap_snapshot(
             "kind": "exec",
             "tone": "green",
             "text": format!(
-                "影子盘账本最近记录：{} {} {} 股（{} · 当前累计 {}/30 验收日）",
+                "模拟盘账本最近记录：{} {} {} 股（{} · 当前累计 {}/30 验收日）",
                 if last_ord.side == "BUY" { "模拟买入" } else { "模拟卖出" },
                 last_ord.name,
                 last_ord.shares,
@@ -1347,7 +1347,7 @@ fn build_bootstrap_snapshot(
             "kind": "exec",
             "tone": "green",
             "text": format!(
-                "影子盘 30 日验收当前进度 {}/30 日，15:15 自动盘后调度器{}",
+                "模拟盘 30 日验收当前进度 {}/30 日，15:15 自动盘后调度器{}",
                 shadow_acceptance_days,
                 if auto_scheduler["enabled"].as_bool() == Some(true) { "已开启" } else { "已暂停" }
             )
@@ -1449,6 +1449,7 @@ fn build_bootstrap_snapshot(
             "orders": shadow_orders,
             "attributions": attributions,
             "failure_memories": failure_memories,
+            "initial_capital_yuan": initial_capital,
             "cash_yuan": cash_buffer,
             "total_equity_yuan": total_equity,
             "shadow_acceptance_days": shadow_acceptance_days,
@@ -5656,6 +5657,55 @@ assert RiskGuard.clamp_weight(-13.0, 0.18, 0.25, '600036.SH') == 0.0\n",
     #[tokio::test]
     async fn research_sync_skip_llm_stays_strictly_offline_even_with_remote_key() {
         let (dir, state) = make_test_state();
+        // 预置一条启用态远程模型卡 + 真实绑定到专家工位 + 本地不可达地址与测试 Key，以实证 skip_llm=true 完全跳过网络调用
+        studio_llm::save_provider_key(
+            &state.config.config_dir,
+            "prov_remote_skip_test",
+            Some("unit_test_dummy_key_never_sent"),
+        )
+        .unwrap();
+        store_of(&state)
+            .run(|db| {
+                ensure_seeded(db)?;
+                let prov = LlmProvider {
+                    id: "prov_remote_skip_test".into(),
+                    name: "deepseek-reasoner".into(),
+                    base_url: "http://127.0.0.1:1/v1".into(),
+                    model_id: "deepseek-reasoner".into(),
+                    role_hint: "测试远程".into(),
+                    is_local: false,
+                    key_configured: true,
+                    key_mask: "sk-***".into(),
+                    latency_ms: 0,
+                    enabled: true,
+                    test_status: "passed".into(),
+                    last_tested_at: String::new(),
+                    last_test_message: String::new(),
+                };
+                let raw_p = serde_json::to_string(&prov).unwrap();
+                db.execute(
+                    "INSERT OR REPLACE INTO llm_providers(id,body_json,sort_order) VALUES(?1,?2,0)",
+                    params![prov.id, raw_p],
+                )
+                .map_err(|_| failure())?;
+                let mut experts = load_json_rows::<ResearchExpert>(
+                    db,
+                    "SELECT body_json FROM research_experts ORDER BY sort_order ASC, id ASC",
+                )?;
+                if let Some(first) = experts.first_mut() {
+                    first.model = "deepseek-reasoner".into();
+                    let raw_e = serde_json::to_string(first).unwrap();
+                    db.execute(
+                        "UPDATE research_experts SET body_json=?2 WHERE id=?1",
+                        params![first.id, raw_e],
+                    )
+                    .map_err(|_| failure())?;
+                }
+                Ok(())
+            })
+            .await
+            .unwrap();
+
         let csv = build_rising_csv_bars(60, 120.0);
         let imp: ImportByodCsvReq = serde_json::from_value(json!({
             "symbol": "XSHG:600519",
@@ -5678,6 +5728,118 @@ assert RiskGuard.clamp_weight(-13.0, 0.18, 0.25, '600036.SH') == 0.0\n",
         .await
         .unwrap();
         assert_eq!(res["report"]["debate_mode"], "manual_objective");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn shadow_rebalance_keeps_held_position_on_limit_up_day_while_blocking_new_buy() {
+        if studio_sandbox::detect_python_binary().is_none() {
+            return;
+        }
+        let (dir, state) = make_test_state();
+        // 构造 60 根真实日线：前 59 根温和上涨（35 -> 64），最后 1 根封 10% 涨停（触发默认 ban_limit_chase = true）
+        let mut csv_lines = vec!["date,open,high,low,close,volume".to_owned()];
+        let base = chrono::NaiveDate::from_ymd_opt(2025, 1, 2).unwrap();
+        let mut px = 35.0_f64;
+        for idx in 0..60 {
+            let dt = base + chrono::Duration::days(idx as i64);
+            let close = if idx == 59 {
+                (px * 1.10).round()
+            } else {
+                px + 0.5
+            };
+            let open = if idx == 59 { close } else { px };
+            csv_lines.push(format!(
+                "{},{open:.2},{close:.2},{open:.2},{close:.2},10000000",
+                dt.format("%Y-%m-%d")
+            ));
+            px = close;
+        }
+        let imp: ImportByodCsvReq = serde_json::from_value(json!({
+            "symbol": "XSHG:600519",
+            "name": "贵州茅台",
+            "csv_text": csv_lines.join("\n")
+        }))
+        .unwrap();
+        let _ = post_import_byod_csv(State(state.clone()), Json(imp))
+            .await
+            .unwrap();
+
+        // 启用纯基础行情策略 ma_base（最后一日输出 1.0 多头信号），配额 20%
+        let _ = toggle_strategy(State(state.clone()), Path("ma_base".into()))
+            .await
+            .unwrap();
+        let q_req: QuotaReq = serde_json::from_value(json!({"quota": 20})).unwrap();
+        let _ = update_strategy_quota(State(state.clone()), Path("ma_base".into()), Json(q_req))
+            .await
+            .unwrap();
+
+        // 1) 未持仓状态遇到涨停日 + ban_limit_chase=true：必须拦截新开仓（0 笔 BUY，持仓为空）
+        let Json(reb_empty) = post_shadow_rebalance(State(state.clone())).await.unwrap();
+        assert_eq!(reb_empty["positions"].as_array().unwrap().len(), 0);
+        assert_eq!(reb_empty["orders"].as_array().unwrap().len(), 0);
+
+        // 2) 预置昨日已持有的 500 股贵州茅台（bought_date 早于今日，不受 T+1 限制，能真实检验卖出腿是否误清仓）
+        store_of(&state)
+            .run(|db| {
+                let held = ShadowPosition {
+                    symbol: "XSHG:600519".into(),
+                    name: "贵州茅台".into(),
+                    shares: 500,
+                    avg_cost: 40.0,
+                    last_price: 64.0,
+                    weight_pct: 3.2,
+                    strategy_tag: "双均线趋势基线".into(),
+                    updated_at: "2024-12-01 15:00:00".into(),
+                };
+                let raw = serde_json::to_string(&held).unwrap();
+                db.execute(
+                    "INSERT OR REPLACE INTO shadow_positions(symbol,body_json) VALUES(?1,?2)",
+                    params![held.symbol, raw],
+                )
+                .map_err(|_| failure())?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        // 再次按涨停日调仓：策略保持多头信号，既不得在涨停日把已持有的 500 股误卖出，也不得追涨停加仓
+        let Json(reb_held) = post_shadow_rebalance(State(state)).await.unwrap();
+        let pos_arr = reb_held["positions"].as_array().unwrap();
+        assert_eq!(pos_arr.len(), 1, "涨停日严禁反向误清仓已有持仓");
+        assert_eq!(
+            pos_arr[0]["shares"].as_i64().unwrap(),
+            500,
+            "涨停日必须守住原有 500 股持仓且 0 追买加仓"
+        );
+        assert_eq!(
+            reb_held["orders"].as_array().unwrap().len(),
+            0,
+            "涨停日维持多头持仓应产生 0 笔 SELL 与 0 笔 BUY"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn bootstrap_execution_exposes_initial_capital_yuan_for_new_and_legacy_db() {
+        let (dir, state) = make_test_state();
+        // 1) 全新库默认回传 1,000,000.0
+        let snap_new = store_of(&state)
+            .run(|db| build_bootstrap_snapshot(db, None, false, "./studio_data"))
+            .await
+            .unwrap();
+        assert_eq!(snap_new["execution"]["initial_capital_yuan"], 1_000_000.0);
+
+        // 2) 老库沿用 100,000.0 本金时，bootstrap.execution.initial_capital_yuan 必须如实回传 100,000.0 供前端展示迁移条
+        store_of(&state)
+            .run(|db| set_kv(db, "shadow_initial_capital_yuan", &json!(100_000.0)))
+            .await
+            .unwrap();
+        let snap_legacy = store_of(&state)
+            .run(|db| build_bootstrap_snapshot(db, None, false, "./studio_data"))
+            .await
+            .unwrap();
+        assert_eq!(snap_legacy["execution"]["initial_capital_yuan"], 100_000.0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
