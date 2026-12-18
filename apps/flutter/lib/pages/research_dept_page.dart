@@ -4,350 +4,59 @@ import 'package:flutter/services.dart';
 import '../api.dart';
 import '../state/studio_store.dart';
 import '../theme/studio_theme.dart';
+import '../widgets/ai_staff_status.dart';
 import '../widgets/manual_ai_helper_dialog.dart';
 import '../widgets/share_card_exporter.dart';
 import '../widgets/studio_charts.dart';
 import '../widgets/studio_fx.dart';
 
-/// 个股深度投研与顶栏共用的前置连通性确认入口（支持就地逐卡并发测通 + 今日连通全绿免重复弹窗）。
-void requestStartResearchWithConfirm(
+/// 个股深度投研主按钮入口：
+/// - 人工为主模式：零延迟直跑免 AI 客观数据体检；
+/// - AI 为主模式：静默前置快测在岗 AI 员工连通性（60 秒内已测通免等直跑；全通零弹窗直接开跑；空位或断开立刻弹极简小窗提示）。
+Future<void> requestStartResearchWithConfirm(
   BuildContext context,
   StudioStore s,
   StudioPalette p,
   String symbol, {
   bool forceAiDialog = false,
-}) {
+}) async {
+  if (s.busy || s.aiPreflightChecking) return;
   // 人工为主模式下点击「开始研究」默认直跑免 AI 客观数据体检（显式传 skipLlm: true，绝不暗中调大模型）
   if (s.collabMode == 'manual' && !forceAiDialog) {
     s.syncAndRunResearch(symbol, skipLlm: true);
     return;
   }
-  if (s.canSilentSkipResearchConfirm()) {
+
+  final slots = <({String role, String modelName, bool required})>[
+    for (final exp in s.researchExperts)
+      if (exp['enabled'] != false)
+        (
+          role: '${exp['name'] ?? '研究员'}',
+          modelName: '${exp['model'] ?? ''}'.trim(),
+          required: false,
+        ),
+  ];
+
+  final preflight = await s.preflightCheckAssignedAi(slots);
+  if (!context.mounted) return;
+  if (preflight.passed) {
     s.syncAndRunResearch(symbol);
     return;
   }
 
-  final matchedPool = s.symbolPool.where((e) => '${e['symbol']}' == symbol).firstOrNull;
-  final repMatches = '${s.currentReport['symbol'] ?? ''}' == symbol;
-  final targetName = '${(repMatches ? s.currentReport['name'] : null) ?? matchedPool?['name'] ?? symbol}';
-  final sessionInfo = StudioStore.chinaMarketSessionInfo();
-
-  showDialog<void>(
-    context: context,
-    builder: (ctx) => AnimatedBuilder(
-      animation: s,
-      builder: (ctx, _) {
-        final livePalette = StudioPalette.of(s.isDark);
-        final ds = s.datasourceHealth;
-        final dsSt = s.datasourceStatus;
-        final dsCol = dsSt == 'green' ? livePalette.emerald : (dsSt == 'red' ? livePalette.coral : livePalette.amber);
-        final dsTone = dsSt == 'green' ? 'green' : (dsSt == 'red' ? 'red' : 'amber');
-        final activeExperts = s.researchExperts.where((e) => e['enabled'] == true).toList();
-        final activeProviderIds = <String>{};
-        for (final exp in activeExperts) {
-          final st = s.resolveExpertStatus(exp);
-          if (st.providerId.isNotEmpty) {
-            activeProviderIds.add(st.providerId);
-          } else if (st.modelName.contains('异构双模型')) {
-            for (final pr in s.providers) {
-              final pid = '${pr['id'] ?? ''}';
-              if (pid.isNotEmpty) activeProviderIds.add(pid);
-            }
-          }
-        }
-        final intradayWarn = sessionInfo.session == 'intraday' && !s.intradayModuleReady;
-        final anyNonGreenExpert = activeExperts.any((e) => !s.resolveExpertStatus(e).readyForLiveDebate);
-
-        return AlertDialog(
-          backgroundColor: livePalette.surface,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
-            side: BorderSide(color: livePalette.borderStrong, width: 1.2),
-          ),
-          title: Row(
-            children: [
-              Icon(Icons.fact_check_outlined, size: 20, color: livePalette.brandAccent),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  '开始研究前 · 确认 AI 与行情已接通',
-                  style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w800, color: livePalette.textPrimary),
-                ),
-              ),
-            ],
-          ),
-          content: ConstrainedBox(
-            constraints: const BoxConstraints(maxHeight: 520),
-            child: SingleChildScrollView(
-              child: SizedBox(
-                width: 560,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    // 标的与当前时段采数口径预告条
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-                      decoration: BoxDecoration(
-                        color: livePalette.cyanSoft.withValues(alpha: livePalette.isDark ? 0.36 : 0.65),
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: livePalette.cyanLine),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Wrap(
-                            spacing: 8,
-                            runSpacing: 4,
-                            crossAxisAlignment: WrapCrossAlignment.center,
-                            children: [
-                              Text(
-                                '要查的股票：$targetName（$symbol）',
-                                style: TextStyle(fontSize: 12.6, fontWeight: FontWeight.w800, color: livePalette.textPrimary),
-                              ),
-                              MiniTag.tone(livePalette, sessionInfo.title, 'cyan'),
-                            ],
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            '行情口径：${sessionInfo.ruleHint}',
-                            style: TextStyle(fontSize: 12, color: livePalette.textSecondary, height: 1.45),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    Text(
-                      '确认模型与数据源已测通，或点下方就地测试。',
-                      style: TextStyle(fontSize: 12.2, color: livePalette.textSecondary, height: 1.48),
-                    ),
-                    const SizedBox(height: 10),
-
-                    // 数据源实时三态速览
-                    Container(
-                      padding: const EdgeInsets.all(11),
-                      decoration: BoxDecoration(
-                        color: livePalette.elevated,
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: dsSt == 'red' ? livePalette.coralLine : livePalette.borderSubtle),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: [
-                              Expanded(
-                                child: Row(
-                                  children: [
-                                    if (s.hubTransferring)
-                                      SizedBox(
-                                        width: 12,
-                                        height: 12,
-                                        child: CircularProgressIndicator(strokeWidth: 2, color: livePalette.brandAccent),
-                                      )
-                                    else
-                                      StudioDot(color: dsCol, size: 7.5, glow: dsSt == 'green'),
-                                    const SizedBox(width: 7),
-                                    Expanded(
-                                      child: Text(
-                                        'SparkData 官方数据源',
-                                        overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(fontSize: 12.4, fontWeight: FontWeight.w700, color: livePalette.textPrimary),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              MiniTag.tone(
-                                livePalette,
-                                s.hubTransferring ? '检测中…' : '${ds['label'] ?? ''}',
-                                s.hubTransferring ? 'cyan' : dsTone,
-                              ),
-                            ],
-                          ),
-                          if (intradayWarn) ...[
-                            const SizedBox(height: 5),
-                            Text(
-                              '⚠ 盘中未开通日内分时，改用上日收盘数据。',
-                              style: TextStyle(fontSize: 12, color: livePalette.amber, height: 1.4),
-                            ),
-                          ],
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 9),
-
-                    // 参会专家模型三态清单
-                    Container(
-                      padding: const EdgeInsets.all(11),
-                      decoration: BoxDecoration(
-                        color: livePalette.elevated,
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: livePalette.borderSubtle),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: [
-                              Text(
-                                '本次参与分析的 AI 助手状态',
-                                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: livePalette.textPrimary),
-                              ),
-                              MiniTag.tone(
-                                livePalette,
-                                '${s.readyLiveExpertsCount}/${activeExperts.length} 真模型就绪',
-                                s.readyLiveExpertsCount > 0 ? 'green' : 'amber',
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 7),
-                          if (activeExperts.isEmpty)
-                            Text('未启用专家，将按基础行情生成量化研报。', style: TextStyle(fontSize: 12, color: livePalette.textMuted))
-                          else
-                            ...activeExperts.map((exp) {
-                              final st = s.resolveExpertStatus(exp);
-                              final pinging = st.providerId.isNotEmpty && s.pingingProviderIds.contains(st.providerId);
-                              final dotCol = !st.moduleActive
-                                  ? livePalette.amber
-                                  : (st.modelStatus == 'passed'
-                                      ? livePalette.emerald
-                                      : (st.modelStatus == 'failed' ? livePalette.coral : livePalette.amber));
-                              final tagText = pinging
-                                  ? '检测中…'
-                                  : (!st.moduleActive
-                                      ? '需「${st.moduleName}」'
-                                      : (st.modelStatus == 'passed'
-                                          ? '✓ 已就绪${st.latencyMs > 0 ? ' · ${st.latencyMs}ms' : ''}'
-                                          : (st.modelStatus == 'failed'
-                                              ? '✕ ${st.modelErrorHint}'
-                                              : '● 待测试')));
-                              final tagColor = pinging
-                                  ? livePalette.brandAccent
-                                  : (!st.moduleActive
-                                      ? livePalette.amber
-                                      : (st.modelStatus == 'passed'
-                                          ? livePalette.emerald
-                                          : (st.modelStatus == 'failed' ? livePalette.coral : livePalette.amber)));
-                              return Padding(
-                                padding: const EdgeInsets.only(bottom: 6),
-                                child: Row(
-                                  children: [
-                                    if (pinging)
-                                      SizedBox(
-                                        width: 11,
-                                        height: 11,
-                                        child: CircularProgressIndicator(strokeWidth: 1.8, color: livePalette.brandAccent),
-                                      )
-                                    else
-                                      StudioDot(color: dotCol, size: 6.5, glow: st.readyForLiveDebate),
-                                    const SizedBox(width: 7),
-                                    Expanded(
-                                      child: Text(
-                                        '${exp['name']} · ${st.modelName}',
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(fontSize: 12.2, fontWeight: FontWeight.w600, color: livePalette.textPrimary),
-                                      ),
-                                    ),
-                                    const SizedBox(width: 6),
-                                    Text(
-                                      tagText,
-                                      style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: tagColor),
-                                    ),
-                                  ],
-                                ),
-                              );
-                            }),
-                          if (anyNonGreenExpert) ...[
-                            const SizedBox(height: 5),
-                            Text(
-                              '未测通席位自动输出实采数据量化研报。',
-                              style: TextStyle(fontSize: 11.5, color: livePalette.textMuted, height: 1.4),
-                            ),
-                          ],
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-
-                    InkWell(
-                      onTap: () => s.setSkipResearchConfirmToday(!s.skipResearchConfirmToday),
-                      borderRadius: BorderRadius.circular(8),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 4),
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Icon(
-                              s.skipResearchConfirmToday ? Icons.check_box_rounded : Icons.check_box_outline_blank_rounded,
-                              size: 18,
-                              color: s.skipResearchConfirmToday ? livePalette.emerald : livePalette.textMuted,
-                            ),
-                            const SizedBox(width: 7),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    '今日连通全绿时不再重复弹窗',
-                                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: livePalette.textPrimary),
-                                  ),
-                                  Text(
-                                    '仅数据源与模型全绿且未改配置时直跑。',
-                                    style: TextStyle(fontSize: 11.5, color: livePalette.textMuted, height: 1.4),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-          actions: [
-            StudioBtn(
-              p: livePalette,
-              label: s.testingAllConnectivity
-                  ? '⚡ 就地体检中 (${s.testAllCompletedCount}/${s.testAllTotalCount})…'
-                  : '⚡ 就地一键测试',
-              variant: 'emerald',
-              onTap: s.testingAllConnectivity
-                  ? null
-                  : () => s.runConcurrentConnectivityCheck(
-                        onlyProviderIds: activeProviderIds.isEmpty ? null : activeProviderIds.toList(),
-                      ),
-            ),
-            StudioBtn(
-              p: livePalette,
-              label: '⚙ 去设置页',
-              onTap: () {
-                Navigator.pop(ctx);
-                s.selectNav(7);
-              },
-            ),
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('取消'),
-            ),
-            FilledButton(
-              onPressed: () {
-                Navigator.pop(ctx);
-                s.syncAndRunResearch(symbol);
-              },
-              child: const Text('确认无误，开始研究'),
-            ),
-          ],
-        );
-      },
-    ),
+  final choice = await showAiPreflightBlockedDialog(
+    context,
+    StudioPalette.of(s.isDark),
+    s,
+    result: preflight,
+    fallbackLabel: '仅用本机数据先跑',
   );
+  if (!context.mounted) return;
+  if (choice == 'config_ai') {
+    s.reopenJourney(stage: 2);
+  } else if (choice == 'fallback_local') {
+    s.syncAndRunResearch(symbol, skipLlm: true);
+  }
 }
 
 /// 个股深度投研（多专家客观体检、多空辩论、财务估值与 6 章节深度研报 + 10 版本历史时间轴）：
@@ -616,31 +325,35 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
                   final roleName = '${exp['name'] ?? '研究员'}';
                   final assigned = '${exp['model'] ?? ''}'.trim();
                   final st = s.resolveExpertStatus(exp);
+                  final isPinging = st.providerId.isNotEmpty && s.pingingProviderIds.contains(st.providerId);
                   final dotCol = assigned.isEmpty
-                      ? p.amber
-                      : (st.modelStatus == 'passed'
-                          ? p.emerald
-                          : (st.modelStatus == 'failed' ? p.coral : p.amber));
+                      ? p.textMuted
+                      : (isPinging
+                          ? p.brandAccent
+                          : (st.modelStatus == 'passed'
+                              ? p.emerald
+                              : (st.modelStatus == 'failed' ? p.coral : p.amber)));
+                  final borderCol = assigned.isEmpty
+                      ? p.borderSubtle
+                      : (isPinging
+                          ? p.cyanLine
+                          : (st.modelStatus == 'passed'
+                              ? p.emeraldLine
+                              : (st.modelStatus == 'failed' ? p.coralLine : p.amberLine)));
                   return Container(
                     margin: const EdgeInsets.only(right: 8),
                     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                     decoration: BoxDecoration(
                       color: p.elevated,
                       borderRadius: BorderRadius.circular(9),
-                      border: Border.all(
-                        color: assigned.isEmpty
-                            ? p.borderSubtle
-                            : (st.modelStatus == 'passed'
-                                ? p.emeraldLine
-                                : (st.modelStatus == 'failed' ? p.coralLine : p.amberLine)),
-                      ),
+                      border: Border.all(color: borderCol),
                     ),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         WorkingRobotAvatar(
                           statusColor: dotCol,
-                          working: assigned.isNotEmpty && st.modelStatus != 'failed',
+                          working: assigned.isNotEmpty && (st.modelStatus == 'passed' || isPinging),
                           isDark: p.isDark,
                           size: 26,
                         ),
@@ -649,14 +362,25 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
                           roleName,
                           style: TextStyle(fontSize: 12.2, fontWeight: FontWeight.w700, color: p.textPrimary),
                         ),
-                        const SizedBox(width: 6),
-                        Text(
-                          assigned.isEmpty ? '待安排' : assigned,
-                          style: TextStyle(
-                            fontSize: 11.8,
-                            fontWeight: FontWeight.w600,
-                            color: assigned.isEmpty ? p.textMuted : p.brandAccent,
+                        if (assigned.isNotEmpty) ...[
+                          const SizedBox(width: 6),
+                          Text(
+                            assigned,
+                            style: TextStyle(
+                              fontSize: 11.8,
+                              fontWeight: FontWeight.w600,
+                              color: p.brandAccent,
+                            ),
                           ),
+                        ],
+                        const SizedBox(width: 6),
+                        AiStationStatusBadge(
+                          p: p,
+                          assigned: assigned.isNotEmpty,
+                          isPinging: isPinging,
+                          status: st.modelStatus,
+                          latencyMs: st.latencyMs,
+                          message: st.modelErrorHint,
                         ),
                       ],
                     ),
@@ -1029,16 +753,18 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
                                 key: const Key('research_start_hero_btn'),
                                 height: 42,
                                 padding: const EdgeInsets.symmetric(horizontal: 18),
-                                enabled: !s.busy,
-                                showSheen: !s.busy,
+                                enabled: !s.busy && !s.aiPreflightChecking,
+                                showSheen: !s.busy && !s.aiPreflightChecking,
                                 gradientColors: const [Color(0xFF2563EB), Color(0xFF0284C7), Color(0xFF10B981)],
                                 borderColor: const Color(0xB87DD3FC),
                                 shadowColor: const Color(0x662563EB),
-                                onTap: s.busy
+                                onTap: (s.busy || s.aiPreflightChecking)
                                     ? null
                                     : () => requestStartResearchWithConfirm(context, s, p, sym),
                                 child: Text(
-                                  s.busy ? '研究中…' : '▶ 开始研究',
+                                  s.aiPreflightChecking
+                                      ? '测通 AI 中…'
+                                      : (s.busy ? '研究中…' : '▶ 开始研究'),
                                   style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w900, color: Colors.white),
                                 ),
                               ),

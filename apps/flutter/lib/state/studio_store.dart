@@ -44,6 +44,32 @@ class StrategyDataCheckResult {
   });
 }
 
+/// 单个工位 AI 员工前置连通性失败条目。
+class AiPreflightIssue {
+  final String role;
+  final String modelName;
+  final String reason;
+
+  const AiPreflightIssue({
+    required this.role,
+    required this.modelName,
+    required this.reason,
+  });
+}
+
+/// AI 工位启动前静默连通性快测结果。
+class AiPreflightResult {
+  final bool passed;
+  final bool allEmpty;
+  final List<AiPreflightIssue> issues;
+
+  const AiPreflightResult({
+    required this.passed,
+    this.allEmpty = false,
+    this.issues = const [],
+  });
+}
+
 /// 右下角持久化交互通知条目（不自动消失，需用户阅读后主动点击「好的」或「×」关闭）。
 class StudioNotice {
   final int id;
@@ -209,6 +235,8 @@ class StudioStore extends ChangeNotifier {
   /// 连通性实时并发体检与配置变更修订号（用于「逐卡实时翻灯」与「今日全绿免打扰」安全边界）。
   final Set<String> pingingProviderIds = {};
   bool testingAllConnectivity = false;
+  bool aiPreflightChecking = false;
+  final Map<String, ({DateTime passedAt, int rev})> _providerFreshPass = {};
   int testAllCompletedCount = 0;
   int testAllTotalCount = 0;
   int configRevision = 0;
@@ -842,9 +870,10 @@ class StudioStore extends ChangeNotifier {
     return true;
   }
 
-  /// 标记模型或数据源配置发生变更，使「今日免弹窗」安全失效以强制重新确认。
+  /// 标记模型或数据源配置发生变更，使「今日免弹窗」与 60 秒 AI 连通保鲜缓存安全失效。
   void _bumpConfigRevision() {
     configRevision += 1;
+    _providerFreshPass.clear();
   }
 
   /// 全站统一动态模型列表（自动合并设置页已配置的全部模型网关与自定义接口）。
@@ -3228,7 +3257,9 @@ class StudioStore extends ChangeNotifier {
       currentReport = Map<String, dynamic>.from(res['report']);
       researchSyncedAt = '${res['synced_at'] ?? '刚刚'}';
       researchInPool = res['in_pool'] == true;
-      researchExperts = objects(res['experts']);
+      if (res['experts'] is List && (res['experts'] as List).isNotEmpty) {
+        researchExperts = objects(res['experts']);
+      }
       notifyListeners();
       unawaited(loadResearchHistory(symbol, silent: true));
     } catch (e) {
@@ -3339,7 +3370,9 @@ class StudioStore extends ChangeNotifier {
       currentReport = Map<String, dynamic>.from(res['report']);
       researchSyncedAt = '${res['synced_at'] ?? '刚刚'}';
       researchInPool = res['in_pool'] == true;
-      researchExperts = objects(res['experts']);
+      if (res['experts'] is List && (res['experts'] as List).isNotEmpty) {
+        researchExperts = objects(res['experts']);
+      }
       if (res['symbol_pool'] is List) {
         symbolPool = objects(res['symbol_pool']);
       }
@@ -3385,7 +3418,9 @@ class StudioStore extends ChangeNotifier {
   Future<void> toggleResearchExpert(String id, bool enabled) async {
     try {
       final res = await api.request('/api/v2/settings/research-experts/$id', method: 'POST', body: {'enabled': enabled});
-      researchExperts = objects(res['experts']);
+      if (res['experts'] is List && (res['experts'] as List).isNotEmpty) {
+        researchExperts = objects(res['experts']);
+      }
       await syncAllStatePreservingUi();
       showToast('投研部成员状态已双向同步');
     } catch (e) {
@@ -3404,7 +3439,9 @@ class StudioStore extends ChangeNotifier {
     notifyListeners();
     try {
       final res = await api.request('/api/v2/settings/research-experts/$id', method: 'POST', body: {'model': clean});
-      researchExperts = objects(res['experts']);
+      if (res['experts'] is List && (res['experts'] as List).isNotEmpty) {
+        researchExperts = objects(res['experts']);
+      }
       await syncAllStatePreservingUi();
       if (!silentToast) {
         showToast(clean.isEmpty ? '已清空该岗位模型' : '已指派 $clean 上岗（全站同步生效）');
@@ -3423,7 +3460,9 @@ class StudioStore extends ChangeNotifier {
         'model': model,
         'required_module': requiredModule,
       });
-      researchExperts = objects(res['experts']);
+      if (res['experts'] is List && (res['experts'] as List).isNotEmpty) {
+        researchExperts = objects(res['experts']);
+      }
       await syncAllStatePreservingUi();
       showToast('已新增投研部成员「$name」并双向同步');
     } catch (e) {
@@ -3461,7 +3500,9 @@ class StudioStore extends ChangeNotifier {
       });
       providers = objects(res['providers']);
       if (res['experts'] is List) {
+        if (res['experts'] is List && (res['experts'] as List).isNotEmpty) {
         researchExperts = objects(res['experts']);
+      }
       }
       await syncAllStatePreservingUi();
       showToast('已添加模型卡：$cleanName（${providers.length}/8 · 待连通测试）');
@@ -3481,7 +3522,9 @@ class StudioStore extends ChangeNotifier {
         roleRoutes = Map<String, dynamic>.from(res['role_routes'] as JsonMap);
       }
       if (res['experts'] is List) {
+        if (res['experts'] is List && (res['experts'] as List).isNotEmpty) {
         researchExperts = objects(res['experts']);
+      }
       }
       await syncAllStatePreservingUi();
       showToast('已删除模型卡「$name」并同步清空对应工位');
@@ -3527,7 +3570,9 @@ class StudioStore extends ChangeNotifier {
         roleRoutes = Map<String, dynamic>.from(res['role_routes'] as JsonMap);
       }
       if (res['experts'] is List) {
+        if (res['experts'] is List && (res['experts'] as List).isNotEmpty) {
         researchExperts = objects(res['experts']);
+      }
       }
       await syncAllStatePreservingUi();
       showToast(
@@ -3570,7 +3615,16 @@ class StudioStore extends ChangeNotifier {
         }).toList();
       }
       if (res['experts'] is List) {
+        if (res['experts'] is List && (res['experts'] as List).isNotEmpty) {
         researchExperts = objects(res['experts']);
+      }
+      }
+      final matchedAfter = providers.where((pr) => '${pr['id']}' == id).firstOrNull;
+      final afterStatus = matchedAfter != null ? resolveProviderStatus(matchedAfter).status : 'failed';
+      if (afterStatus == 'passed') {
+        _providerFreshPass[id] = (passedAt: DateTime.now(), rev: configRevision);
+      } else {
+        _providerFreshPass.remove(id);
       }
       pingingProviderIds.remove(id);
       notifyListeners();
@@ -3582,6 +3636,7 @@ class StudioStore extends ChangeNotifier {
       }
       return res;
     } catch (e) {
+      _providerFreshPass.remove(id);
       providers = providers.map((pr) {
         if ('${pr['id']}' != id) return pr;
         return <String, dynamic>{
@@ -3598,6 +3653,93 @@ class StudioStore extends ChangeNotifier {
       }
       return null;
     }
+  }
+
+  /// 静默前置快测当前功能区在岗 AI 员工连通性：
+  /// - 60 秒内已测通且配置修订号未变更直接无感复用绿灯，零等待；
+  /// - 未测、上次失败或超 60 秒则自动并发实测在岗模型并实时更新顶部工位红/黄/绿灯；
+  /// - 若全部空位、关键工位为空或任一在岗模型测不通，立即返回失败原因供弹窗提示。
+  Future<AiPreflightResult> preflightCheckAssignedAi(
+    List<({String role, String modelName, bool required})> slots, {
+    Duration freshWindow = const Duration(seconds: 60),
+    DateTime? nowOverride,
+  }) async {
+    final now = nowOverride ?? DateTime.now();
+    final assignedSlots = slots.where((sl) => sl.modelName.trim().isNotEmpty).toList();
+    if (assignedSlots.isEmpty) {
+      return const AiPreflightResult(
+        passed: false,
+        allEmpty: true,
+        issues: [
+          AiPreflightIssue(
+            role: '当前工位',
+            modelName: '未安排',
+            reason: '还没有安排 AI 员工上岗',
+          ),
+        ],
+      );
+    }
+
+    final issues = <AiPreflightIssue>[];
+    for (final sl in slots) {
+      if (sl.required && sl.modelName.trim().isEmpty) {
+        issues.add(AiPreflightIssue(
+          role: sl.role,
+          modelName: '未安排',
+          reason: '核心工位为空，请先拖入 AI 员工',
+        ));
+      }
+    }
+
+    // 筛选需要实时探测的唯一 providerId（去重并发）
+    final toPingIds = <String>{};
+    for (final sl in assignedSlots) {
+      final st = resolveModelNameStatus(sl.modelName);
+      final pid = st.providerId;
+      if (pid.isEmpty) continue;
+      final cached = _providerFreshPass[pid];
+      final isFreshPass = st.status == 'passed' &&
+          cached != null &&
+          cached.rev == configRevision &&
+          now.difference(cached.passedAt) <= freshWindow;
+      if (!isFreshPass) {
+        toPingIds.add(pid);
+      }
+    }
+
+    if (toPingIds.isNotEmpty) {
+      aiPreflightChecking = true;
+      notifyListeners();
+      try {
+        await Future.wait([
+          for (final pid in toPingIds)
+            pingProvider(pid, silentToast: true, syncAfter: false),
+        ]);
+      } finally {
+        aiPreflightChecking = false;
+        notifyListeners();
+      }
+    }
+
+    for (final sl in assignedSlots) {
+      final st = resolveModelNameStatus(sl.modelName);
+      if (st.status != 'passed') {
+        final reason = st.providerId.isEmpty
+            ? '未找到对应模型卡，请重新配置'
+            : (st.message.trim().isNotEmpty ? st.message.trim() : '连通测试未通过，请检查 API-KEY 或网络');
+        issues.add(AiPreflightIssue(
+          role: sl.role,
+          modelName: sl.modelName.trim(),
+          reason: reason,
+        ));
+      }
+    }
+
+    return AiPreflightResult(
+      passed: issues.isEmpty,
+      allEmpty: false,
+      issues: issues,
+    );
   }
 
   /// 前端并发逐项实时亮灯一键测试（飞机起飞前仪表自检体验：谁先返回谁立即就地翻灯，全部收束后保主题全站同步！）。

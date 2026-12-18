@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import '../api.dart';
 import '../state/studio_store.dart';
 import '../theme/studio_theme.dart';
+import '../widgets/ai_staff_status.dart';
 import '../widgets/manual_ai_helper_dialog.dart';
 import '../widgets/share_card_exporter.dart';
 import '../widgets/strategy_lego_compiler.dart';
@@ -772,13 +773,70 @@ def generate_weights(universe_bars, params):
     });
   }
 
-  /// 启动或中止后端持久化「有界研发」任务（切页或刷新浏览器后自动恢复进度，不丢轮次）。
+  /// 启动或中止后端持久化「有界研发」任务：
+  /// - AI 为主模式（或人工模式临时召唤 AI）：点下按钮先静默快测在岗 AI 员工连通性（60 秒内已测通零等待直过；全通无弹窗直接开跑；空位或不通立刻弹窗点名提示）；
+  /// - 人工为主模式纯 6 关验真：零延迟直接开跑。
   Future<void> _startBoundedResearch() async {
     final s = widget.store;
     if (_boundedRunning || s.isBoundedJobRunning) {
       await s.cancelBoundedJob();
       return;
     }
+    if (s.aiPreflightChecking) return;
+
+    final isManual = s.collabMode == 'manual';
+    final manualTempAi = isManual && _dnaMode == 'prompt';
+    bool forceVerifyOnly = isManual && !manualTempAi;
+
+    if (!forceVerifyOnly) {
+      final slots = manualTempAi
+          ? <({String role, String modelName, bool required})>[
+              (
+                role: '临时 AI 员工',
+                modelName: _effectiveWriter.isNotEmpty
+                    ? _effectiveWriter
+                    : s.tempAiAssistModel.trim(),
+                required: true,
+              ),
+            ]
+          : <({String role, String modelName, bool required})>[
+              (role: '1号工位：策略编辑员', modelName: _effectiveWriter, required: true),
+              if (_orchMode != 'single')
+                (role: '2号工位：策略审查员', modelName: _effectiveAudit, required: false),
+              if (_orchMode == 'multi')
+                (role: '3号工位：优化精简员', modelName: _effectiveOpt, required: false),
+            ];
+      final preflight = await s.preflightCheckAssignedAi(slots);
+      if (!mounted) return;
+      if (!preflight.passed) {
+        final choice = await showAiPreflightBlockedDialog(
+          context,
+          StudioPalette.of(s.isDark),
+          s,
+          result: preflight,
+          fallbackLabel: '仅用本机数据先跑',
+        );
+        if (!mounted) return;
+        if (choice == 'config_ai') {
+          s.reopenJourney(stage: 2);
+          return;
+        }
+        if (choice == 'fallback_local') {
+          forceVerifyOnly = true;
+        } else {
+          return;
+        }
+      }
+    }
+
+    await _launchBoundedJobWithMode(forceVerifyOnly: forceVerifyOnly, manualTempAi: manualTempAi);
+  }
+
+  Future<void> _launchBoundedJobWithMode({
+    required bool forceVerifyOnly,
+    required bool manualTempAi,
+  }) async {
+    final s = widget.store;
     final userMsg = _chatCtrl.text.trim();
     if (userMsg.isNotEmpty) {
       setState(() {
@@ -806,7 +864,7 @@ def generate_weights(universe_bars, params):
       _lastFailedGateId = null;
       _lastDefeatSummary = null;
       _lastRunSssCapped = false;
-      _boundedStatusLine = '后台运行中（最多 $_maxRounds 轮 · $closedGateCnt/${activeGates.length} 闸门）…';
+      _boundedStatusLine = '后台运行中（最多 ${forceVerifyOnly ? 1 : _maxRounds} 轮 · $closedGateCnt/${activeGates.length} 闸门）…';
     });
     _celebrateCtrl.stop();
     _shakeCtrl.stop();
@@ -816,9 +874,7 @@ def generate_weights(universe_bars, params):
 
     final baseName = _nameCtrl.text.trim().isEmpty ? _currentDna.name : _nameCtrl.text.trim();
     final isManual = s.collabMode == 'manual';
-    // 人工为主模式：默认原样检验不改代码（verifyOnly=true）；仅经「临时召唤 AI 帮改」进入「给 AI 说要求」页时才允许 AI 改写并保留用户指令
-    final manualTempAi = isManual && _dnaMode == 'prompt';
-    final verifyOnly = isManual && !manualTempAi;
+    final verifyOnly = forceVerifyOnly;
     final writerForJob = verifyOnly
         ? ''
         : (manualTempAi
@@ -827,7 +883,7 @@ def generate_weights(universe_bars, params):
                 : (s.tempAiAssistModel.isNotEmpty ? s.tempAiAssistModel : '__any__'))
             : _effectiveWriter);
     final reviewerForJob = verifyOnly ? '' : (manualTempAi ? '' : _effectiveAudit);
-    final optimizerForJob = (!isManual && _orchMode == 'multi') ? _effectiveOpt : '';
+    final optimizerForJob = (!verifyOnly && !isManual && _orchMode == 'multi') ? _effectiveOpt : '';
     final started = await s.startBoundedJob(
       symbol: _selectedSymbol,
       strategyName: baseName,
@@ -836,12 +892,12 @@ def generate_weights(universe_bars, params):
       currentCode: _codeCtrl.text,
       strategyKind: _strategyKind,
       dataModules: activeModCodes,
-      orchMode: isManual ? 'single' : _orchMode,
+      orchMode: (isManual || verifyOnly) ? 'single' : _orchMode,
       writerModel: writerForJob,
       reviewerModel: reviewerForJob,
       optimizerModel: optimizerForJob,
       modelsLabel: verifyOnly
-          ? '人工为主（本机原样 6 关检验）'
+          ? '本机原样 6 关检验'
           : (manualTempAi ? '临时召唤 AI（${s.tempAiAssistModel.isNotEmpty ? s.tempAiAssistModel : '自动选用'}）' : _modelsLabel()),
       dataDeps: _formatEffectiveDataDeps(),
       maxRounds: verifyOnly ? 1 : _maxRounds,
@@ -1342,8 +1398,8 @@ def generate_weights(universe_bars, params):
                                 key: const Key('lab_start_generate_hero_btn'),
                                 height: 46,
                                 padding: const EdgeInsets.symmetric(horizontal: 18),
-                                enabled: true,
-                                showSheen: !_boundedRunning,
+                                enabled: !s.aiPreflightChecking,
+                                showSheen: !_boundedRunning && !s.aiPreflightChecking,
                                 gradientColors: _boundedRunning
                                     ? const [Color(0xFFDC2626), Color(0xFFEF4444), Color(0xFFF97316)]
                                     : const [Color(0xFF10B981), Color(0xFF059669), Color(0xFF0284C7)],
@@ -1353,13 +1409,15 @@ def generate_weights(universe_bars, params):
                                 shadowColor: _boundedRunning
                                     ? const Color(0x77EF4444)
                                     : const Color(0x8810B981),
-                                onTap: _startBoundedResearch,
+                                onTap: s.aiPreflightChecking ? null : _startBoundedResearch,
                                 child: Text(
-                                  _boundedRunning
-                                      ? (s.collabMode == 'manual'
-                                          ? '⏹ 停止检验'
-                                          : '⏹ 停止生成（第 $_currentRound/$_maxRounds 轮）')
-                                      : (s.collabMode == 'manual' ? '⚡ 启动 6 关防坑检验' : '🚀 启动策略生成'),
+                                  s.aiPreflightChecking
+                                      ? '测通 AI 中…'
+                                      : (_boundedRunning
+                                          ? (s.collabMode == 'manual'
+                                              ? '⏹ 停止检验'
+                                              : '⏹ 停止生成（第 $_currentRound/$_maxRounds 轮）')
+                                          : (s.collabMode == 'manual' ? '⚡ 启动 6 关防坑检验' : '🚀 启动策略生成')),
                                   style: const TextStyle(
                                     fontSize: 15.5,
                                     fontWeight: FontWeight.w900,
@@ -2709,31 +2767,36 @@ def generate_weights(universe_bars, params):
                 children: slots.map((slot) {
                   final assigned = slot.assigned;
                   final st = assigned.isEmpty ? null : s.resolveModelNameStatus(assigned);
+                  final isPinging =
+                      st != null && st.providerId.isNotEmpty && s.pingingProviderIds.contains(st.providerId);
                   final dotCol = assigned.isEmpty
-                      ? p.amber
-                      : (st!.status == 'passed'
-                          ? p.emerald
-                          : (st.status == 'failed' ? p.coral : p.amber));
+                      ? p.textMuted
+                      : (isPinging
+                          ? p.brandAccent
+                          : (st!.status == 'passed'
+                              ? p.emerald
+                              : (st.status == 'failed' ? p.coral : p.amber)));
+                  final borderCol = assigned.isEmpty
+                      ? p.borderSubtle
+                      : (isPinging
+                          ? p.cyanLine
+                          : (st!.status == 'passed'
+                              ? p.emeraldLine
+                              : (st.status == 'failed' ? p.coralLine : p.amberLine)));
                   return Container(
                     margin: const EdgeInsets.only(right: 8),
                     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                     decoration: BoxDecoration(
                       color: p.elevated,
                       borderRadius: BorderRadius.circular(9),
-                      border: Border.all(
-                        color: assigned.isEmpty
-                            ? p.borderSubtle
-                            : (st!.status == 'passed'
-                                ? p.emeraldLine
-                                : (st.status == 'failed' ? p.coralLine : p.amberLine)),
-                      ),
+                      border: Border.all(color: borderCol),
                     ),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         WorkingRobotAvatar(
                           statusColor: dotCol,
-                          working: assigned.isNotEmpty && st?.status != 'failed',
+                          working: assigned.isNotEmpty && (st?.status == 'passed' || isPinging),
                           isDark: p.isDark,
                           size: 26,
                         ),
@@ -2742,14 +2805,25 @@ def generate_weights(universe_bars, params):
                           slot.role,
                           style: TextStyle(fontSize: 12.2, fontWeight: FontWeight.w700, color: p.textPrimary),
                         ),
-                        const SizedBox(width: 6),
-                        Text(
-                          assigned.isEmpty ? '待安排' : assigned,
-                          style: TextStyle(
-                            fontSize: 11.8,
-                            fontWeight: FontWeight.w600,
-                            color: assigned.isEmpty ? p.textMuted : p.brandAccent,
+                        if (assigned.isNotEmpty) ...[
+                          const SizedBox(width: 6),
+                          Text(
+                            assigned,
+                            style: TextStyle(
+                              fontSize: 11.8,
+                              fontWeight: FontWeight.w600,
+                              color: p.brandAccent,
+                            ),
                           ),
+                        ],
+                        const SizedBox(width: 6),
+                        AiStationStatusBadge(
+                          p: p,
+                          assigned: assigned.isNotEmpty,
+                          isPinging: isPinging,
+                          status: st?.status ?? 'unassigned',
+                          latencyMs: st?.latencyMs ?? 0,
+                          message: st?.message ?? '',
                         ),
                       ],
                     ),

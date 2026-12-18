@@ -1076,6 +1076,99 @@ void main() {
     expect(store.activeNav, 4);
   });
 
+  testWidgets('AI station explicit status badges and 60s silent preflight on Start Research & Start Strategy Generate',
+      (tester) async {
+    tester.view.physicalSize = const Size(1500, 920);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final mockApi = _MockAiPreflightApi();
+    final store = _cockpitStore(api: mockApi);
+    store.collabMode = 'ai_full';
+    store.providers = [
+      {
+        'id': 'prov_ds',
+        'name': 'deepseek-reasoner',
+        'model_id': 'deepseek-reasoner',
+        'base_url': 'https://api.deepseek.com/v1',
+        'enabled': true,
+        'key_configured': true,
+        'test_status': 'untested',
+        'latency_ms': 0,
+        'last_test_message': '',
+      },
+      {
+        'id': 'prov_qw',
+        'name': 'qwen-max',
+        'model_id': 'qwen-max',
+        'base_url': 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+        'enabled': true,
+        'key_configured': false,
+        'test_status': 'failed',
+        'latency_ms': 0,
+        'last_test_message': 'API-KEY 无效',
+      },
+    ];
+    store.researchExperts = [
+      {'id': 'exp_1', 'name': '走势看盘员', 'model': 'deepseek-reasoner', 'enabled': true, 'required_module': 'basic'},
+      {'id': 'exp_2', 'name': '财报体检排雷员', 'model': '', 'enabled': true, 'required_module': 'financial'},
+    ];
+    store.roleRoutes = {
+      'orch_mode': 'dual',
+      'writer': 'deepseek-reasoner',
+      'reviewer': 'qwen-max',
+      'optimizer': '',
+    };
+
+    // 1) 投资研究顶部工位条清晰展示「未测」与「待安排」状态标签
+    store.selectNav(6);
+    await tester.pumpWidget(SparkDataStudioApp(store: store));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.byKey(const Key('research_staff_bar')), findsOneWidget);
+    expect(find.text('未测'), findsWidgets);
+    expect(find.text('待安排'), findsWidgets);
+
+    // 2) 点击「▶ 开始研究」静默自动快测 -> deepseek-reasoner 测通后翻绿「已通」且零弹窗直接启动研究
+    await tester.tap(find.byKey(const Key('research_start_hero_btn')));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(mockApi.pingCountById['prov_ds'], 1);
+    expect(mockApi.researchCalls, 1);
+    expect(mockApi.lastResearchSkipLlm, isFalse);
+    expect(find.byKey(const Key('ai_preflight_blocked_dialog')), findsNothing);
+    expect(find.text('已通'), findsWidgets);
+
+    // 3) 60 秒保鲜缓存内再次点击「▶ 开始研究」零重测直接放行（pingCount 仍为 1）
+    await tester.tap(find.byKey(const Key('research_start_hero_btn')));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(mockApi.pingCountById['prov_ds'], 1);
+    expect(mockApi.researchCalls, 2);
+
+    // 4) 切到策略工坊：2 号工位 qwen-max 显示「断开」，点「🚀 启动策略生成」立刻被拦并弹极简提示窗
+    store.selectNav(2);
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(find.byKey(const Key('lab_staff_bar')), findsOneWidget);
+    expect(find.text('已通'), findsWidgets);
+    expect(find.text('断开'), findsWidgets);
+
+    await tester.ensureVisible(find.byKey(const Key('lab_start_generate_hero_btn')));
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.tap(find.byKey(const Key('lab_start_generate_hero_btn')));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(mockApi.pingCountById['prov_qw'], 1);
+    expect(find.byKey(const Key('ai_preflight_blocked_dialog')), findsOneWidget);
+    expect(find.text('AI 员工连通测试未通过'), findsOneWidget);
+    expect(find.text('去配置 AI 员工'), findsOneWidget);
+    expect(find.text('仅用本机数据先跑'), findsOneWidget);
+
+    // 点击「仅用本机数据先跑」以 verify_only=true 启动本机 6 关检验
+    await tester.tap(find.byKey(const Key('ai_preflight_fallback_local_btn')));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(mockApi.boundedJobCalls, 1);
+    expect(mockApi.lastBoundedVerifyOnly, isTrue);
+    await store.resetBoundedArena();
+    await tester.pump();
+  });
+
   testWidgets('1280x800 topbar geometric zero-clipping across all 10 pages in Light and Dark themes', (tester) async {
     tester.view.physicalSize = const Size(1280, 800);
     tester.view.devicePixelRatio = 1.0;
@@ -1415,7 +1508,10 @@ class _MockAuditRegressionApi extends Api {
         'report': {'symbol': 'XSHG:600519', 'name': '贵州茅台', 'debate_mode': 'manual_objective'},
         'synced_at': '刚刚',
         'in_pool': true,
-        'experts': const [],
+        'experts': const [
+          {'id': 'exp_1', 'name': '走势看盘员', 'model': 'deepseek-reasoner', 'enabled': true, 'required_module': 'basic'},
+          {'id': 'exp_2', 'name': '财报体检排雷员', 'model': '', 'enabled': true, 'required_module': 'financial'},
+        ],
       };
     }
     if (path == '/api/v2/lab/bounded-jobs' && method == 'POST') {
@@ -1433,6 +1529,109 @@ class _MockAuditRegressionApi extends Api {
     if (path == '/api/v2/lab/bounded-jobs/reset' && method == 'POST') {
       boundedResetCalls += 1;
       return {'ok': true, 'job': null};
+    }
+    return {'ok': true};
+  }
+}
+
+class _MockAiPreflightApi extends Api {
+  final Map<String, int> pingCountById = {};
+  int researchCalls = 0;
+  bool lastResearchSkipLlm = false;
+  int boundedJobCalls = 0;
+  bool lastBoundedVerifyOnly = false;
+  bool dsPassed = false;
+
+  @override
+  Future<JsonMap> request(String path, {String method = 'GET', Object? body}) async {
+    if (path == '/api/v2/bootstrap') {
+      return {
+        'settings': {
+          'providers': [
+            {
+              'id': 'prov_ds',
+              'name': 'deepseek-reasoner',
+              'model_id': 'deepseek-reasoner',
+              'base_url': 'https://api.deepseek.com/v1',
+              'enabled': true,
+              'key_configured': true,
+              'test_status': dsPassed ? 'passed' : 'untested',
+              'latency_ms': dsPassed ? 142 : 0,
+              'last_test_message': dsPassed ? '连通成功' : '',
+            },
+            {
+              'id': 'prov_qw',
+              'name': 'qwen-max',
+              'model_id': 'qwen-max',
+              'base_url': 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+              'enabled': true,
+              'key_configured': false,
+              'test_status': 'failed',
+              'latency_ms': 0,
+              'last_test_message': 'API-KEY 无效或已过期',
+            },
+          ],
+          'role_routes': {
+            'orch_mode': 'dual',
+            'writer': 'deepseek-reasoner',
+            'reviewer': 'qwen-max',
+            'optimizer': '',
+          },
+        },
+        'research': {
+          'experts': [
+            {'id': 'exp_1', 'name': '走势看盘员', 'model': 'deepseek-reasoner', 'enabled': true, 'required_module': 'basic'},
+            {'id': 'exp_2', 'name': '财报体检排雷员', 'model': '', 'enabled': true, 'required_module': 'financial'},
+          ],
+        },
+      };
+    }
+    if (path.startsWith('/api/v2/settings/providers/') && path.endsWith('/ping') && method == 'POST') {
+      final pid = path.split('/')[5];
+      pingCountById[pid] = (pingCountById[pid] ?? 0) + 1;
+      if (pid == 'prov_ds') {
+        dsPassed = true;
+        return {
+          'reachable': true,
+          'test_status': 'passed',
+          'latency_ms': 142,
+          'message': '连通成功',
+        };
+      }
+      return {
+        'reachable': false,
+        'test_status': 'failed',
+        'latency_ms': 0,
+        'message': 'API-KEY 无效或已过期',
+      };
+    }
+    if (path.contains('/sync-and-run') && method == 'POST') {
+      researchCalls += 1;
+      final b = body is JsonMap ? body : null;
+      lastResearchSkipLlm = b?['skip_llm'] == true;
+      return {
+        'report': {'symbol': 'XSHG:600519', 'name': '贵州茅台', 'debate_mode': 'live_llm'},
+        'synced_at': '刚刚',
+        'in_pool': true,
+        'experts': const [
+          {'id': 'exp_1', 'name': '走势看盘员', 'model': 'deepseek-reasoner', 'enabled': true, 'required_module': 'basic'},
+          {'id': 'exp_2', 'name': '财报体检排雷员', 'model': '', 'enabled': true, 'required_module': 'financial'},
+        ],
+      };
+    }
+    if (path == '/api/v2/lab/bounded-jobs' && method == 'POST') {
+      boundedJobCalls += 1;
+      final b = body is JsonMap ? body : null;
+      lastBoundedVerifyOnly = b?['verify_only'] == true;
+      return {
+        'job': {
+          'id': 'bjob_preflight_01',
+          'status': 'completed',
+          'verify_only': lastBoundedVerifyOnly,
+          'current_code': b?['current_code'] ?? '',
+          'events': const [],
+        },
+      };
     }
     return {'ok': true};
   }
