@@ -59,7 +59,9 @@ class StudioSessionLease {
   JSFunction? _pageHideHandler;
   JSFunction? _focusHandler;
   JSFunction? _visibilityHandler;
+  JSFunction? _fullscreenHandler;
   void Function()? _onWindowFocus;
+  void Function(bool isFullscreen)? _onFullscreenChange;
   Timer? _reconnectTimer;
   JSObject? _authPopup;
   Timer? _authPopupWatcher;
@@ -70,12 +72,20 @@ class StudioSessionLease {
   bool _started = false;
   bool _stopped = false;
 
-  void start(String baseUrl, String clientId, {void Function()? onWindowFocus}) {
+  void start(
+    String baseUrl,
+    String clientId, {
+    void Function()? onWindowFocus,
+    void Function(bool isFullscreen)? onFullscreenChange,
+  }) {
     if (_stopped) return;
     _baseUrl = baseUrl;
     _clientId = clientId;
     if (onWindowFocus != null) {
       _onWindowFocus = onWindowFocus;
+    }
+    if (onFullscreenChange != null) {
+      _onFullscreenChange = onFullscreenChange;
     }
     if (!_started) {
       _started = true;
@@ -162,6 +172,13 @@ class StudioSessionLease {
         }).toJS;
         _visibilityHandler = visFn;
         doc.callMethod<JSAny?>('addEventListener'.toJS, 'visibilitychange'.toJS, visFn);
+
+        final fsFn = ((JSAny? _) {
+          if (_stopped) return;
+          _onFullscreenChange?.call(isBrowserFullscreen());
+        }).toJS;
+        _fullscreenHandler = fsFn;
+        doc.callMethod<JSAny?>('addEventListener'.toJS, 'fullscreenchange'.toJS, fsFn);
       }
     } catch (_) {}
   }
@@ -203,6 +220,14 @@ class StudioSessionLease {
       try {
         final doc = globalContext.getProperty<JSObject?>('document'.toJS);
         doc?.callMethod<JSAny?>('removeEventListener'.toJS, 'visibilitychange'.toJS, visFn);
+      } catch (_) {}
+    }
+    final fsFn = _fullscreenHandler;
+    _fullscreenHandler = null;
+    if (fsFn != null) {
+      try {
+        final doc = globalContext.getProperty<JSObject?>('document'.toJS);
+        doc?.callMethod<JSAny?>('removeEventListener'.toJS, 'fullscreenchange'.toJS, fsFn);
       } catch (_) {}
     }
   }

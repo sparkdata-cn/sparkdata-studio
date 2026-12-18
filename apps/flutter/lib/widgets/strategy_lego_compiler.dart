@@ -111,7 +111,7 @@ const legoSizingOptions = <LegoSlotOption>[
 ];
 
 const legoExitOptions = <LegoSlotOption>[
-  LegoSlotOption(id: 'sl_8', label: '跌超 8% 立刻止损', desc: '从高点回落超 8% 果断降仓保本'),
+  LegoSlotOption(id: 'sl_8', label: '跌超 8% 立刻止损', desc: '从高点回落超 8% 果断降仓止损'),
   LegoSlotOption(id: 'sl_5', label: '跌超 5% 快速止损', desc: '苗头不对立刻认赔，绝不深套'),
   LegoSlotOption(id: 'atr_trail', label: '赚了往上移保护线', desc: '股价创新高后自动上移止损线，锁住利润'),
   LegoSlotOption(id: 'ma20_exit', label: '跌破 20 日线就撤', desc: '短线走势走坏无条件减仓防守'),
@@ -212,19 +212,27 @@ String compilePromptWithConstitution(
   final marketRulesText =
       '$mpName（${tPlusOne ? 'T+1 交割' : 'T+0 交割'} · $lotSize股整手 · 主板±$limitPct%/双创±20%/北交所±30%/ST±5%涨跌停 · 场内ETF免印花税）';
 
-  final capStr = _fmtNum(c['capital_yuan'], fallback: 100000);
-  final maxDdStr = _fmtNum(c['max_drawdown_limit_pct'], fallback: 12, fractionDigits: 1);
-  final singleStopStr = _fmtNum(c['single_trade_stop_pct'], fallback: 8, fractionDigits: 1);
-  final singleCapStr = _fmtNum(c['single_position_cap_pct'], fallback: 30, fractionDigits: 1);
+  final capStr = _fmtNum(c['capital_yuan'], fallback: 1000000);
+  final maxDdStr = _fmtNum((c['max_drawdown_limit_pct'] as num?)?.abs(), fallback: 12, fractionDigits: 1);
+  final singleStopStr = _fmtNum((c['single_trade_stop_pct'] as num?)?.abs(), fallback: 6, fractionDigits: 1);
+  final singleCapStr = _fmtNum(c['single_position_cap_pct'], fallback: 25, fractionDigits: 1);
   final maxHoldings = (c['max_holdings'] as num?)?.toInt() ?? 5;
 
   final riskRedlineText =
       '参考本金 ¥$capStr · 账户最大回撤 ≤ $maxDdStr% · 单笔止损 ≤ $singleStopStr% · 单票仓位 ≤ $singleCapStr% · 最多持仓 $maxHoldings 只';
 
   final forbids = <String>[];
-  if (c['forbid_st'] != false) forbids.add('禁买ST/*ST');
-  if (c['forbid_bse'] == true || c['forbid_beijing'] == true) forbids.add('禁买北交所');
-  if (c['forbid_sub_new_60d'] != false) forbids.add('禁买上市不满60日次新');
+  if (c['ban_st'] != false && c['forbid_st'] != false) forbids.add('禁买ST/*ST');
+  if (c['ban_bse'] == true || c['forbid_bse'] == true || c['forbid_beijing'] == true) forbids.add('禁买北交所');
+  if (c['ban_star'] == true) forbids.add('禁买科创板(688)');
+  if (c['ban_chinext'] == true) forbids.add('禁买创业板(300)');
+  if (((c['ban_new_ipo_days'] as num?)?.toInt() ?? 60) > 0 && c['forbid_sub_new_60d'] != false) {
+    final days = (c['ban_new_ipo_days'] as num?)?.toInt() ?? 60;
+    forbids.add('禁买上市不满$days日次新股');
+  }
+  if (c['ban_penny_stock'] == true) forbids.add('禁买2元以下低价股');
+  if (c['ban_low_liquidity'] == true) forbids.add('禁买日均成交低于5000万冷门股');
+  if (c['ban_limit_chase'] == true) forbids.add('涨停不追买/跌停不买');
 
   final rawBlacklist = c['blacklist'];
   if (rawBlacklist is List && rawBlacklist.isNotEmpty) {

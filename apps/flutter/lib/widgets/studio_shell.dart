@@ -728,79 +728,20 @@ class _StudioShellState extends State<StudioShell> with WidgetsBindingObserver {
   }
 
   List<Widget> _buildTopbarRightActions(BuildContext context, StudioPalette p, StudioStore s) {
-    switch (s.activeNav) {
-      case 0:
-        if (!s.onboardingDismissed) return const [];
-        return [
-          const SizedBox(width: 6),
-          StudioBtn(
-            key: const Key('topbar_primary_cta'),
-            p: p,
-            label: s.collabMode == 'manual' ? '🛠 策略代码加工' : '🚀 打造策略',
-            variant: 'cta',
-            onTap: () => s.startFirstStrategyJourney(),
-          ),
-        ];
-      case 1:
-        return const [];
-      case 2:
-        return const [];
-      case 3:
-        return [
-          const SizedBox(width: 6),
-          StudioBtn(key: const Key('topbar_primary_cta'), p: p, label: '＋ 打造新策略', variant: 'cta', onTap: () => s.startFirstStrategyJourney()),
-        ];
-      case 4:
-        final gear = s.risk['active_gear'] is JsonMap ? s.risk['active_gear'] as JsonMap : <String, dynamic>{};
-        final gearShort = '${gear['name'] ?? '均衡档'}'.replaceAll('标准档', '档').replaceAll('新手档', '档').replaceAll('宽容档', '档');
-        return [
-          const SizedBox(width: 6),
-          SheenHeroButton(
-            height: 34,
-            padding: const EdgeInsets.symmetric(horizontal: 11),
-            gradientColors: p.isDark
-                ? const [Color(0xFF10B981), Color(0xFF059669), Color(0xFF0D9488)]
-                : const [Color(0xFF2C63BC), Color(0xFF204E9A)],
-            borderColor: p.isDark ? const Color(0xB834D399) : const Color(0xFF1B4284),
-            shadowColor: p.isDark ? const Color(0x6610B981) : const Color(0x552456A6),
-            onTap: () => s.onOpenRiskGearModal?.call(),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  '🎛 保守/激进档',
-                  style: TextStyle(fontSize: 12.2, fontWeight: FontWeight.w800, color: p.isDark ? const Color(0xFF032016) : Colors.white),
-                ),
-                const SizedBox(width: 5),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
-                  decoration: BoxDecoration(
-                    color: p.isDark ? const Color(0x3D022016) : const Color(0x33FFFFFF),
-                    borderRadius: BorderRadius.circular(99),
-                  ),
-                  child: Text(
-                    gearShort,
-                    style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: Colors.white),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 6),
-          StudioBtn(key: const Key('topbar_primary_cta'), p: p, label: '＋ 加一条规则', variant: 'violet', onTap: () => s.onOpenRiskDiyModal?.call()),
-        ];
-      case 5:
-        return [
-          const SizedBox(width: 6),
-          StudioBtn(key: const Key('topbar_primary_cta'), p: p, label: '🗓 跑今天收盘', variant: 'cta', onTap: () => s.incubateAllStrategies()),
-        ];
-      case 6:
-        return const [];
-      case 8:
-        return const [];
-      default:
-        return const [];
+    // 仅在总览功能区保留主入口按钮，其余功能区顶栏严格精简为仅「模式切换 + 登录 SparkData」
+    if (s.activeNav == 0 && s.onboardingDismissed) {
+      return [
+        const SizedBox(width: 6),
+        StudioBtn(
+          key: const Key('topbar_primary_cta'),
+          p: p,
+          label: s.collabMode == 'manual' ? '🛠 策略代码加工' : '🚀 打造策略',
+          variant: 'cta',
+          onTap: () => s.startFirstStrategyJourney(),
+        ),
+      ];
     }
+    return const [];
   }
 
   Widget _buildTopbarCollabPill(StudioPalette p, StudioStore s) {

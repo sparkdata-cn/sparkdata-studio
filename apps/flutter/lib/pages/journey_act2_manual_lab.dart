@@ -62,6 +62,104 @@ class _JourneyAct2ManualLabState extends State<JourneyAct2ManualLab> {
     return '万分之 $clean';
   }
 
+  String _inferSymbolFromFilename(String filename) {
+    final m = RegExp(r'(\d{6})').firstMatch(filename);
+    if (m == null) return '';
+    final code = m.group(1)!;
+    if (code.startsWith('6') || code.startsWith('5') || code.startsWith('9')) {
+      return 'XSHG:$code';
+    }
+    if (code.startsWith('8') || code.startsWith('4') || code.startsWith('92')) {
+      return 'XBSE:$code';
+    }
+    return 'XSHE:$code';
+  }
+
+  Future<void> _pickAndImportCsvWithConfirm(BuildContext context, StudioStore s) async {
+    final picked = await pickLocalCsvFileText();
+    if (picked == null || picked.text.isEmpty || !context.mounted) return;
+    final guessedSym = _inferSymbolFromFilename(picked.name);
+    final guessedName = picked.name.replaceAll(RegExp(r'\.csv$', caseSensitive: false), '').trim();
+    final symCtrl = TextEditingController(text: guessedSym);
+    final nameCtrl = TextEditingController(text: guessedName);
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        key: const Key('act2_manual_csv_confirm_dialog'),
+        backgroundColor: const Color(0xFF0E1B34),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: const BorderSide(color: Color(0x5534D399), width: 1.2),
+        ),
+        title: const Text(
+          '确认导入行情对应的股票',
+          style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w800, color: Colors.white),
+        ),
+        content: SizedBox(
+          width: 380,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '文件：${picked.name}',
+                style: const TextStyle(fontSize: 12.2, color: Color(0xFF94A3B8)),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                key: const Key('act2_manual_csv_sym_input'),
+                controller: symCtrl,
+                style: const TextStyle(fontSize: 13.5, color: Colors.white),
+                decoration: const InputDecoration(
+                  labelText: '股票代码（如 300750 或 XSHG:600519）',
+                  isDense: true,
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                key: const Key('act2_manual_csv_name_input'),
+                controller: nameCtrl,
+                style: const TextStyle(fontSize: 13.5, color: Colors.white),
+                decoration: const InputDecoration(
+                  labelText: '股票名称（选填）',
+                  isDense: true,
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+          FilledButton(
+            key: const Key('act2_manual_csv_confirm_btn'),
+            onPressed: () {
+              if (symCtrl.text.trim().isEmpty) {
+                s.showToast('请填写 6 位股票代码');
+                return;
+              }
+              Navigator.pop(ctx, true);
+            },
+            child: const Text('确认导入'),
+          ),
+        ],
+      ),
+    );
+    final finalSym = symCtrl.text.trim();
+    final finalName = nameCtrl.text.trim();
+    symCtrl.dispose();
+    nameCtrl.dispose();
+    if (confirmed != true || finalSym.isEmpty || !mounted) return;
+    setState(() => _byodBusy = true);
+    await s.importByodCsv(
+      symbol: finalSym,
+      name: finalName.isEmpty ? finalSym : finalName,
+      csvText: picked.text,
+      filename: picked.name,
+    );
+    if (mounted) setState(() => _byodBusy = false);
+  }
+
   @override
   Widget build(BuildContext context) {
     final s = widget.store;
@@ -373,20 +471,7 @@ class _JourneyAct2ManualLabState extends State<JourneyAct2ManualLab> {
                 const SizedBox(width: 10),
                 InkWell(
                   key: const Key('act2_manual_import_csv_btn'),
-                  onTap: _byodBusy
-                      ? null
-                      : () async {
-                          final picked = await pickLocalCsvFileText();
-                          if (picked == null || picked.text.isEmpty) return;
-                          setState(() => _byodBusy = true);
-                          await s.importByodCsv(
-                            symbol: 'XSHG:600519',
-                            name: picked.name.replaceAll('.csv', ''),
-                            csvText: picked.text,
-                            filename: picked.name,
-                          );
-                          if (mounted) setState(() => _byodBusy = false);
-                        },
+                  onTap: _byodBusy ? null : () => _pickAndImportCsvWithConfirm(context, s),
                   borderRadius: BorderRadius.circular(9),
                   child: Container(
                     padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 8.5),

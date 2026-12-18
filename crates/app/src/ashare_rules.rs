@@ -190,7 +190,31 @@ pub fn check_constitution_entry_ban(
         ));
     }
 
+    if constitution.ban_new_ipo_days > 0 && is_new_ipo_symbol_name(&spec.symbol, display_name) {
+        return Some(format!(
+            "个人交易宪法「新股前 {} 日不买」拦截：{label} 带有 A 股新股上市标识（N/C 前缀），已禁止新开仓",
+            constitution.ban_new_ipo_days
+        ));
+    }
+
     None
+}
+
+/// 识别 A 股法定新股简称前缀（上市首日 `N` / 注册制前 5 日 `C` 后跟中文，排除场内 ETF）。
+pub fn is_new_ipo_symbol_name(symbol: &str, display_name: &str) -> bool {
+    let spec = classify_ashare_security(symbol, display_name);
+    if spec.is_etf {
+        return false;
+    }
+    let trimmed = display_name.trim();
+    let mut chars = trimmed.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if first != 'N' && first != 'C' {
+        return false;
+    }
+    chars.next().is_some_and(|ch| !ch.is_ascii())
 }
 
 /// 基于真实历史日线校验低价股与冷门小成交额硬避雷开关（均以近 20 个交易日真实行情计算）。
@@ -200,12 +224,47 @@ pub fn check_constitution_bar_filters(
     bars: &[crate::studio_backtest::DailyBar],
     constitution: &TradingConstitution,
 ) -> Option<String> {
+    check_constitution_bar_filters_with_source(symbol, display_name, bars, "", false, constitution)
+}
+
+/// 完整版历史日线避雷校验：叠加次新股天数核验（仅在非 60 日免 Key 短预览且请求长历史时校验总 K 线长度，避免误杀老股预览）。
+pub fn check_constitution_bar_filters_with_source(
+    symbol: &str,
+    display_name: &str,
+    bars: &[crate::studio_backtest::DailyBar],
+    data_source: &str,
+    requested_long_history: bool,
+    constitution: &TradingConstitution,
+) -> Option<String> {
     let last = bars.last()?;
     let label = if display_name.trim().is_empty() || display_name.trim() == symbol {
         symbol.to_owned()
     } else {
         format!("{}（{}）", display_name.trim(), symbol)
     };
+    let spec = classify_ashare_security(symbol, display_name);
+    if constitution.ban_new_ipo_days > 0 {
+        if is_new_ipo_symbol_name(symbol, display_name) {
+            return Some(format!(
+                "个人交易宪法「新股前 {} 日不买」拦截：{label} 带有 A 股新股上市标识，已禁止新开仓",
+                constitution.ban_new_ipo_days
+            ));
+        }
+        if !spec.is_etf
+            && requested_long_history
+            && data_source != "sparkdata_public_preview"
+            && data_source != "synthetic_demo"
+            && !bars.is_empty()
+            && bars.len() < constitution.ban_new_ipo_days as usize
+        {
+            return Some(format!(
+                "个人交易宪法「新股前 {} 日不买」拦截：{label} 真实可用历史交易日仅 {} 天，不足 {} 天上市保护期",
+                constitution.ban_new_ipo_days,
+                bars.len(),
+                constitution.ban_new_ipo_days
+            ));
+        }
+    }
     if constitution.ban_penny_stock && last.close > 0.0 && last.close < 2.0 {
         return Some(format!(
             "个人交易宪法「2 元以下低价股禁买」拦截：{label} 最新收盘价 {:.2} 元低于 2.00 元，已禁止新开仓",
@@ -234,6 +293,64 @@ pub fn check_constitution_bar_filters(
                     avg_amt / 10_000.0
                 ));
             }
+        }
+    }
+    None
+}
+
+/// 逐日无未来函数买入腿硬避雷校验器（统一用于单标回测、多标回测及模拟盘调仓）：
+/// 严格只读取 `bars[..idx]` 历史信息与当根 `exec_base / day_chg`，绝不泄露未来收盘价。
+#[allow(clippy::too_many_arguments)]
+pub fn is_buy_blocked_by_constitution_on_bar(
+    symbol: &str,
+    display_name: &str,
+    bars: &[crate::studio_backtest::DailyBar],
+    idx: usize,
+    exec_base: f64,
+    day_chg: f64,
+    limit_pct: f64,
+    constitution: &TradingConstitution,
+) -> Option<&'static str> {
+    if constitution.ban_new_ipo_days > 0 && is_new_ipo_symbol_name(symbol, display_name) {
+        return Some("ban_new_ipo");
+    }
+    let prev_close = if idx > 0 {
+        bars[idx - 1].close
+    } else {
+        exec_base
+    };
+    if constitution.ban_penny_stock
+        && ((exec_base > 0.0 && exec_base < 2.0) || (prev_close > 0.0 && prev_close < 2.0))
+    {
+        return Some("ban_penny_stock");
+    }
+    if constitution.ban_limit_chase {
+        // 当日开盘涨停/逼近涨停或跌停均禁买
+        if day_chg >= limit_pct - 0.005 || day_chg <= -(limit_pct - 0.005) {
+            return Some("ban_limit_chase");
+        }
+        // 昨日收盘已封涨停（连续拉板追高）禁买
+        if idx >= 2 {
+            let prev2_c = bars[idx - 2].close;
+            if prev2_c > 0.0 && (bars[idx - 1].close / prev2_c - 1.0) >= limit_pct - 0.005 {
+                return Some("ban_limit_chase");
+            }
+        }
+    }
+    if constitution.ban_low_liquidity && idx >= 5 {
+        let start = idx.saturating_sub(20);
+        let win = &bars[start..idx];
+        let mut sum = 0.0;
+        let mut cnt = 0usize;
+        for b in win {
+            let amt = b.volume * b.close;
+            if amt.is_finite() && amt > 0.0 {
+                sum += amt;
+                cnt += 1;
+            }
+        }
+        if cnt >= 5 && (sum / cnt as f64) < 50_000_000.0 {
+            return Some("ban_low_liquidity");
         }
     }
     None

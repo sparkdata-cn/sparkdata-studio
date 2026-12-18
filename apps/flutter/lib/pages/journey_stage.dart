@@ -229,7 +229,10 @@ class _JourneyStageState extends State<JourneyStage> with TickerProviderStateMix
             const SizedBox(width: 10),
             if (stage > 0) ...[
               InkWell(
-                onTap: () => s.completeJourney(targetNav: 0),
+                key: const Key('journey_top_exit_btn'),
+                onTap: () => s.completeJourney(
+                  targetNav: s.isQuickReturnToCockpit ? s.journeyReturnNav : 0,
+                ),
                 borderRadius: BorderRadius.circular(8),
                 child: Container(
                   padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
@@ -238,9 +241,9 @@ class _JourneyStageState extends State<JourneyStage> with TickerProviderStateMix
                     borderRadius: BorderRadius.circular(8),
                     border: Border.all(color: const Color(0x28FFFFFF)),
                   ),
-                  child: const Text(
-                    '直接进入主控台 ›',
-                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Color(0xFFCBD5E1)),
+                  child: Text(
+                    s.isQuickReturnToCockpit ? '返回原页面 ›' : '直接进入主控台 ›',
+                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Color(0xFFCBD5E1)),
                   ),
                 ),
               ),

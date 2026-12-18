@@ -67,10 +67,18 @@ class _JourneyAct4ConstitutionState extends State<JourneyAct4Constitution> {
 
   void _applyRiskPreset(
     StudioStore s, {
+    required String gearId,
     required double dd,
     required double sl,
     required double cap,
-    required bool strictBoards,
+    required bool banSt,
+    required bool banBse,
+    required bool banStar,
+    required bool banChinext,
+    required int banNewIpoDays,
+    required bool banPenny,
+    required bool banLowLiq,
+    required bool banLimitChase,
   }) {
     setState(() {
       _ddCtrl.text = dd.toStringAsFixed(0);
@@ -82,13 +90,19 @@ class _JourneyAct4ConstitutionState extends State<JourneyAct4Constitution> {
         'max_drawdown_limit_pct': -dd,
         'single_trade_stop_pct': -sl,
         'single_position_cap_pct': cap,
-        if (strictBoards) 'ban_st': true,
-        if (strictBoards) 'ban_bse': true,
-        if (strictBoards) 'ban_penny_stock': true,
-        if (strictBoards) 'ban_low_liquidity': true,
+        'ban_st': banSt,
+        'ban_bse': banBse,
+        'ban_star': banStar,
+        'ban_chinext': banChinext,
+        'ban_new_ipo_days': banNewIpoDays,
+        'ban_penny_stock': banPenny,
+        'ban_low_liquidity': banLowLiq,
+        'ban_limit_chase': banLimitChase,
       },
       silentToast: true,
     );
+    // 同步切换风控中心档位，消除第 4 幕交易铁律与风控中心仪表盘清仓线分裂
+    s.selectRiskGear(gearId, silentToast: true);
   }
 
   Future<void> _submitBlacklist(StudioStore s) async {
@@ -327,9 +341,60 @@ class _JourneyAct4ConstitutionState extends State<JourneyAct4Constitution> {
                               Wrap(
                                 spacing: 8,
                                 children: [
-                                  _presetBtn('🛡 保守稳健', () => _applyRiskPreset(s, dd: 8, sl: 5, cap: 20, strictBoards: true)),
-                                  _presetBtn('⚖ 均衡标准（推荐）', () => _applyRiskPreset(s, dd: 12, sl: 6, cap: 25, strictBoards: false)),
-                                  _presetBtn('⚡ 积极进取', () => _applyRiskPreset(s, dd: 18, sl: 9, cap: 35, strictBoards: false)),
+                                  _presetBtn(
+                                    '🛡 保守稳健',
+                                    () => _applyRiskPreset(
+                                      s,
+                                      gearId: 'conservative',
+                                      dd: 8,
+                                      sl: 5,
+                                      cap: 20,
+                                      banSt: true,
+                                      banBse: true,
+                                      banStar: true,
+                                      banChinext: true,
+                                      banNewIpoDays: 60,
+                                      banPenny: true,
+                                      banLowLiq: true,
+                                      banLimitChase: true,
+                                    ),
+                                  ),
+                                  _presetBtn(
+                                    '⚖ 均衡标准（推荐）',
+                                    () => _applyRiskPreset(
+                                      s,
+                                      gearId: 'balanced',
+                                      dd: 12,
+                                      sl: 6,
+                                      cap: 25,
+                                      banSt: true,
+                                      banBse: true,
+                                      banStar: false,
+                                      banChinext: false,
+                                      banNewIpoDays: 60,
+                                      banPenny: true,
+                                      banLowLiq: false,
+                                      banLimitChase: false,
+                                    ),
+                                  ),
+                                  _presetBtn(
+                                    '⚡ 积极进取',
+                                    () => _applyRiskPreset(
+                                      s,
+                                      gearId: 'aggressive',
+                                      dd: 18,
+                                      sl: 9,
+                                      cap: 35,
+                                      banSt: true,
+                                      banBse: false,
+                                      banStar: false,
+                                      banChinext: false,
+                                      banNewIpoDays: 0,
+                                      banPenny: false,
+                                      banLowLiq: false,
+                                      banLimitChase: false,
+                                    ),
+                                  ),
                                 ],
                               ),
                             ],

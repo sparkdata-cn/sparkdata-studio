@@ -95,6 +95,7 @@ class StudioStore extends ChangeNotifier {
   int journeyReturnNav = 0; // 主控台单点返回旅程修改时记住原功能区，返回时原路落地
   int journeyStage = 0; // 0=启幕仪式 1=双模式选择(AI为主/人工为主) 2=分支专属准备(AI分工/验真考场) 3=连接数据 4=交易铁律(完成后直进主控台)
   String collabMode = 'ai_full'; // 'ai_full' (AI为主) | 'manual' (人工为主)
+  String tempAiAssistModel = ''; // 人工为主模式单次临时召唤选定/刚配好的 AI 模型 ID（含本机 Ollama）
 
   /// 是否处于「从主控台单点返回快速修改」态（而非完整 4 步旅程推进态）。
   bool get isQuickReturnToCockpit => journeyCompleted && !journeyWalkingWizard;
@@ -1190,28 +1191,53 @@ class StudioStore extends ChangeNotifier {
     }
 
     if (out.isEmpty) {
-      final hay = '${card['data_deps'] ?? ''} ${card['name'] ?? ''} ${card['summary'] ?? ''} ${card['prompt_dna'] ?? ''}'
+      final depsRaw = '${card['data_deps'] ?? ''}'.trim();
+      final hay = (depsRaw.isNotEmpty
+              ? depsRaw
+              : '${card['name'] ?? ''} ${card['summary'] ?? ''}')
           .toLowerCase();
+      bool hasWord(String pattern) =>
+          RegExp('(?<![a-z0-9_])($pattern)(?![a-z0-9_])').hasMatch(hay);
       addCode('basic');
-      if (hay.contains('财务') || hay.contains('财报') || hay.contains('基本面') || hay.contains('financial') || hay.contains('roe')) {
+      if (hay.contains('财务') ||
+          hay.contains('财报') ||
+          hay.contains('基本面') ||
+          hasWord('financial|roe')) {
         addCode('financial');
       }
-      if (hay.contains('估值') || hay.contains('市盈率') || hay.contains('pe') || hay.contains('pb') || hay.contains('valuation') || hay.contains('因子')) {
+      if (hay.contains('估值') ||
+          hay.contains('市盈率') ||
+          hay.contains('因子') ||
+          hasWord('pe|pb|pe_ttm|pb_mrq|valuation')) {
         addCode('valuation');
       }
-      if (hay.contains('资金') || hay.contains('两融') || hay.contains('龙虎榜') || hay.contains('capital') || hay.contains('主力')) {
+      if (hay.contains('资金') ||
+          hay.contains('两融') ||
+          hay.contains('龙虎榜') ||
+          hay.contains('主力') ||
+          hasWord('capital')) {
         addCode('capital');
       }
-      if (hay.contains('指数') || hay.contains('板块') || hay.contains('行业') || hay.contains('index_sector')) {
+      if (hay.contains('指数') ||
+          hay.contains('板块') ||
+          hay.contains('行业') ||
+          hasWord('index_sector')) {
         addCode('index_sector');
       }
-      if (hay.contains('基金') || hay.contains('etf') || hay.contains('fund')) {
+      if (hay.contains('基金') || hasWord('etf|fund')) {
         addCode('fund');
       }
-      if (hay.contains('一致预期') || hay.contains('评级') || hay.contains('研报') || hay.contains('机构') || hay.contains('research')) {
+      if (hay.contains('一致预期') ||
+          hay.contains('评级') ||
+          hay.contains('研报') ||
+          hay.contains('机构') ||
+          hasWord('research')) {
         addCode('research');
       }
-      if (hay.contains('分时') || hay.contains('分钟') || hay.contains('日内') || hay.contains('intraday')) {
+      if (hay.contains('分时') ||
+          hay.contains('分钟') ||
+          hay.contains('日内') ||
+          hasWord('intraday')) {
         addCode('intraday');
       }
     }
@@ -1395,7 +1421,17 @@ class StudioStore extends ChangeNotifier {
   Future<void> loadBootstrap() async {
     loading = true;
     notifyListeners();
-    _sessionLease.start(api.base, clientId, onWindowFocus: onAppWindowFocused);
+    _sessionLease.start(
+      api.base,
+      clientId,
+      onWindowFocus: onAppWindowFocused,
+      onFullscreenChange: (fs) {
+        if (isFullscreen != fs) {
+          isFullscreen = fs;
+          notifyListeners();
+        }
+      },
+    );
     try {
       final data = await api.request('/api/v2/bootstrap');
       _applyBootstrap(data, preserveUiPrefs: false, preserveActiveReport: false);
@@ -2495,7 +2531,7 @@ class StudioStore extends ChangeNotifier {
     if (commit && res['strategies'] is List) {
       strategies = objects(res['strategies']);
       await _refreshBootstrapSoft();
-      showToast('🌐 多标的轮动新卡「${res['evaluated_name'] ?? cardName}」已通过沙箱并入库策略资产库');
+      showToast('🌐 多标的轮动新卡「${res['evaluated_name'] ?? cardName}」已通过检验并存入运行中心');
     }
     notifyListeners();
     return res;
@@ -2558,7 +2594,7 @@ class StudioStore extends ChangeNotifier {
       strategies = objects(res['strategies']);
       await _refreshBootstrapSoft();
       notifyListeners();
-      showToast('🧬 融合新卡「${res['fused_name'] ?? name}」已通过沙箱并自动入库策略资产库');
+      showToast('🧬 合并新卡「${res['fused_name'] ?? name}」已通过检验并存入运行中心');
     }
     return res;
   }
@@ -2676,7 +2712,7 @@ class StudioStore extends ChangeNotifier {
       notifyListeners();
       final missing = objects(res['missing_modules']);
       if (res['already_existed'] == true) {
-        showToast('✓ 该社区配方卡已在您的私藏策略资产库中');
+        showToast('✓ 该社区共享策略已在您的运行中心中');
       } else if (missing.isEmpty) {
         showToast('✓ AST 安审通过！已导入私藏库（待启动 · 0% 配额）');
       } else {
@@ -2717,14 +2753,16 @@ class StudioStore extends ChangeNotifier {
     }
   }
 
-  Future<void> selectRiskGear(String gearId) async {
+  Future<void> selectRiskGear(String gearId, {bool silentToast = false}) async {
     try {
       final res = await api.request('/api/v2/risk/gear', method: 'POST', body: {'gear_id': gearId});
       risk['active_gear'] = res['active_gear'];
       await _refreshBootstrapSoft();
-      showToast('风控档位已切换为：${res['active_gear']?['name'] ?? gearId}');
+      if (!silentToast) {
+        showToast('风控档位已切换为：${res['active_gear']?['name'] ?? gearId}');
+      }
     } catch (e) {
-      showToast('$e');
+      if (!silentToast) showToast('$e');
     }
   }
 
@@ -2791,7 +2829,7 @@ class StudioStore extends ChangeNotifier {
       }
       unawaited(_refreshBootstrapSoft());
       notifyListeners();
-      final summary = '${res['summary'] ?? '已按活跃策略权重完成一笔影子盘整手调仓'}';
+      final summary = '${res['summary'] ?? '已按活跃策略权重完成一笔模拟盘整手调仓'}';
       showToast('✓ $summary');
     } catch (e) {
       showToast('$e');
@@ -2803,13 +2841,13 @@ class StudioStore extends ChangeNotifier {
       final res = await api.request('/api/v2/execution/shadow-reset', method: 'POST');
       execution['positions'] = res['positions'] ?? const [];
       execution['orders'] = res['orders'] ?? const [];
-      execution['cash_yuan'] = res['cash_yuan'] ?? 100000.0;
-      execution['total_equity_yuan'] = res['total_equity_yuan'] ?? 100000.0;
-      overview['shadow_equity'] = res['total_equity_yuan'] ?? 100000.0;
+      execution['cash_yuan'] = res['cash_yuan'] ?? 1000000.0;
+      execution['total_equity_yuan'] = res['total_equity_yuan'] ?? 1000000.0;
+      overview['shadow_equity'] = res['total_equity_yuan'] ?? 1000000.0;
       overview['shadow_total_return_pct'] = 0.0;
       unawaited(_refreshBootstrapSoft());
       notifyListeners();
-      showToast('✓ ${res['summary'] ?? '已重置为空白 ¥100,000 影子盘账本'}');
+      showToast('✓ ${res['summary'] ?? '已重置为空白 ¥1,000,000 模拟盘账本'}');
     } catch (e) {
       showToast('$e');
     }
@@ -3272,7 +3310,12 @@ class StudioStore extends ChangeNotifier {
     researchProgress = null;
   }
 
-  Future<void> syncAndRunResearch(String symbol) async {
+  Future<void> syncAndRunResearch(
+    String symbol, {
+    bool skipLlm = false,
+    bool allowFallbackLlm = false,
+    String tempModel = '',
+  }) async {
     busy = true;
     researchRunning = true;
     hubTransferring = true;
@@ -3284,7 +3327,15 @@ class StudioStore extends ChangeNotifier {
     _startResearchPoller(symbol);
     notifyListeners();
     try {
-      final res = await api.request('/api/v2/research/${Uri.encodeComponent(symbol)}/sync-and-run', method: 'POST');
+      final res = await api.request(
+        '/api/v2/research/${Uri.encodeComponent(symbol)}/sync-and-run',
+        method: 'POST',
+        body: {
+          'skip_llm': skipLlm,
+          'allow_fallback_llm': allowFallbackLlm,
+          if (tempModel.trim().isNotEmpty) 'temp_model': tempModel.trim(),
+        },
+      );
       currentReport = Map<String, dynamic>.from(res['report']);
       researchSyncedAt = '${res['synced_at'] ?? '刚刚'}';
       researchInPool = res['in_pool'] == true;
@@ -3301,7 +3352,12 @@ class StudioStore extends ChangeNotifier {
         dataHubError = '';
         presentUpgradePrompt(
           Map<String, dynamic>.from(res['upgrade_prompt'] as JsonMap),
-          onResume: () => syncAndRunResearch(symbol),
+          onResume: () => syncAndRunResearch(
+            symbol,
+            skipLlm: skipLlm,
+            allowFallbackLlm: allowFallbackLlm,
+            tempModel: tempModel,
+          ),
         );
       } else {
         showToast(res['debate_mode'] == 'live_llm'
@@ -3816,6 +3872,7 @@ class StudioStore extends ChangeNotifier {
     String stressPreset = 'full',
     String startDate = '',
     String endDate = '',
+    bool verifyOnly = false,
   }) async {
     try {
       final res = await api.request('/api/v2/lab/bounded-jobs', method: 'POST', body: {
@@ -3841,6 +3898,7 @@ class StudioStore extends ChangeNotifier {
         'stress_preset': stressPreset,
         'start_date': startDate,
         'end_date': endDate,
+        'verify_only': verifyOnly,
       });
       if (res['job'] is JsonMap) {
         activeBoundedJob = Map<String, dynamic>.from(res['job'] as JsonMap);
@@ -3880,7 +3938,7 @@ class StudioStore extends ChangeNotifier {
             final name = '${job['last_promoted_name'] ?? '新策略卡'}';
             final tier = '${job['last_promoted_tier'] ?? 'S'}';
             final cap = job['sss_eligible'] == false ? '（自定义考场公平性封顶 A 级）' : '';
-            showToast('🏆 后台闯关破闸胜利！「$name」（$tier 级$cap）已自动入库策略资产库');
+            showToast('🏆 策略过关成功！「$name」（$tier 级$cap）已存入运行中心');
           }
         }
         if (status == 'running') {
@@ -3924,19 +3982,15 @@ class StudioStore extends ChangeNotifier {
     }
   }
 
-  /// 一键重置策略工坊过关赛道与回测状态（若后台任务仍在运行则同步中止并停止轮询）。
+  /// 一键重置策略工坊过关赛道与回测状态（同步持久化清空 SQLite `bounded_job_latest`，刷新页面不再回弹旧记录）。
   Future<void> resetBoundedArena() async {
-    final id = '${activeBoundedJob?['id'] ?? ''}';
-    final wasRunning = isBoundedJobRunning;
     _stopBoundedPoller();
     activeBoundedJob = null;
     lastBacktest = null;
     notifyListeners();
-    if (wasRunning && id.isNotEmpty) {
-      try {
-        await api.request('/api/v2/lab/bounded-jobs/${Uri.encodeComponent(id)}/cancel', method: 'POST');
-      } catch (_) {}
-    }
+    try {
+      await api.request('/api/v2/lab/bounded-jobs/reset', method: 'POST');
+    } catch (_) {}
   }
 
   void _ensureBoundedPoller() {

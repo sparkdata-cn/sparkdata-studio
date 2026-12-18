@@ -241,7 +241,7 @@ pub struct TierEvalInput<'a> {
 
 fn build_upgrade_prompt_hint(next_tier: &str, missing: &[String]) -> String {
     if next_tier == "CROWN_SSS" {
-        return "恭喜已铸造 SSS 传说级策略卡！请将其在「策略资产库」或「交易执行与账本」设为运行中（ACTIVE），完成 30 个真实交易日盘后孵化（最大回撤守住 -12%）即可加冕 👑 王冠 SSS。".into();
+        return "恭喜已铸造 SSS 传说级策略卡！请将其在「运行中心」设为运行中（ACTIVE），完成 30 个真实交易日盘后孵化（最大回撤守住 -12%）即可加冕 👑 王冠 SSS。".into();
     }
     let tier_zh = match next_tier {
         "A" => "A 精良级",
@@ -1622,6 +1622,14 @@ fn compute_timeline_splits_and_walk_forward(
 
 /// Rust `rust_decimal` 确定性撮合回测引擎（严格遵循 A 股全板块涨跌停/ST/ETF 免印花税/T+1/停牌顺延/100 股整手与交易宪法禁买红线）。
 pub fn run_backtest(p: BacktestParams<'_>) -> BacktestOutcome {
+    run_backtest_with_constitution(p, None)
+}
+
+/// 带个人交易铁律逐日硬拦截的确定性撮合回测引擎（执行低价股/低成交额/涨跌停不追买/次新股硬防线）。
+pub fn run_backtest_with_constitution(
+    p: BacktestParams<'_>,
+    constitution: Option<&crate::studio_models::TradingConstitution>,
+) -> BacktestOutcome {
     let BacktestParams {
         symbol,
         symbol_name,
@@ -1679,7 +1687,7 @@ pub fn run_backtest(p: BacktestParams<'_>) -> BacktestOutcome {
     let eff_capital = if initial_capital.is_finite() && initial_capital >= 1_000.0 {
         initial_capital
     } else {
-        100_000.0
+        1_000_000.0
     };
     let initial_cash = dec(eff_capital);
     let mut cash = initial_cash;
@@ -1764,7 +1772,19 @@ pub fn run_backtest(p: BacktestParams<'_>) -> BacktestOutcome {
             let threshold = total_equity_exec * dec(0.06);
 
             if diff > threshold && entry_ban_reason.is_none() {
-                if day_chg >= limit_pct - 0.002 {
+                let const_buy_block = constitution.and_then(|c| {
+                    crate::ashare_rules::is_buy_blocked_by_constitution_on_bar(
+                        symbol,
+                        symbol_name,
+                        &bars,
+                        i,
+                        exec_base,
+                        day_chg,
+                        limit_pct,
+                        c,
+                    )
+                });
+                if day_chg >= limit_pct - 0.002 || const_buy_block.is_some() {
                     limit_up_skips += 1;
                     skipped_limit_today = true;
                 } else {
@@ -2320,7 +2340,16 @@ pub struct PortfolioBacktestParams<'a> {
 }
 
 /// `rust_decimal` 多标的 ETF/股票横截面轮动撮合引擎（支持全板块涨跌停、ETF/LOF 免印花税、双边滑点、交易宪法禁买与 60/20/20 Walk-Forward）。
+#[allow(dead_code)]
 pub fn run_multi_asset_backtest(p: PortfolioBacktestParams<'_>) -> PortfolioBacktestOutcome {
+    run_multi_asset_backtest_with_constitution(p, None)
+}
+
+/// 带个人交易铁律逐日硬拦截的多标的横截面轮动撮合引擎。
+pub fn run_multi_asset_backtest_with_constitution(
+    p: PortfolioBacktestParams<'_>,
+    constitution: Option<&crate::studio_models::TradingConstitution>,
+) -> PortfolioBacktestOutcome {
     let n_days = p.aligned.first().map(|(_, b)| b.len()).unwrap_or(0);
     let n_syms = p.aligned.len();
     let param_count = count_strategy_params(p.code);
@@ -2354,7 +2383,7 @@ pub fn run_multi_asset_backtest(p: PortfolioBacktestParams<'_>) -> PortfolioBack
     let eff_capital = if p.initial_capital.is_finite() && p.initial_capital >= 1_000.0 {
         p.initial_capital
     } else {
-        100_000.0
+        1_000_000.0
     };
     let initial_cash = dec(eff_capital);
     let mut cash = initial_cash;
@@ -2526,7 +2555,8 @@ pub fn run_multi_asset_backtest(p: PortfolioBacktestParams<'_>) -> PortfolioBack
                 if is_banned || p.entry_ban_reason.is_some() {
                     continue;
                 }
-                let (_sym, bars) = &p.aligned[s_idx];
+                let (sym, bars) = &p.aligned[s_idx];
+                let sname = p.symbol_names.get(s_idx).map(|s| s.as_str()).unwrap_or("");
                 let bar = &bars[i];
                 if bar.suspended || desired[s_idx] <= 0.01 {
                     continue;
@@ -2548,7 +2578,12 @@ pub fn run_multi_asset_backtest(p: PortfolioBacktestParams<'_>) -> PortfolioBack
                 } else {
                     (p.profile.main_limit_pct / 100.0).max(0.01)
                 };
-                if day_chg >= lim - 0.002 {
+                let const_buy_block = constitution.and_then(|c| {
+                    crate::ashare_rules::is_buy_blocked_by_constitution_on_bar(
+                        sym, sname, bars, i, exec_base, day_chg, lim, c,
+                    )
+                });
+                if day_chg >= lim - 0.002 || const_buy_block.is_some() {
                     continue;
                 }
                 let px_dec = dec(exec_base);

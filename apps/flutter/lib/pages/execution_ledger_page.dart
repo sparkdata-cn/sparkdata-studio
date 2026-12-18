@@ -69,6 +69,8 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
 
     final rawOrders = objects(ex['orders']);
     final totalEqNum = (ex['total_equity_yuan'] as num? ?? s.overview['shadow_equity'] as num? ?? 0.0).toDouble();
+    final initialCapNum = (ex['initial_capital_yuan'] as num? ?? 1000000.0).toDouble();
+    final legacyCapMismatch = (initialCapNum - 1000000.0).abs() > 1000.0;
     final cashNum = (ex['cash_yuan'] as num? ?? 0.0).toDouble();
     final cashRatio = totalEqNum > 0 ? (cashNum / totalEqNum * 100.0) : 100.0;
     final totalRet = (s.overview['shadow_total_return_pct'] as num? ?? 0.0).toDouble();
@@ -122,6 +124,14 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
                                       crossAxisAlignment: WrapCrossAlignment.center,
                                       children: [
                                         MiniTag.tone(p, '试跑 $acceptDays / 30 天', acceptDays >= 30 ? 'gold' : 'green'),
+                                        StudioBtn(
+                                          key: const Key('ledger_incubate_today_btn'),
+                                          p: p,
+                                          label: '🗓 跑今天收盘',
+                                          variant: 'cta',
+                                          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                                          onTap: () => s.incubateAllStrategies(),
+                                        ),
                                         if (positions.isNotEmpty || orders.isNotEmpty)
                                           InkWell(
                                             onTap: () => s.resetShadowLedger(),
@@ -140,6 +150,36 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
                                     ),
                                   ],
                                 ),
+                                if (legacyCapMismatch) ...[
+                                  const SizedBox(height: 8),
+                                  Container(
+                                    key: const Key('ledger_legacy_capital_sync_bar'),
+                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                                    decoration: BoxDecoration(
+                                      color: p.amberSoft,
+                                      borderRadius: BorderRadius.circular(8),
+                                      border: Border.all(color: p.amberLine),
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        Expanded(
+                                          child: Text(
+                                            '当前账本沿用旧本金 ${fmtYuan(initialCapNum)}（新铁律基准 ¥1,000,000）',
+                                            style: TextStyle(fontSize: 11.6, fontWeight: FontWeight.w700, color: p.amber),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 8),
+                                        StudioBtn(
+                                          p: p,
+                                          label: '同步至 100 万',
+                                          variant: 'default',
+                                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                          onTap: () => s.resetShadowLedger(),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
                                 const SizedBox(height: 11),
                                 Row(
                                   children: [
@@ -259,7 +299,7 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
                                               const SizedBox(width: 5),
                                               StudioInfoTip(
                                                 p: p,
-                                                message: '应用运行期间到点自动幂等结算；关窗零后台 API 消耗，下次打开可点「🗓 盘后结算」一键补齐。',
+                                                message: '应用运行期间到点自动幂等结算；关窗零后台 API 消耗，下次打开可点上方「🗓 跑今天收盘」一键补齐。',
                                               ),
                                             ],
                                           ),
@@ -837,7 +877,7 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
       {
         'title': '信号漏单',
         'count': missed,
-        'summary': missed > 0 ? '检出 $missed 笔影子盘计划单未执行' : '计划信号 100% 完整响应',
+        'summary': missed > 0 ? '检出 $missed 笔模拟盘计划单未执行' : '计划信号 100% 完整响应',
       },
     ];
   }
@@ -954,7 +994,7 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
                               _csvCtrl.text = picked.text.trim();
                               _csvIsDemoSample = false;
                             });
-                            s.showToast('✓ 已读取本机交割单「${picked.name}」，点击「执行影子盘偏差对账」开始核算');
+                            s.showToast('✓ 已读取本机交割单「${picked.name}」，点击「执行模拟盘偏差对账」开始核算');
                           }
                         },
                 ),
@@ -1393,14 +1433,14 @@ class _ExecutionLedgerPageState extends State<ExecutionLedgerPage> {
                         children: [
                           PulsingBeacon(color: p.coral, size: 6.5),
                           Text('当前状态：🔒 实盘直连已永久物理锁死', style: TextStyle(fontSize: 12.6, fontWeight: FontWeight.w900, color: p.coral)),
-                          Text('本机影子盘 + L1 · 风控：$gearName', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.textSecondary)),
+                          Text('本机模拟盘 + L1 · 风控：$gearName', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.textSecondary)),
                         ],
                       ),
                       const SizedBox(height: 9),
-                      _riskBullet(p, '1. 历史回测与本机影子盘仿真结果不代表未来实盘表现，实盘交易存在流动性冲击、一字涨跌停无法成交、滑点扩大与网络/终端中断风险。'),
+                      _riskBullet(p, '1. 历史回测与本机模拟盘仿真结果不代表未来实盘表现，实盘交易存在流动性冲击、一字涨跌停无法成交、滑点扩大与网络/终端中断风险。'),
                       _riskBullet(p, '2. 程序化交易报备与适当性义务：如您后续计划通过持牌券商官方量化终端开展程序化交易，须由本人提前向所属持牌券商完成适当性评估及程序化交易报备，并严格遵守交易所异常交易管理规则。'),
                       _riskBullet(p, '3. 严禁接入任何未经持牌券商授权的第三方外接交易接口、破解协议或模拟点击外挂，严禁向任何第三方托管您的券商资金账号与交易密码。'),
-                      _riskBullet(p, '4. 任何策略在考虑衔接持牌终端前，建议先在 Studio 影子盘完成不少于 30 个真实交易日的盘后孵化记录（👑 王冠 SSS 试炼）。'),
+                      _riskBullet(p, '4. 任何策略在考虑衔接持牌终端前，建议先在 Studio 模拟盘完成不少于 30 个真实交易日的盘后孵化记录（👑 王冠 SSS 试炼）。'),
                       _riskBullet(p, '5. SparkData Studio 仅为个人开源本地量化投研工具，不提供投资建议或代客理财，一切交易决策与盈亏风险由投资者本人独立承担。'),
                     ],
                   ),

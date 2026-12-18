@@ -320,38 +320,43 @@ pub(super) async fn post_backtest(
     let ban_reason =
         crate::ashare_rules::check_constitution_entry_ban(&sym, &sym_name, &constitution).or_else(
             || {
-                crate::ashare_rules::check_constitution_bar_filters(
+                crate::ashare_rules::check_constitution_bar_filters_with_source(
                     &sym,
                     &sym_name,
                     &bars_for_exec,
+                    eff_data_source,
+                    true,
                     &constitution,
                 )
             },
         );
 
-    let mut out = studio_backtest::run_backtest(studio_backtest::BacktestParams {
-        symbol: &sym,
-        symbol_name: &sym_name,
-        strategy_kind: &req.strategy_kind,
-        code: &req.code,
-        lookback: req.lookback,
-        stop_loss: req.stop_loss,
-        slippage_bps: req.slippage_bps,
-        initial_capital: eff_capital,
-        entry_ban_reason: ban_reason.as_deref(),
-        profile: &profile,
-        gates: &gates,
-        bars_input: Some(bars_for_exec),
-        data_source: eff_data_source,
-        signal_engine: &py_exec.signal_engine,
-        precomputed_signals: py_exec.signals,
-        lookahead_clean: py_exec.lookahead_clean,
-        sandbox_runtime_ms: py_exec.runtime_ms,
-        sandbox_error: &py_exec.error,
-        trial_count: server_trial_count,
-        library_curves: &library_curves,
-        identical_code_in_library,
-    });
+    let mut out = studio_backtest::run_backtest_with_constitution(
+        studio_backtest::BacktestParams {
+            symbol: &sym,
+            symbol_name: &sym_name,
+            strategy_kind: &req.strategy_kind,
+            code: &req.code,
+            lookback: req.lookback,
+            stop_loss: req.stop_loss,
+            slippage_bps: req.slippage_bps,
+            initial_capital: eff_capital,
+            entry_ban_reason: ban_reason.as_deref(),
+            profile: &profile,
+            gates: &gates,
+            bars_input: Some(bars_for_exec),
+            data_source: eff_data_source,
+            signal_engine: &py_exec.signal_engine,
+            precomputed_signals: py_exec.signals,
+            lookahead_clean: py_exec.lookahead_clean,
+            sandbox_runtime_ms: py_exec.runtime_ms,
+            sandbox_error: &py_exec.error,
+            trial_count: server_trial_count,
+            library_curves: &library_curves,
+            identical_code_in_library,
+        },
+        Some(&constitution),
+    );
     out.window_label = window_label;
     out.timeframe_label = tf_label;
     let mut val = serde_json::to_value(&out).map_err(|_| failure())?;
@@ -414,10 +419,10 @@ pub(super) fn default_orch_mode() -> String {
     "multi".into()
 }
 pub(super) fn default_writer_name() -> String {
-    "DeepSeek-R1".into()
+    String::new()
 }
 pub(super) fn default_reviewer_name() -> String {
-    "Gemini 2.5 Pro".into()
+    String::new()
 }
 
 /// 离线透明示范改写器（无 LLM Key 时真实生成不同参数与过滤逻辑的可运行 Python 源码，绝不重复运行同一段死代码）。
@@ -749,6 +754,11 @@ pub(super) async fn post_lab_evolve(
     } else {
         None
     };
+    let optimizer_resolved = if req.orch_mode == "multi" {
+        studio_llm::resolve_provider(&state.config, &providers, &req.optimizer_model)
+    } else {
+        None
+    };
 
     let mut llm_mode = "offline_heuristic".to_owned();
     let mut provider_used = "离线示范推演（配置 LLM Key 激活 AI 真改写）".to_owned();
@@ -837,13 +847,13 @@ pub(super) async fn post_lab_evolve(
                             .as_str()
                             .unwrap_or("大模型已依据上轮诊断与个人交易宪法改写策略信号逻辑"),
                     );
-                    new_code = candidate_code;
-                    suggested_lookback = val["suggested_lookback"]
+                    let mut final_code = candidate_code;
+                    let mut final_lb = val["suggested_lookback"]
                         .as_u64()
                         .map(|v| v as usize)
                         .unwrap_or(20)
                         .clamp(5, 60);
-                    suggested_stop_loss = val["suggested_stop_loss"]
+                    let mut final_sl = val["suggested_stop_loss"]
                         .as_f64()
                         .unwrap_or(0.07)
                         .clamp(0.03, 0.20);
@@ -852,7 +862,8 @@ pub(super) async fn post_lab_evolve(
                     // 双/多模型模式下邀请异构红队做静态逻辑与交易宪法合规复核
                     if let Some(ref rev) = reviewer_resolved {
                         let rev_sys_raw = "你是独立量化红队代码审计官，检查给定 Python 策略是否存在未来函数、参数过度拟合或违反个人交易宪法红线。仅输出严格 JSON：{\"approved\":true,\"notes\":\"1句简明中文红队评语\"}";
-                        let rev_usr_raw = format!("请审计以下策略代码（标的 {sym}）：\n{new_code}");
+                        let rev_usr_raw =
+                            format!("请审计以下策略代码（标的 {sym}）：\n{final_code}");
                         let (rev_sys, rev_usr) = inject_constitution_into_llm_prompts(
                             rev_sys_raw,
                             &rev_usr_raw,
@@ -873,9 +884,73 @@ pub(super) async fn post_lab_evolve(
                                     .as_str()
                                     .unwrap_or("红队已完成因果边界与宪法红线复核"),
                             );
-                            reviewer_notes = format!("[红队 · {}] {note}", rev.display_name);
+                            reviewer_notes = format!("[审查员 · {}] {note}", rev.display_name);
                         }
                     }
+
+                    // 三工位模式下真实调用 3 号工位「优化精简员」独立压参精简，并再次通过 AST 安全审计后方采纳
+                    if let Some(ref opt) = optimizer_resolved {
+                        let opt_sys_raw = "你是 SparkData Studio 3号工位「优化精简员」。请结合红队审查意见，在不破坏核心信号逻辑与无未来函数底线的前提下，把自由参数压缩至 <= 4 个、剔除容易过拟合的冗余分支。仅可使用 math/statistics。仅输出严格 JSON：{\"notes\":\"1句精简说明\",\"code\":\"完整可运行 Python 源码\",\"suggested_lookback\":18,\"suggested_stop_loss\":0.07}";
+                        let opt_usr_raw = format!(
+                            "目标标的：{sym}\n审查员意见：{}\n当前待精简源码：\n{final_code}",
+                            if reviewer_notes.is_empty() {
+                                "暂无"
+                            } else {
+                                reviewer_notes.as_str()
+                            }
+                        );
+                        let (opt_sys, opt_usr) = inject_constitution_into_llm_prompts(
+                            opt_sys_raw,
+                            &opt_usr_raw,
+                            &constitution,
+                            &profile,
+                        );
+                        if let Ok(ov) = studio_llm::complete_json(
+                            &state.config.model_client,
+                            opt,
+                            &opt_sys,
+                            &opt_usr,
+                            1200,
+                        )
+                        .await
+                        {
+                            let opt_code = ov["code"].as_str().unwrap_or("").trim().to_owned();
+                            let opt_note = studio_llm::sanitize_neutral_research_text(
+                                ov["notes"].as_str().unwrap_or("已完成参数精简与过拟合剪枝"),
+                            );
+                            if !opt_code.is_empty()
+                                && studio_sandbox::inspect_python_strategy(&opt_code).passed
+                            {
+                                final_code = opt_code;
+                                if let Some(lb) = ov["suggested_lookback"].as_u64() {
+                                    final_lb = (lb as usize).clamp(5, 60);
+                                }
+                                if let Some(sl) = ov["suggested_stop_loss"].as_f64() {
+                                    final_sl = sl.clamp(0.03, 0.20);
+                                }
+                                provider_used =
+                                    format!("{provider_used} → 精简 {}", opt.display_name);
+                                if reviewer_notes.is_empty() {
+                                    reviewer_notes =
+                                        format!("[优化精简 · {}] {opt_note}", opt.display_name);
+                                } else {
+                                    reviewer_notes = format!(
+                                        "{reviewer_notes} | [优化精简 · {}] {opt_note}",
+                                        opt.display_name
+                                    );
+                                }
+                            } else if reviewer_notes.is_empty() {
+                                reviewer_notes = format!(
+                                    "[优化精简 · {}] 精简草案未过安全检查，沿用前序安全版本",
+                                    opt.display_name
+                                );
+                            }
+                        }
+                    }
+
+                    new_code = final_code;
+                    suggested_lookback = final_lb;
+                    suggested_stop_loss = final_sl;
                 } else {
                     let (h, c, lb, sl, k) = offline_evolve_strategy(
                         round,
@@ -1204,6 +1279,20 @@ pub(super) async fn post_forge_card(
     let _ =
         enrich_bars_with_live_pit_factors(&state, &target_sym, &mut real_bars, &req_modules).await;
 
+    if let Some(bar_ban_msg) = crate::ashare_rules::check_constitution_bar_filters_with_source(
+        &target_sym,
+        &sym_name,
+        &real_bars,
+        real_data_source,
+        true,
+        &constitution,
+    ) {
+        return Err(AppError::bad(
+            "constitution_bar_filter_banned",
+            &bar_ban_msg,
+        ));
+    }
+
     let extracted_params = studio_export::extract_strategy_params_json(&raw_code, is_portfolio);
     let lookback = extracted_params["lookback"]
         .as_u64()
@@ -1248,8 +1337,8 @@ pub(super) async fn post_forge_card(
         let py_exec =
             studio_sandbox::execute_python_portfolio_weights(&raw_code, &ujson, &extracted_params)
                 .await;
-        let po =
-            studio_backtest::run_multi_asset_backtest(studio_backtest::PortfolioBacktestParams {
+        let po = studio_backtest::run_multi_asset_backtest_with_constitution(
+            studio_backtest::PortfolioBacktestParams {
                 symbols: &aligned_syms,
                 symbol_names: &aligned_names,
                 aligned: &aligned_series,
@@ -1272,7 +1361,9 @@ pub(super) async fn post_forge_card(
                 sandbox_error: &py_exec.error,
                 ast_audit: audit,
                 library_curves: &library_curves,
-            });
+            },
+            Some(&constitution),
+        );
         VerifiedForgeMetrics {
             ast_audit: po.ast_audit,
             signal_engine: po.signal_engine,
@@ -1304,29 +1395,32 @@ pub(super) async fn post_forge_card(
         }
         let py_exec =
             studio_sandbox::execute_python_signals(&raw_code, &bars_json, &params_obj).await;
-        let bo = studio_backtest::run_backtest(studio_backtest::BacktestParams {
-            symbol: &target_sym,
-            symbol_name: &sym_name,
-            strategy_kind: "verified_forge",
-            code: &raw_code,
-            lookback,
-            stop_loss,
-            slippage_bps: profile.default_slippage_bps,
-            initial_capital: constitution.capital_yuan,
-            entry_ban_reason: None,
-            profile: &profile,
-            gates: &effective_gates,
-            bars_input: Some(real_bars),
-            data_source: real_data_source,
-            signal_engine: &py_exec.signal_engine,
-            precomputed_signals: py_exec.signals,
-            lookahead_clean: py_exec.lookahead_clean,
-            sandbox_runtime_ms: py_exec.runtime_ms,
-            sandbox_error: &py_exec.error,
-            trial_count: server_trial_count,
-            library_curves: &library_curves,
-            identical_code_in_library: identical_in_lib,
-        });
+        let bo = studio_backtest::run_backtest_with_constitution(
+            studio_backtest::BacktestParams {
+                symbol: &target_sym,
+                symbol_name: &sym_name,
+                strategy_kind: "verified_forge",
+                code: &raw_code,
+                lookback,
+                stop_loss,
+                slippage_bps: profile.default_slippage_bps,
+                initial_capital: constitution.capital_yuan,
+                entry_ban_reason: None,
+                profile: &profile,
+                gates: &effective_gates,
+                bars_input: Some(real_bars),
+                data_source: real_data_source,
+                signal_engine: &py_exec.signal_engine,
+                precomputed_signals: py_exec.signals,
+                lookahead_clean: py_exec.lookahead_clean,
+                sandbox_runtime_ms: py_exec.runtime_ms,
+                sandbox_error: &py_exec.error,
+                trial_count: server_trial_count,
+                library_curves: &library_curves,
+                identical_code_in_library: identical_in_lib,
+            },
+            Some(&constitution),
+        );
         VerifiedForgeMetrics {
             ast_audit: bo.ast_audit,
             signal_engine: bo.signal_engine,
@@ -1582,39 +1676,44 @@ pub(super) async fn evaluate_strategy_in_sandbox_with_context(
     let ban_reason =
         crate::ashare_rules::check_constitution_entry_ban(sym, &sym_name, &constitution).or_else(
             || {
-                crate::ashare_rules::check_constitution_bar_filters(
+                crate::ashare_rules::check_constitution_bar_filters_with_source(
                     sym,
                     &sym_name,
                     &bars_for_run,
+                    data_source,
+                    true,
                     &constitution,
                 )
             },
         );
     let eff_trial = trial_count_override.unwrap_or(db_trial_cnt).max(1);
 
-    studio_backtest::run_backtest(studio_backtest::BacktestParams {
-        symbol: sym,
-        symbol_name: &sym_name,
-        strategy_kind,
-        code,
-        lookback,
-        stop_loss,
-        slippage_bps,
-        initial_capital: eff_cap,
-        entry_ban_reason: ban_reason.as_deref(),
-        profile,
-        gates,
-        bars_input: Some(bars_for_run),
-        data_source,
-        signal_engine: &py_exec.signal_engine,
-        precomputed_signals: py_exec.signals,
-        lookahead_clean: py_exec.lookahead_clean,
-        sandbox_runtime_ms: py_exec.runtime_ms,
-        sandbox_error: &py_exec.error,
-        trial_count: eff_trial,
-        library_curves,
-        identical_code_in_library: false,
-    })
+    studio_backtest::run_backtest_with_constitution(
+        studio_backtest::BacktestParams {
+            symbol: sym,
+            symbol_name: &sym_name,
+            strategy_kind,
+            code,
+            lookback,
+            stop_loss,
+            slippage_bps,
+            initial_capital: eff_cap,
+            entry_ban_reason: ban_reason.as_deref(),
+            profile,
+            gates,
+            bars_input: Some(bars_for_run),
+            data_source,
+            signal_engine: &py_exec.signal_engine,
+            precomputed_signals: py_exec.signals,
+            lookahead_clean: py_exec.lookahead_clean,
+            sandbox_runtime_ms: py_exec.runtime_ms,
+            sandbox_error: &py_exec.error,
+            trial_count: eff_trial,
+            library_curves,
+            identical_code_in_library: false,
+        },
+        Some(&constitution),
+    )
 }
 
 #[derive(Deserialize)]
@@ -2211,7 +2310,7 @@ pub(super) async fn post_handcraft_adapt(
                 db,
                 "SELECT body_json FROM llm_providers ORDER BY sort_order ASC, id ASC",
             )?;
-            let routes = get_kv(db, "role_routes", json!({"writer": "DeepSeek-R1"}))?;
+            let routes = get_kv(db, "role_routes", json!({"writer": ""}))?;
             let constitution = load_constitution_in_db(db)?;
             let prof = active_profile(db)?;
             Ok((prs, routes, constitution, prof))
@@ -2220,7 +2319,12 @@ pub(super) async fn post_handcraft_adapt(
     let hint = if !req.target_model.trim().is_empty() {
         req.target_model.trim()
     } else {
-        role_routes["writer"].as_str().unwrap_or("DeepSeek-R1")
+        let configured = role_routes["writer"].as_str().unwrap_or("").trim();
+        if configured.is_empty() {
+            studio_llm::ANY_READY_PROVIDER_SENTINEL
+        } else {
+            configured
+        }
     };
     let Some(provider) = studio_llm::resolve_provider(&state.config, &providers, hint) else {
         return Err(AppError::bad(
@@ -2413,8 +2517,23 @@ pub(super) async fn post_portfolio_backtest(
     let mut banned_flags = Vec::with_capacity(aligned_syms.len());
     let mut all_banned = true;
     let mut first_ban_reason: Option<String> = None;
-    for (s, nm) in aligned_syms.iter().zip(aligned_names.iter()) {
-        match crate::ashare_rules::check_constitution_entry_ban(s, nm, &constitution) {
+    for (idx, (s, nm)) in aligned_syms.iter().zip(aligned_names.iter()).enumerate() {
+        let bar_ref = aligned_bars
+            .get(idx)
+            .map(|(_, b)| b.as_slice())
+            .unwrap_or(&[]);
+        let reason_opt = crate::ashare_rules::check_constitution_entry_ban(s, nm, &constitution)
+            .or_else(|| {
+                crate::ashare_rules::check_constitution_bar_filters_with_source(
+                    s,
+                    nm,
+                    bar_ref,
+                    data_source,
+                    true,
+                    &constitution,
+                )
+            });
+        match reason_opt {
             Some(reason) => {
                 if first_ban_reason.is_none() {
                     first_ban_reason = Some(reason);
@@ -2457,8 +2576,8 @@ pub(super) async fn post_portfolio_backtest(
         studio_sandbox::execute_python_portfolio_weights(raw_code, &universe_json, &params_json)
             .await;
     let gates = default_custom_gates();
-    let outcome =
-        studio_backtest::run_multi_asset_backtest(studio_backtest::PortfolioBacktestParams {
+    let outcome = studio_backtest::run_multi_asset_backtest_with_constitution(
+        studio_backtest::PortfolioBacktestParams {
             symbols: &aligned_syms,
             symbol_names: &aligned_names,
             aligned: &aligned_bars,
@@ -2481,7 +2600,9 @@ pub(super) async fn post_portfolio_backtest(
             sandbox_error: &py_exec.error,
             ast_audit,
             library_curves: &library_curves,
-        });
+        },
+        Some(&constitution),
+    );
 
     let sandbox_rejection = crate::ashare_rules::classify_sandbox_rejection(
         &outcome.ast_audit,
@@ -2697,6 +2818,9 @@ pub(super) struct BoundedJobReq {
     start_date: String,
     #[serde(default)]
     end_date: String,
+    /// 为 `true` 时严格仅做原样沙箱回测与 6 关检验，绝不触发 `post_lab_evolve` 改写或覆写用户源码（用于人工为主模式）。
+    #[serde(default)]
+    verify_only: bool,
 }
 
 fn default_stop_on_pass() -> bool {
@@ -2802,7 +2926,12 @@ pub(super) async fn post_start_bounded_job(
     Json(req): Json<BoundedJobReq>,
 ) -> Result<Json<Value>, AppError> {
     let sym = resolve_lab_symbol(&req.symbol);
-    let max_rounds = req.max_rounds.clamp(1, 20);
+    let verify_only = req.verify_only;
+    let max_rounds = if verify_only {
+        1
+    } else {
+        req.max_rounds.clamp(1, 20)
+    };
     let mut gates = if req.gates.is_empty() {
         default_custom_gates()
     } else {
@@ -2857,6 +2986,7 @@ pub(super) async fn post_start_bounded_job(
         "symbol": sym,
         "strategy_name": base_name,
         "max_rounds": max_rounds,
+        "verify_only": verify_only,
         "stop_on_pass": req.stop_on_pass,
         "current_round": 0,
         "phase": "initializing",
@@ -2937,76 +3067,88 @@ pub(super) async fn post_start_bounded_job(
                 was_cancelled = true;
                 break;
             }
-            if let Some(obj) = job_state.as_object_mut() {
-                obj.insert("current_round".into(), json!(r));
-                obj.insert("phase".into(), json!("evolving"));
-                obj.insert(
-                    "status_line".into(),
-                    json!(format!("⚡ 第 {r}/{max_rounds} 轮 · 正在召回 FTS5 失败记忆并生成本轮改写假说与源码…")),
-                );
-                obj.insert("updated_at".into(), json!(now_iso()));
-            }
-            let snap = job_state.clone();
-            if cancel_flag.load(std::sync::atomic::Ordering::SeqCst) {
-                was_cancelled = true;
-                break;
-            }
-            let _ = store_of(&st_bg)
-                .run(move |db| save_bounded_job_guarded_in_db(db, &snap, false))
-                .await;
-
-            let evolve_req = LabEvolveReq {
-                round: r,
-                max_rounds,
-                symbol: sym_bg.clone(),
-                prompt_dna: prompt_dna.clone(),
-                user_instruction: user_instruction.clone(),
-                current_code: cur_code.clone(),
-                strategy_kind: cur_kind.clone(),
-                data_modules: data_modules.clone(),
-                orch_mode: orch_mode.clone(),
-                writer_model: writer_model.clone(),
-                reviewer_model: reviewer_model.clone(),
-                optimizer_model: optimizer_model.clone(),
-                prev_outcome: prev_outcome.clone(),
-                timeframe: timeframe.clone(),
-                skip_trial_increment: true,
-            };
-            match post_lab_evolve(State(st_bg.clone()), Json(evolve_req)).await {
-                Ok(Json(ev)) => {
-                    if let Some(nc) = ev["code"].as_str()
-                        && !nc.trim().is_empty()
-                    {
-                        cur_code = nc.trim().to_owned();
-                    }
-                    cur_lookback = ev["suggested_lookback"]
-                        .as_u64()
-                        .map(|x| x as usize)
-                        .unwrap_or(cur_lookback);
-                    cur_stop_loss = ev["suggested_stop_loss"].as_f64().unwrap_or(cur_stop_loss);
-                    if let Some(sk) = ev["suggested_strategy_kind"].as_str() {
-                        cur_kind = sk.to_owned();
-                    }
-                    events.push(json!({
-                        "round": r,
-                        "role": "system",
-                        "text": ev["hypothesis"].as_str().unwrap_or("本轮源码已更新，送入隔离沙箱校验"),
-                        "llm_mode": ev["llm_mode"],
-                        "provider_used": ev["provider_used"],
-                        "reviewer_notes": ev["reviewer_notes"],
-                        "family_warning": ev["family_warning"],
-                        "memory_count": ev["memory_hits"].as_array().map(|a| a.len()).unwrap_or(0),
-                        "code_diff": ev["code_diff"],
-                        "added_lines": ev["added_lines"],
-                        "removed_lines": ev["removed_lines"],
-                    }));
+            if verify_only {
+                events.push(json!({
+                    "round": r,
+                    "role": "system",
+                    "text": "人工为主原样验真：已跳过 AI/离线改写，保留你的原始源码直接送入 6 关防坑检验",
+                    "llm_mode": "manual_verify_only",
+                    "provider_used": "本机原样验真（不改源码）",
+                }));
+            } else {
+                if let Some(obj) = job_state.as_object_mut() {
+                    obj.insert("current_round".into(), json!(r));
+                    obj.insert("phase".into(), json!("evolving"));
+                    obj.insert(
+                        "status_line".into(),
+                        json!(format!(
+                            "⚡ 第 {r}/{max_rounds} 轮 · 正在召回历史经验并生成本轮改写假说与源码…"
+                        )),
+                    );
+                    obj.insert("updated_at".into(), json!(now_iso()));
                 }
-                Err(err) => {
-                    events.push(json!({
-                        "round": r,
-                        "role": "system",
-                        "text": format!("第 {r}/{max_rounds} 轮改写调用受阻（{}），沿用当前源码进入沙箱验证", err.message),
-                    }));
+                let snap = job_state.clone();
+                if cancel_flag.load(std::sync::atomic::Ordering::SeqCst) {
+                    was_cancelled = true;
+                    break;
+                }
+                let _ = store_of(&st_bg)
+                    .run(move |db| save_bounded_job_guarded_in_db(db, &snap, false))
+                    .await;
+
+                let evolve_req = LabEvolveReq {
+                    round: r,
+                    max_rounds,
+                    symbol: sym_bg.clone(),
+                    prompt_dna: prompt_dna.clone(),
+                    user_instruction: user_instruction.clone(),
+                    current_code: cur_code.clone(),
+                    strategy_kind: cur_kind.clone(),
+                    data_modules: data_modules.clone(),
+                    orch_mode: orch_mode.clone(),
+                    writer_model: writer_model.clone(),
+                    reviewer_model: reviewer_model.clone(),
+                    optimizer_model: optimizer_model.clone(),
+                    prev_outcome: prev_outcome.clone(),
+                    timeframe: timeframe.clone(),
+                    skip_trial_increment: true,
+                };
+                match post_lab_evolve(State(st_bg.clone()), Json(evolve_req)).await {
+                    Ok(Json(ev)) => {
+                        if let Some(nc) = ev["code"].as_str()
+                            && !nc.trim().is_empty()
+                        {
+                            cur_code = nc.trim().to_owned();
+                        }
+                        cur_lookback = ev["suggested_lookback"]
+                            .as_u64()
+                            .map(|x| x as usize)
+                            .unwrap_or(cur_lookback);
+                        cur_stop_loss = ev["suggested_stop_loss"].as_f64().unwrap_or(cur_stop_loss);
+                        if let Some(sk) = ev["suggested_strategy_kind"].as_str() {
+                            cur_kind = sk.to_owned();
+                        }
+                        events.push(json!({
+                            "round": r,
+                            "role": "system",
+                            "text": ev["hypothesis"].as_str().unwrap_or("本轮源码已更新，送入隔离沙箱校验"),
+                            "llm_mode": ev["llm_mode"],
+                            "provider_used": ev["provider_used"],
+                            "reviewer_notes": ev["reviewer_notes"],
+                            "family_warning": ev["family_warning"],
+                            "memory_count": ev["memory_hits"].as_array().map(|a| a.len()).unwrap_or(0),
+                            "code_diff": ev["code_diff"],
+                            "added_lines": ev["added_lines"],
+                            "removed_lines": ev["removed_lines"],
+                        }));
+                    }
+                    Err(err) => {
+                        events.push(json!({
+                            "round": r,
+                            "role": "system",
+                            "text": format!("第 {r}/{max_rounds} 轮改写调用受阻（{}），沿用当前源码进入沙箱验证", err.message),
+                        }));
+                    }
                 }
             }
 
@@ -3386,6 +3528,31 @@ pub(super) async fn post_cancel_bounded_job(
         })
         .await?;
     Ok(Json(json!({ "job": updated })))
+}
+
+/// 持久化重置策略工坊最近一次过关任务：中止活动协程并清空 SQLite `bounded_job_latest`，刷新页面不再回弹旧记录。
+pub(super) async fn post_reset_bounded_job(
+    State(state): State<AppState>,
+) -> Result<Json<Value>, AppError> {
+    if let Ok(mut guard) = bounded_job_cancels().lock() {
+        for flag in guard.values() {
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        guard.clear();
+    }
+    store_of(&state)
+        .run(|db| {
+            ensure_seeded(db)?;
+            let _ = db.execute(
+                "UPDATE studio_bounded_jobs SET status='cancelled', updated_at=?1 WHERE status='running'",
+                params![now_iso()],
+            );
+            db.execute("DELETE FROM studio_kv WHERE key='bounded_job_latest'", [])
+                .map_err(|_| failure())?;
+            Ok(())
+        })
+        .await?;
+    Ok(Json(json!({ "ok": true, "job": Value::Null })))
 }
 
 // ==================== 持久化自定义考场闸门与 Prompt DNA 基因模板 ====================

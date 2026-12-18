@@ -358,7 +358,7 @@ class CollectibleSharePoster extends StatelessWidget {
                   const SizedBox(width: 8),
                   Expanded(
                     child: _kpiTile(
-                      '🛡 影子盘模拟实证',
+                      '🛡 模拟盘实证',
                       isCrown ? '👑 $incDays 日认证' : (proven30d ? '🏅 $incDays 日实证' : '$incDays / 30 交易日'),
                       (isCrown || proven30d) ? const Color(0xFFFDE047) : StrategyCardTheme.textPrimary,
                     ),
@@ -541,8 +541,8 @@ String buildWeChatShareCopy(JsonMap card, List<String> requiredModuleNames) {
   final barNote = barCount != null && barCount > 0 ? ' · 样本 $barCount 根' : '';
   final trialNote = trialCount != null && trialCount > 0 ? ' · 试验 #$trialCount' : '';
   final incNote = isCrown
-      ? ' · 影子盘模拟实证 $incDays 日认证'
-      : (proven30d ? ' · 影子盘模拟实证 $incDays 日' : (incDays > 0 ? ' · 影子盘模拟实证 $incDays/30 交易日' : ''));
+      ? ' · 模拟盘实证 $incDays 日认证'
+      : (proven30d ? ' · 模拟盘实证 $incDays 日' : (incDays > 0 ? ' · 模拟盘实证 $incDays/30 交易日' : ''));
   final cagrStr = '${cagr >= 0 ? '+' : ''}${cagr.toStringAsFixed(1)}%';
   return '【SparkData Studio · 量化研究配方与证据卡】$tierText · $name\n'
       '研究证据链：区间 $dateRange$barNote$trialNote ｜ 过闸 $gatesText ｜ 最大回撤 ${maxDd.toStringAsFixed(1)}% ｜ OOS 夏普 ${sharpe.toStringAsFixed(2)}（区间年化统计 $cagrStr）$incNote\n'

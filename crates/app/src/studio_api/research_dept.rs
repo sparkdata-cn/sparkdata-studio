@@ -1286,11 +1286,26 @@ fn merge_llm_sections_with_baseline(
         .collect()
 }
 
+#[derive(Deserialize, Default)]
+pub(super) struct ResearchSyncReq {
+    #[serde(default)]
+    pub(super) skip_llm: bool,
+    #[serde(default)]
+    pub(super) allow_fallback_llm: bool,
+    #[serde(default)]
+    pub(super) temp_model: String,
+}
+
 /// 投研部 6 章节深度研报生成：多维模块真实采数 + 4 阶段实时进度 + 个人交易宪法上下文注入 + 异构双模型辩论 + 10 版本历史归档。
 pub(super) async fn post_research_sync(
     State(state): State<AppState>,
     Path(symbol): Path<String>,
+    body: Option<Json<ResearchSyncReq>>,
 ) -> Result<Json<Value>, AppError> {
+    let req_opts = body.map(|Json(v)| v).unwrap_or_default();
+    let skip_llm = req_opts.skip_llm;
+    let allow_fallback_llm = req_opts.allow_fallback_llm;
+    let temp_model = req_opts.temp_model.trim().to_owned();
     let sym = normalize_symbol(&symbol);
     let started = Instant::now();
     let market_cfg = state.config.has_market_auth();
@@ -1954,23 +1969,43 @@ pub(super) async fn post_research_sync(
         &usable_providers
     };
 
-    let primary_model_hint = awake_experts
+    let primary_model_hint_owned: String = if !temp_model.is_empty() {
+        temp_model.clone()
+    } else if let Some(m) = awake_experts
         .iter()
         .find(|e| e["ready_for_live_debate"].as_bool() == Some(true))
         .or_else(|| awake_experts.first())
         .and_then(|e| e["model"].as_str())
-        .unwrap_or("DeepSeek-R1");
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+    {
+        m.to_owned()
+    } else if allow_fallback_llm {
+        studio_llm::ANY_READY_PROVIDER_SENTINEL.to_owned()
+    } else {
+        String::new()
+    };
+    let primary_model_hint = primary_model_hint_owned.as_str();
     let secondary_model_hint = awake_experts
         .iter()
         .filter_map(|e| e["model"].as_str())
-        .find(|m| *m != primary_model_hint && *m != "异构双模型");
-    let mut debate_mode = "grounded_offline".to_owned();
-    let mut debate_models =
-        "真实行情量化深度成稿（配置并连通 LLM Key 可解锁异构双模型交叉质询）".to_owned();
+        .map(str::trim)
+        .find(|m| !m.is_empty() && *m != primary_model_hint && *m != "异构双模型");
+    let mut debate_mode = if skip_llm {
+        "manual_objective".to_owned()
+    } else {
+        "grounded_offline".to_owned()
+    };
+    let mut debate_models = if skip_llm {
+        "人工为主（纯客观数据体检 · 未调用大模型）".to_owned()
+    } else {
+        "真实行情量化客观成稿（在投资研究部工位拖入已连通 AI 员工即可启用多视角研报）".to_owned()
+    };
     let mut llm_sections_opt: Option<Vec<Value>> = None;
     let mut custom_lab_prompt = String::new();
 
-    if bars_opt.is_some()
+    if !skip_llm
+        && bars_opt.is_some()
         && let Some(target_llm) =
             studio_llm::resolve_provider(&state.config, provider_pool, primary_model_hint)
     {

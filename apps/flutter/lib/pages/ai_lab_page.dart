@@ -630,22 +630,17 @@ def generate_weights(universe_bars, params):
     return 'SparkData (${eff.map((m) => '${m['name']}').join(' · ')})';
   }
 
-  String _resolveModelName(StudioStore s, String? routeVal, String localVal, String fallbackHint) {
+  String _resolveModelName(StudioStore s, String? routeVal) {
     final models = s.availableModelNames;
-    final raw = (routeVal ?? '').trim().isNotEmpty ? routeVal!.trim() : localVal.trim();
-    if (raw.isNotEmpty) {
-      if (models.contains(raw)) return raw;
-      final lower = raw.toLowerCase();
-      for (final m in models) {
-        final ml = m.toLowerCase();
-        if (ml == lower || ml.startsWith(lower) || lower.startsWith(ml)) return m;
-      }
-      return raw;
-    }
+    final raw = (routeVal ?? '').trim();
+    if (raw.isEmpty) return '';
+    if (models.contains(raw)) return raw;
+    final lower = raw.toLowerCase();
     for (final m in models) {
-      if (m.toLowerCase().contains(fallbackHint.toLowerCase())) return m;
+      final ml = m.toLowerCase();
+      if (ml == lower || ml.startsWith(lower) || lower.startsWith(ml)) return m;
     }
-    return models.isNotEmpty ? models.first : fallbackHint;
+    return raw;
   }
 
   String get _orchMode {
@@ -656,28 +651,25 @@ def generate_weights(universe_bars, params):
   String get _effectiveWriter => _resolveModelName(
         widget.store,
         widget.store.roleRoutes['writer']?.toString(),
-        '',
-        'DeepSeek',
       );
 
   String get _effectiveAudit => _resolveModelName(
         widget.store,
         widget.store.roleRoutes['reviewer']?.toString(),
-        '',
-        'Qwen',
       );
 
   String get _effectiveOpt => _resolveModelName(
         widget.store,
         widget.store.roleRoutes['optimizer']?.toString(),
-        '',
-        'Qwen',
       );
 
   String _modelsLabel() {
-    if (_orchMode == 'single') return '$_effectiveWriter 单模型';
-    if (_orchMode == 'dual') return '$_effectiveWriter × $_effectiveAudit';
-    return '$_effectiveWriter × $_effectiveAudit × $_effectiveOpt';
+    final w = _effectiveWriter.isEmpty ? '待安排' : _effectiveWriter;
+    final r = _effectiveAudit.isEmpty ? '待安排' : _effectiveAudit;
+    final o = _effectiveOpt.isEmpty ? '待安排' : _effectiveOpt;
+    if (_orchMode == 'single') return '$w 单工位';
+    if (_orchMode == 'dual') return '$w × $r';
+    return '$w × $r × $o';
   }
 
   /// 将后端 SQLite 持久化的异步有界研发任务状态无缝同步到本地游戏化动效与日志流（切页/刷新断点续看）。
@@ -730,7 +722,8 @@ def generate_weights(universe_bars, params):
     }
 
     final codeFromJob = '${job['current_code'] ?? ''}'.trim();
-    if (codeFromJob.isNotEmpty && _codeCtrl.text != codeFromJob && (running || isNewJob)) {
+    final isVerifyOnlyJob = job['verify_only'] == true;
+    if (!isVerifyOnlyJob && codeFromJob.isNotEmpty && _codeCtrl.text != codeFromJob && (running || isNewJob)) {
       _codeCtrl.text = codeFromJob;
     }
 
@@ -823,21 +816,35 @@ def generate_weights(universe_bars, params):
 
     final baseName = _nameCtrl.text.trim().isEmpty ? _currentDna.name : _nameCtrl.text.trim();
     final isManual = s.collabMode == 'manual';
+    // 人工为主模式：默认原样检验不改代码（verifyOnly=true）；仅经「临时召唤 AI 帮改」进入「给 AI 说要求」页时才允许 AI 改写并保留用户指令
+    final manualTempAi = isManual && _dnaMode == 'prompt';
+    final verifyOnly = isManual && !manualTempAi;
+    final writerForJob = verifyOnly
+        ? ''
+        : (manualTempAi
+            ? (_effectiveWriter.isNotEmpty
+                ? _effectiveWriter
+                : (s.tempAiAssistModel.isNotEmpty ? s.tempAiAssistModel : '__any__'))
+            : _effectiveWriter);
+    final reviewerForJob = verifyOnly ? '' : (manualTempAi ? '' : _effectiveAudit);
+    final optimizerForJob = (!isManual && _orchMode == 'multi') ? _effectiveOpt : '';
     final started = await s.startBoundedJob(
       symbol: _selectedSymbol,
       strategyName: baseName,
       promptDna: s.compilePromptDna(_currentDna.prompt),
-      userInstruction: isManual ? '' : userMsg,
+      userInstruction: verifyOnly ? '' : userMsg,
       currentCode: _codeCtrl.text,
       strategyKind: _strategyKind,
       dataModules: activeModCodes,
       orchMode: isManual ? 'single' : _orchMode,
-      writerModel: _effectiveWriter,
-      reviewerModel: _effectiveAudit,
-      optimizerModel: (!isManual && _orchMode == 'multi') ? _effectiveOpt : '',
-      modelsLabel: isManual ? '人工为主（本机 6 关检验）' : _modelsLabel(),
+      writerModel: writerForJob,
+      reviewerModel: reviewerForJob,
+      optimizerModel: optimizerForJob,
+      modelsLabel: verifyOnly
+          ? '人工为主（本机原样 6 关检验）'
+          : (manualTempAi ? '临时召唤 AI（${s.tempAiAssistModel.isNotEmpty ? s.tempAiAssistModel : '自动选用'}）' : _modelsLabel()),
       dataDeps: _formatEffectiveDataDeps(),
-      maxRounds: isManual ? 1 : _maxRounds,
+      maxRounds: verifyOnly ? 1 : _maxRounds,
       stopOnPass: _stopOnPass,
       lookback: _defaultLookback,
       stopLoss: _defaultStopLoss,
@@ -845,6 +852,7 @@ def generate_weights(universe_bars, params):
       stressPreset: _btStressPreset,
       startDate: _btStartCtrl.text.trim(),
       endDate: _btEndCtrl.text.trim(),
+      verifyOnly: verifyOnly,
     );
     if (started == null && mounted) {
       _beamCtrl.stop();

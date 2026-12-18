@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import '../api.dart';
 import '../state/studio_store.dart';
 import '../theme/studio_theme.dart';
+import '../widgets/manual_ai_helper_dialog.dart';
 import '../widgets/share_card_exporter.dart';
 import '../widgets/studio_charts.dart';
 import '../widgets/studio_fx.dart';
@@ -2659,7 +2660,8 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
     String parentBId = '${eligible[1]['id']}';
     double weightA = 0.50;
     String mode = 'deterministic';
-    String symbol = s.symbolPool.isNotEmpty ? '${s.symbolPool.first['symbol']}' : 'XSHG:510300';
+    final poolSyms = s.stockPoolSymbols;
+    String symbol = poolSyms.isNotEmpty ? '${poolSyms.first['symbol']}' : 'XSHG:600519';
     final nameCtrl = TextEditingController();
     bool running = false;
     String? fusionError;
@@ -2881,7 +2883,20 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                                     label: '✦ 让 AI 重写合并',
                                     variant: mode == 'ai' ? 'gold' : 'default',
                                     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-                                    onTap: running ? null : () => setModal(() => mode = 'ai'),
+                                    onTap: running
+                                        ? null
+                                        : () async {
+                                            if (s.collabMode == 'manual') {
+                                              final ok = await confirmOrSetupTempAiAssist(
+                                                context,
+                                                p,
+                                                s,
+                                                taskLabel: '让 AI 重写合并两个策略',
+                                              );
+                                              if (!ok || !ctx.mounted) return;
+                                            }
+                                            setModal(() => mode = 'ai');
+                                          },
                                   ),
                                 ],
                               ),
@@ -2897,7 +2912,7 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                               Text('用来测试的股票', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.textSecondary)),
                               const SizedBox(height: 4),
                               DropdownButtonFormField<String>(
-                                initialValue: s.symbolPool.any((e) => '${e['symbol']}' == symbol) ? symbol : null,
+                                initialValue: poolSyms.any((e) => '${e['symbol']}' == symbol) ? symbol : null,
                                 isDense: true,
                                 isExpanded: true,
                                 decoration: InputDecoration(
@@ -2906,7 +2921,7 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                                   fillColor: p.input,
                                   border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
                                 ),
-                                items: s.symbolPool
+                                items: poolSyms
                                     .map((e) => DropdownMenuItem(value: '${e['symbol']}', child: Text('${e['name']}', overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11.6))))
                                     .toList(),
                                 onChanged: running

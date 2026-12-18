@@ -4,6 +4,7 @@ pub(super) async fn toggle_strategy(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, AppError> {
+    let market_cfg = state.config.has_market_auth();
     let cards = store_of(&state)
         .run(move |db| {
             ensure_seeded(db)?;
@@ -20,14 +21,31 @@ pub(super) async fn toggle_strategy(
             if card.status == "ARCHIVED" {
                 return Err(AppError::bad("archived_locked", "已归档策略不可直接启动"));
             }
-            card.status = if card.status == "ACTIVE" {
-                "PAUSED".into()
+            if card.status == "ACTIVE" {
+                card.status = "PAUSED".into();
             } else {
+                // 服务端兜底核验：启用运行前校验策略依赖的付费数据模块均已在数据采集中心接通并开启
+                let required_mods = extract_required_modules_from_deps(&card.data_deps);
+                let enabled_mods = load_enabled_hub_modules(db, market_cfg)?;
+                let missing_names: Vec<&'static str> = required_mods
+                    .iter()
+                    .filter(|c| c.as_str() != "basic" && !enabled_mods.iter().any(|e| e == *c))
+                    .map(|c| official_module_name(c))
+                    .collect();
+                if !missing_names.is_empty() {
+                    return Err(AppError::bad(
+                        "missing_required_data_modules",
+                        &format!(
+                            "当前数据采集不足以支撑该策略运行（未就绪：{}），请先在「数据采集」接通并开启后再启动",
+                            missing_names.join("、")
+                        ),
+                    ));
+                }
                 if card.quota <= 0 {
                     card.quota = 15;
                 }
-                "ACTIVE".into()
-            };
+                card.status = "ACTIVE".into();
+            }
             let updated = serde_json::to_string(&card).map_err(|_| failure())?;
             db.execute(
                 "UPDATE strategy_cards SET body_json=?2 WHERE id=?1",
@@ -203,19 +221,40 @@ pub(super) async fn post_clean_builtin_examples(
 
 // ==================== 策略数据消融、孵化追踪、脱敏分享与双卡基因融合接口 ====================
 
+fn has_ascii_word(hay_lower: &str, word: &str) -> bool {
+    hay_lower
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .any(|tok| tok == word)
+}
+
 pub(super) fn extract_required_modules_from_deps(deps: &str) -> Vec<String> {
     let mut out = vec!["basic".to_owned()];
-    let pairs = [
-        ("financial", "财务"),
-        ("index_sector", "指数"),
-        ("capital", "资金"),
-        ("valuation", "估值"),
-        ("fund", "基金"),
-        ("research", "预期"),
-        ("intraday", "日内"),
+    let lower = deps.to_ascii_lowercase();
+    let pairs: [(&str, &[&str], &[&str]); 7] = [
+        (
+            "financial",
+            &["财务", "财报", "基本面"],
+            &["financial", "roe"],
+        ),
+        ("index_sector", &["指数", "板块", "行业"], &["index_sector"]),
+        ("capital", &["资金", "两融", "龙虎榜", "主力"], &["capital"]),
+        (
+            "valuation",
+            &["估值", "市盈率", "因子"],
+            &["valuation", "pe", "pb", "pe_ttm", "pb_mrq"],
+        ),
+        ("fund", &["基金"], &["fund", "etf"]),
+        (
+            "research",
+            &["一致预期", "预期", "评级", "研报", "机构"],
+            &["research"],
+        ),
+        ("intraday", &["日内", "分时", "分钟"], &["intraday"]),
     ];
-    for (code, zh) in pairs {
-        if deps.contains(zh) || deps.to_ascii_lowercase().contains(code) {
+    for (code, zh_words, en_words) in pairs {
+        let matched_zh = zh_words.iter().any(|w| deps.contains(w));
+        let matched_en = en_words.iter().any(|w| has_ascii_word(&lower, w));
+        if matched_zh || matched_en {
             out.push(code.to_owned());
         }
     }
@@ -1389,7 +1428,7 @@ pub(super) async fn post_fuse_strategies(
                     db,
                     "SELECT body_json FROM llm_providers ORDER BY sort_order ASC, id ASC",
                 )?;
-                let routes = get_kv(db, "role_routes", json!({"writer": "DeepSeek-R1"}))?;
+                let routes = get_kv(db, "role_routes", json!({"writer": ""}))?;
                 let curves: Vec<Vec<f64>> = cards
                     .into_iter()
                     .filter(|c| c.status == "ACTIVE" && c.spark_points.len() >= 4)
@@ -1419,7 +1458,12 @@ pub(super) async fn post_fuse_strategies(
     let fused_code = if !req.code_override.trim().is_empty() {
         req.code_override.trim().to_owned()
     } else if req.mode == "ai" {
-        let writer_hint = role_routes["writer"].as_str().unwrap_or("DeepSeek-R1");
+        let configured_writer = role_routes["writer"].as_str().unwrap_or("").trim();
+        let writer_hint = if configured_writer.is_empty() {
+            studio_llm::ANY_READY_PROVIDER_SENTINEL
+        } else {
+            configured_writer
+        };
         if let Some(writer) = studio_llm::resolve_provider(&state.config, &providers, writer_hint) {
             let sys_raw = "你是 SparkData Studio 策略基因融合工程师。将两份 Python 策略逻辑融合为更精炼的无未来函数单文件策略（仅用 math/statistics，禁止 os/sys/requests/eval）。\
 请保持简短思考并直接输出严格 JSON：{\"note\":\"1句融合说明\",\"code\":\"完整可运行 def generate_signals(bars, params): 源码（40行以内）\"}";
@@ -1485,6 +1529,16 @@ pub(super) async fn post_fuse_strategies(
 
     let gates = default_custom_gates();
     let (bars_opt, data_source) = fetch_symbol_daily_bars(&state, &sym, 360, 60).await;
+    let bar_ban_reason = bars_opt.as_ref().and_then(|bars| {
+        crate::ashare_rules::check_constitution_bar_filters_with_source(
+            &sym,
+            &sym_name,
+            bars,
+            data_source,
+            true,
+            &constitution,
+        )
+    });
     let outcome = evaluate_strategy_in_sandbox(
         &state,
         &sym,
@@ -1502,7 +1556,8 @@ pub(super) async fn post_fuse_strategies(
     .await;
 
     let ban_reason =
-        crate::ashare_rules::check_constitution_entry_ban(&sym, &sym_name, &constitution);
+        crate::ashare_rules::check_constitution_entry_ban(&sym, &sym_name, &constitution)
+            .or(bar_ban_reason);
     let sandbox_rejection = crate::ashare_rules::classify_sandbox_rejection(
         &outcome.ast_audit,
         &outcome.signal_engine,

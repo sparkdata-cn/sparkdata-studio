@@ -516,6 +516,13 @@ class RiskGuard:
     LOT_SIZE = {lot}
     T_PLUS_ONE = {t1}
     BAN_ST = {ban_st}
+    BAN_BSE = {ban_bse}
+    BAN_STAR = {ban_star}
+    BAN_CHINEXT = {ban_chinext}
+    BAN_PENNY_STOCK = {ban_penny_stock}
+    BAN_LOW_LIQUIDITY = {ban_low_liquidity}
+    BAN_LIMIT_CHASE = {ban_limit_chase}
+    BAN_NEW_IPO_DAYS = {ban_new_ipo_days}
     MAX_SINGLE_ORDER_YUAN = {max_single_order_yuan:.1}
     MAX_DAILY_ORDERS = {max_daily_orders}
     BLACKLIST_SYMBOLS = {py_blacklist}
@@ -527,6 +534,24 @@ class RiskGuard:
             return False
         tag = (str(symbol or "") + " " + str(display_name or "")).upper()
         return ("ST" in tag) or ("退" in tag)
+
+    @classmethod
+    def is_board_blocked(cls, symbol: str, display_name: str = "", price: float = 0.0) -> bool:
+        if cls.is_st_blocked(symbol, display_name):
+            return True
+        raw = str(symbol or "").upper()
+        digits = "".join(ch for ch in raw if ch.isdigit())[:6]
+        if cls.BAN_BSE and (raw.endswith(".BJ") or raw.startswith("XBSE:") or digits.startswith(("8", "4", "92"))):
+            return True
+        if cls.BAN_STAR and digits.startswith("688"):
+            return True
+        if cls.BAN_CHINEXT and digits.startswith("300"):
+            return True
+        if cls.BAN_PENNY_STOCK and price > 0.0 and price < 2.0:
+            return True
+        if cls.BAN_NEW_IPO_DAYS > 0 and display_name and display_name[:1] in ("N", "C"):
+            return True
+        return False
 
     @classmethod
     def cap_buy_lots_by_notional(cls, desired_shares: int, price: float) -> int:
@@ -550,7 +575,7 @@ class RiskGuard:
     @classmethod
     def clamp_weight(cls, drawdown_pct: float, current_weight: float, raw_weight: float, symbol: str = "") -> float:
         cur_w = max(0.0, float(current_weight))
-        if symbol and symbol in cls.BLACKLIST_SYMBOLS:
+        if symbol and (symbol in cls.BLACKLIST_SYMBOLS or cls.is_board_blocked(symbol)):
             return 0.0
         level = cls.check_circuit_breaker(drawdown_pct)
         if level == "L3_CLEAR_ALL":
@@ -670,7 +695,7 @@ def handle_data(context, data):
             if (
                 delta_shares >= RiskGuard.LOT_SIZE
                 and g.target_symbol not in RiskGuard.BLACKLIST_SYMBOLS
-                and not RiskGuard.is_st_blocked(g.target_symbol, sec_name)
+                and not RiskGuard.is_board_blocked(g.target_symbol, sec_name, last_px)
             ):
                 buy_qty = RiskGuard.cap_buy_lots_by_notional(delta_shares, last_px)
                 if buy_qty >= RiskGuard.LOT_SIZE:
@@ -694,6 +719,37 @@ def handle_data(context, data):
                 lot = profile.lot_size,
                 t1 = if profile.t_plus_one { "True" } else { "False" },
                 ban_st = if constitution.ban_st { "True" } else { "False" },
+                ban_bse = if constitution.ban_bse {
+                    "True"
+                } else {
+                    "False"
+                },
+                ban_star = if constitution.ban_star {
+                    "True"
+                } else {
+                    "False"
+                },
+                ban_chinext = if constitution.ban_chinext {
+                    "True"
+                } else {
+                    "False"
+                },
+                ban_penny_stock = if constitution.ban_penny_stock {
+                    "True"
+                } else {
+                    "False"
+                },
+                ban_low_liquidity = if constitution.ban_low_liquidity {
+                    "True"
+                } else {
+                    "False"
+                },
+                ban_limit_chase = if constitution.ban_limit_chase {
+                    "True"
+                } else {
+                    "False"
+                },
+                ban_new_ipo_days = constitution.ban_new_ipo_days,
                 max_single_order_yuan = max_single_order_yuan,
                 max_daily_orders = max_daily_orders,
                 py_defenses = py_defenses,
@@ -746,6 +802,12 @@ def handle_data(context, data):
                     "max_daily_orders": max_daily_orders,
                     "ban_st": constitution.ban_st,
                     "ban_bse": constitution.ban_bse,
+                    "ban_star": constitution.ban_star,
+                    "ban_chinext": constitution.ban_chinext,
+                    "ban_penny_stock": constitution.ban_penny_stock,
+                    "ban_low_liquidity": constitution.ban_low_liquidity,
+                    "ban_limit_chase": constitution.ban_limit_chase,
+                    "ban_new_ipo_days": constitution.ban_new_ipo_days,
                     "blacklist_symbols": constitution.blacklist.iter().map(|b| b.symbol.clone()).collect::<Vec<_>>(),
                     "circuit_breakers": {
                         "L1_halve_pct": gear.l1_dd_pct,
@@ -790,6 +852,13 @@ class RiskGuard:
     LOT_SIZE = {lot}
     T_PLUS_ONE = {t1}
     BAN_ST = {ban_st}
+    BAN_BSE = {ban_bse}
+    BAN_STAR = {ban_star}
+    BAN_CHINEXT = {ban_chinext}
+    BAN_PENNY_STOCK = {ban_penny_stock}
+    BAN_LOW_LIQUIDITY = {ban_low_liquidity}
+    BAN_LIMIT_CHASE = {ban_limit_chase}
+    BAN_NEW_IPO_DAYS = {ban_new_ipo_days}
     MAX_SINGLE_ORDER_YUAN = {max_single_order_yuan:.1}
     MAX_DAILY_ORDERS = {max_daily_orders}
     BLACKLIST_SYMBOLS = {py_blacklist}
@@ -801,6 +870,24 @@ class RiskGuard:
             return False
         tag = (str(symbol or "") + " " + str(display_name or "")).upper()
         return ("ST" in tag) or ("退" in tag)
+
+    @classmethod
+    def is_board_blocked(cls, symbol: str, display_name: str = "", price: float = 0.0) -> bool:
+        if cls.is_st_blocked(symbol, display_name):
+            return True
+        raw = str(symbol or "").upper()
+        digits = "".join(ch for ch in raw if ch.isdigit())[:6]
+        if cls.BAN_BSE and (raw.endswith(".BJ") or raw.startswith("XBSE:") or digits.startswith(("8", "4", "92"))):
+            return True
+        if cls.BAN_STAR and digits.startswith("688"):
+            return True
+        if cls.BAN_CHINEXT and digits.startswith("300"):
+            return True
+        if cls.BAN_PENNY_STOCK and price > 0.0 and price < 2.0:
+            return True
+        if cls.BAN_NEW_IPO_DAYS > 0 and display_name and display_name[:1] in ("N", "C"):
+            return True
+        return False
 
     @classmethod
     def cap_buy_lots_by_notional(cls, desired_shares: int, price: float) -> int:
@@ -824,7 +911,7 @@ class RiskGuard:
     @classmethod
     def evaluate(cls, drawdown_pct: float, current_weight: float, target_weight: float, symbol: str = "") -> float:
         cur_w = max(0.0, float(current_weight))
-        if symbol and symbol in cls.BLACKLIST_SYMBOLS:
+        if symbol and (symbol in cls.BLACKLIST_SYMBOLS or cls.is_board_blocked(symbol)):
             return 0.0
         level = cls.check_level(drawdown_pct)
         if level == "L3_CLEAR_ALL":
@@ -986,7 +1073,7 @@ def handlebar(ContextInfo):
             if (
                 delta_shares >= RiskGuard.LOT_SIZE
                 and ContextInfo.target_symbol not in RiskGuard.BLACKLIST_SYMBOLS
-                and not RiskGuard.is_st_blocked(ContextInfo.target_symbol, sec_name)
+                and not RiskGuard.is_board_blocked(ContextInfo.target_symbol, sec_name, last_px)
             ):
                 buy_qty = RiskGuard.cap_buy_lots_by_notional(delta_shares, last_px)
                 if buy_qty >= RiskGuard.LOT_SIZE:
@@ -1036,6 +1123,37 @@ def handlebar(ContextInfo):
                 lot = profile.lot_size,
                 t1 = if profile.t_plus_one { "True" } else { "False" },
                 ban_st = if constitution.ban_st { "True" } else { "False" },
+                ban_bse = if constitution.ban_bse {
+                    "True"
+                } else {
+                    "False"
+                },
+                ban_star = if constitution.ban_star {
+                    "True"
+                } else {
+                    "False"
+                },
+                ban_chinext = if constitution.ban_chinext {
+                    "True"
+                } else {
+                    "False"
+                },
+                ban_penny_stock = if constitution.ban_penny_stock {
+                    "True"
+                } else {
+                    "False"
+                },
+                ban_low_liquidity = if constitution.ban_low_liquidity {
+                    "True"
+                } else {
+                    "False"
+                },
+                ban_limit_chase = if constitution.ban_limit_chase {
+                    "True"
+                } else {
+                    "False"
+                },
+                ban_new_ipo_days = constitution.ban_new_ipo_days,
                 max_single_order_yuan = max_single_order_yuan,
                 max_daily_orders = max_daily_orders,
                 py_defenses = py_defenses,

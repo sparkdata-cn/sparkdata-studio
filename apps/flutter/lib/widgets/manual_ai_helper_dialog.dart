@@ -60,6 +60,9 @@ Future<bool> confirmOrSetupTempAiAssist(
         ],
       ),
     );
+    if (ok == true) {
+      s.tempAiAssistModel = modelName;
+    }
     return ok == true;
   }
 
@@ -207,6 +210,9 @@ Future<bool> confirmOrSetupTempAiAssist(
                       }
                     } else {
                       ok = await s.addProvider(mid, url, mid, key);
+                    }
+                    if (ok) {
+                      s.tempAiAssistModel = mid;
                     }
                     if (!ctx.mounted) return;
                     Navigator.pop(ctx, ok);

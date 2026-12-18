@@ -1113,7 +1113,7 @@ fn build_bootstrap_snapshot(
     let role_routes = get_kv(
         db,
         "role_routes",
-        json!({"writer":"DeepSeek-R1","reviewer":"Gemini 2.5 Pro","forbid_same_family":true,"monthly_budget_yuan":200.0,"used_yuan":0.0}),
+        json!({"orch_mode":"dual","writer":"","reviewer":"","optimizer":"","forbid_same_family":true,"monthly_budget_yuan":200.0,"used_yuan":0.0}),
     )?;
     let data_hub_payload = build_data_hub_payload(db, market_configured)?;
     let annotated_experts = annotate_experts_with_hub_and_providers(
@@ -1812,6 +1812,10 @@ pub fn routes() -> Router<ServerState> {
         .route(
             "/api/v2/lab/bounded-jobs/{id}/cancel",
             post(post_cancel_bounded_job),
+        )
+        .route(
+            "/api/v2/lab/bounded-jobs/reset",
+            post(post_reset_bounded_job),
         )
         .route(
             "/api/v2/lab/portfolio-backtest",
@@ -3941,8 +3945,8 @@ def generate_weights(universe_bars, params):
     #[tokio::test]
     async fn clean_builtin_examples_removes_ready_examples_and_keeps_active_or_user_cards() {
         let (dir, state) = make_test_state();
-        // 先将 1 张内置示例卡 rot_v2 启动为 ACTIVE，并手工新增 1 张用户自研 READY 卡
-        let _ = toggle_strategy(State(state.clone()), Path("rot_v2".into()))
+        // 先将 1 张纯基础行情内置示例卡 ma_base 启动为 ACTIVE，并手工新增 1 张用户自研 READY 卡
+        let _ = toggle_strategy(State(state.clone()), Path("ma_base".into()))
             .await
             .unwrap();
         store_of(&state)
@@ -3967,7 +3971,7 @@ def generate_weights(universe_bars, params):
         assert_eq!(cleaned["removed_count"], 5);
         let remaining = cleaned["strategies"].as_array().unwrap();
         assert_eq!(remaining.len(), 2);
-        assert!(remaining.iter().any(|c| c["id"] == "rot_v2"));
+        assert!(remaining.iter().any(|c| c["id"] == "ma_base"));
         assert!(remaining.iter().any(|c| c["id"] == "user_own_01"));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -4009,14 +4013,14 @@ def generate_weights(universe_bars, params):
     #[tokio::test]
     async fn shadow_rebalance_skips_synthetic_demo_and_records_skipped_cards() {
         let (dir, state) = make_test_state();
-        // 激活 rot_v2，但在离线且未导入 BYOD 时只有 synthetic_demo，调仓必须跳过且 0 伪造买单
-        let _ = toggle_strategy(State(state.clone()), Path("rot_v2".into()))
+        // 激活纯基础行情内置卡 ma_base，但在离线且未导入 BYOD 时只有 synthetic_demo，调仓必须跳过且 0 伪造买单
+        let _ = toggle_strategy(State(state.clone()), Path("ma_base".into()))
             .await
             .unwrap();
         let Json(res) = post_shadow_rebalance(State(state)).await.unwrap();
         let skipped = res["skipped_cards"].as_array().unwrap();
         assert_eq!(skipped.len(), 1);
-        assert_eq!(skipped[0]["id"], "rot_v2");
+        assert_eq!(skipped[0]["id"], "ma_base");
         assert!(
             skipped[0]["reason"]
                 .as_str()
@@ -4034,11 +4038,11 @@ def generate_weights(universe_bars, params):
             return;
         }
         let (dir, state) = make_test_state();
-        // 导入招商银行 (约 40 元/股) 60 根真实 BYOD 日线
+        // 导入贵州茅台 (约 40 元测试价) 60 根真实 BYOD 日线（对齐纯基础行情卡 ma_base）
         let csv = build_rising_csv_bars(60, 35.0);
         let imp: ImportByodCsvReq = serde_json::from_value(json!({
-            "symbol": "XSHG:600036",
-            "name": "招商银行",
+            "symbol": "XSHG:600519",
+            "name": "贵州茅台",
             "csv_text": csv
         }))
         .unwrap();
@@ -4055,12 +4059,12 @@ def generate_weights(universe_bars, params):
         .unwrap();
         assert_eq!(saved_c["capital_yuan"], 1_000_000.0);
 
-        // 激活绑定 XSHG:600036 的 div_v1 并设配额 50%（经宪法 18% 裁顶后市值不得超过 180,000 元）
-        let _ = toggle_strategy(State(state.clone()), Path("div_v1".into()))
+        // 激活绑定 XSHG:600519 的纯基础行情卡 ma_base 并设配额 50%（经宪法 18% 裁顶后市值不得超过 180,000 元）
+        let _ = toggle_strategy(State(state.clone()), Path("ma_base".into()))
             .await
             .unwrap();
         let q_req: QuotaReq = serde_json::from_value(json!({"quota": 50})).unwrap();
-        let _ = update_strategy_quota(State(state.clone()), Path("div_v1".into()), Json(q_req))
+        let _ = update_strategy_quota(State(state.clone()), Path("ma_base".into()), Json(q_req))
             .await
             .unwrap();
 
@@ -4068,7 +4072,7 @@ def generate_weights(universe_bars, params):
         assert_eq!(reb1["skipped_cards"].as_array().unwrap().len(), 0);
         assert_eq!(reb1["executed_count"], 1);
         let pos = &reb1["positions"][0];
-        assert_eq!(pos["symbol"], "XSHG:600036");
+        assert_eq!(pos["symbol"], "XSHG:600519");
         let shares = pos["shares"].as_i64().unwrap();
         assert!(shares >= 100 && shares % 100 == 0);
         let mv = shares as f64 * pos["last_price"].as_f64().unwrap();
@@ -4078,7 +4082,7 @@ def generate_weights(universe_bars, params):
         );
 
         // 同日立即将策略暂停归零并再次调仓，当日新买仓位必须被 A 股 T+1 锁仓保护，禁止同日卖出！
-        let _ = toggle_strategy(State(state.clone()), Path("div_v1".into()))
+        let _ = toggle_strategy(State(state.clone()), Path("ma_base".into()))
             .await
             .unwrap();
         let Json(reb2) = post_shadow_rebalance(State(state)).await.unwrap();
@@ -4134,8 +4138,8 @@ def generate_weights(universe_bars, params):
         let (dir, state) = make_test_state();
         let csv = build_rising_csv_bars(60, 50.0);
         let imp: ImportByodCsvReq = serde_json::from_value(json!({
-            "symbol": "XSHG:600036",
-            "name": "招商银行",
+            "symbol": "XSHG:600519",
+            "name": "贵州茅台",
             "csv_text": csv
         }))
         .unwrap();
@@ -4143,10 +4147,10 @@ def generate_weights(universe_bars, params):
             .await
             .unwrap();
 
-        let _ = toggle_strategy(State(state.clone()), Path("div_v1".into()))
+        let _ = toggle_strategy(State(state.clone()), Path("ma_base".into()))
             .await
             .unwrap();
-        let Json(inc_res) = post_incubate_strategy(State(state), Path("div_v1".into()))
+        let Json(inc_res) = post_incubate_strategy(State(state), Path("ma_base".into()))
             .await
             .unwrap();
         assert_eq!(inc_res["advanced_days"], 1);
@@ -4158,7 +4162,7 @@ def generate_weights(universe_bars, params):
             .as_array()
             .unwrap()
             .iter()
-            .find(|c| c["id"] == "div_v1")
+            .find(|c| c["id"] == "ma_base")
             .unwrap();
         let pt = &updated["incubation_log"][0];
         assert_eq!(pt["data_source"], "local_byod");
@@ -5412,7 +5416,7 @@ assert RiskGuard.clamp_weight(-13.0, 0.18, 0.25, '600036.SH') == 0.0\n",
 
         // 清冷却后测试投研采数同样透传 429 upgrade_quota（不写入空白假报告）
         crate::data_gateway::clear_scope_cache(&st_429.config).await;
-        let res_err = post_research_sync(State(st_429), Path("XSHG:600519".into()))
+        let res_err = post_research_sync(State(st_429), Path("XSHG:600519".into()), None)
             .await
             .expect_err("投研采数遇到 429 频控必须直接透传 upgrade_prompt");
         assert_eq!(res_err.code, "market_http_429");
@@ -5421,6 +5425,259 @@ assert RiskGuard.clamp_weight(-13.0, 0.18, 0.25, '600036.SH') == 0.0\n",
         assert_eq!(res_up["reason"], "rate_limited");
 
         srv.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn manual_verify_only_bounded_job_preserves_code_and_reset_clears_sqlite() {
+        let (dir, state) = make_test_state();
+        let orig_code = "def generate_signals(bars, params):\n    # manual_exact_marker_991\n    return [0.4 for _ in bars]\n";
+        let req: BoundedJobReq = serde_json::from_value(json!({
+            "symbol": "XSHG:600519",
+            "strategy_name": "手工原样测试",
+            "current_code": orig_code,
+            "max_rounds": 4,
+            "verify_only": true,
+            "writer_model": "",
+            "reviewer_model": ""
+        }))
+        .unwrap();
+        let Json(started) = post_start_bounded_job(State(state.clone()), Json(req))
+            .await
+            .unwrap();
+        assert_eq!(started["job"]["verify_only"], true);
+        assert_eq!(started["job"]["max_rounds"], 1);
+
+        // 等待后台单轮验真协程完成
+        let mut final_job = Value::Null;
+        for _ in 0..80 {
+            let Json(latest) = get_latest_bounded_job(State(state.clone())).await.unwrap();
+            let st = latest["job"]["status"].as_str().unwrap_or("");
+            if st != "running" {
+                final_job = latest["job"].clone();
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(
+            final_job["current_code"]
+                .as_str()
+                .unwrap_or("")
+                .contains("manual_exact_marker_991"),
+            "verify_only=true 绝不可覆写或替换用户原始源码"
+        );
+        let ev_text = final_job["events"][0]["llm_mode"].as_str().unwrap_or("");
+        assert_eq!(ev_text, "manual_verify_only");
+
+        // 调用持久化重置接口后，SQLite bounded_job_latest 必须为 null（刷新页面不再回弹）
+        let Json(reset_res) = post_reset_bounded_job(State(state.clone())).await.unwrap();
+        assert_eq!(reset_res["ok"], true);
+        let Json(after_reset) = get_latest_bounded_job(State(state)).await.unwrap();
+        assert!(after_reset["job"].is_null());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn resolve_provider_respects_empty_slot_and_supports_local_ollama_borrow() {
+        let (dir, state) = make_test_state();
+        let providers = vec![
+            LlmProvider {
+                id: "prov_remote".into(),
+                name: "deepseek-reasoner".into(),
+                base_url: "https://api.deepseek.com/v1".into(),
+                model_id: "deepseek-reasoner".into(),
+                role_hint: "主笔".into(),
+                is_local: false,
+                key_configured: true,
+                key_mask: "sk-***".into(),
+                latency_ms: 0,
+                enabled: true,
+                test_status: "passed".into(),
+                last_tested_at: String::new(),
+                last_test_message: String::new(),
+            },
+            LlmProvider {
+                id: "prov_ollama".into(),
+                name: "qwen2.5-coder:14b".into(),
+                base_url: "http://127.0.0.1:11434/v1".into(),
+                model_id: "qwen2.5-coder:14b".into(),
+                role_hint: "本机".into(),
+                is_local: true,
+                key_configured: false,
+                key_mask: String::new(),
+                latency_ms: 0,
+                enabled: true,
+                test_status: "passed".into(),
+                last_tested_at: String::new(),
+                last_test_message: String::new(),
+            },
+        ];
+        // 空工位绝不越权抓取任意模型
+        assert!(
+            studio_llm::resolve_provider(&state.config, &providers, "").is_none(),
+            "空工位必须返回 None"
+        );
+        // 显式按名指定本机 Ollama 必须放行
+        let local_direct =
+            studio_llm::resolve_provider(&state.config, &providers, "qwen2.5-coder:14b")
+                .expect("显式指定本机 Ollama 必须解析成功");
+        assert_eq!(local_direct.model_id, "qwen2.5-coder:14b");
+        // 仅配了本机 Ollama 且走单次临时借用哨兵时必须命中 Ollama
+        let local_borrow = studio_llm::resolve_provider(
+            &state.config,
+            &providers,
+            studio_llm::ANY_READY_PROVIDER_SENTINEL,
+        )
+        .expect("无远程 Key 时临时借用哨兵必须命中已启用的本机 Ollama");
+        assert_eq!(local_borrow.model_id, "qwen2.5-coder:14b");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn toggle_strategy_enforces_required_modules_and_pe_pb_words_never_false_positive() {
+        let (dir, state) = make_test_state();
+        // 1) 词边界校验：含 Sharpe / Open / Paper / Type 的纯基础行情绝不误判为 valuation
+        let mods_clean = super::library_community::extract_required_modules_from_deps(
+            "SparkData (基础行情) · Sharpe Paper Open Type Slope Super",
+        );
+        assert_eq!(mods_clean, vec!["basic".to_owned()]);
+        // 2) 未开通付费模块时，后端 toggle_strategy 必须拒绝启动需要基金与 ETF 的 rot_v2
+        let err = toggle_strategy(State(state.clone()), Path("rot_v2".into()))
+            .await
+            .expect_err("缺失付费模块时后端 toggle_strategy 必须拦截");
+        assert_eq!(err.code, "missing_required_data_modules");
+        // 3) 仅需基础行情的 ma_base 可直接启动
+        let ok = toggle_strategy(State(state), Path("ma_base".into())).await;
+        assert!(ok.is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn constitution_hard_filters_block_limit_chase_penny_and_compile_all_boards_in_export() {
+        let c = TradingConstitution {
+            ban_bse: true,
+            ban_limit_chase: true,
+            ban_penny_stock: true,
+            ban_star: true,
+            ban_chinext: true,
+            ban_new_ipo_days: 60,
+            ..TradingConstitution::default()
+        };
+
+        // 1) 新股 N/C 前缀直接拦截
+        assert!(
+            crate::ashare_rules::check_constitution_entry_ban("XSHG:603999", "N测试新股", &c)
+                .is_some()
+        );
+        // 2) 涨停追买 & 跌停买入 & 低价股在逐日买入腿拦截
+        let bars = vec![
+            studio_backtest::DailyBar {
+                date: "2026-01-01".into(),
+                open: 10.0,
+                high: 10.0,
+                low: 10.0,
+                close: 10.0,
+                volume: 10_000_000.0,
+                suspended: false,
+                pe_ttm: None,
+                pb: None,
+                roe_pit: None,
+                rev_yoy_pit: None,
+            },
+            studio_backtest::DailyBar {
+                date: "2026-01-02".into(),
+                open: 10.5,
+                high: 11.0,
+                low: 10.5,
+                close: 11.0,
+                volume: 10_000_000.0,
+                suspended: false,
+                pe_ttm: None,
+                pb: None,
+                roe_pit: None,
+                rev_yoy_pit: None,
+            },
+            studio_backtest::DailyBar {
+                date: "2026-01-03".into(),
+                open: 11.1,
+                high: 11.2,
+                low: 11.0,
+                close: 11.1,
+                volume: 10_000_000.0,
+                suspended: false,
+                pe_ttm: None,
+                pb: None,
+                roe_pit: None,
+                rev_yoy_pit: None,
+            },
+        ];
+        // 昨日已涨停 (+10%)，今日追买必须拦截
+        assert_eq!(
+            crate::ashare_rules::is_buy_blocked_by_constitution_on_bar(
+                "XSHG:600519",
+                "贵州茅台",
+                &bars,
+                2,
+                11.1,
+                0.009,
+                0.10,
+                &c
+            ),
+            Some("ban_limit_chase")
+        );
+        // 低价股 < 2 元必须拦截
+        assert_eq!(
+            crate::ashare_rules::is_buy_blocked_by_constitution_on_bar(
+                "XSHG:600519",
+                "低价示例",
+                &bars,
+                1,
+                1.85,
+                0.01,
+                0.10,
+                &c
+            ),
+            Some("ban_penny_stock")
+        );
+        // 3) 导出 QMT / Ptrade 脚本必须完整编入板块禁买常量与 is_board_blocked
+        let card = default_strategy_cards()[4].clone();
+        let gear = default_risk_gears()[1].clone();
+        let mods = default_risk_modules();
+        let prof = default_market_profiles()[0].clone();
+        let exp = studio_export::compile_export_template_with_constitution(
+            "qmt", &card, &gear, &mods, &prof, &c,
+        );
+        assert!(exp.content.contains("BAN_STAR = True"));
+        assert!(exp.content.contains("BAN_CHINEXT = True"));
+        assert!(exp.content.contains("BAN_BSE = True"));
+        assert!(exp.content.contains("def is_board_blocked"));
+    }
+
+    #[tokio::test]
+    async fn research_sync_skip_llm_stays_strictly_offline_even_with_remote_key() {
+        let (dir, state) = make_test_state();
+        let csv = build_rising_csv_bars(60, 120.0);
+        let imp: ImportByodCsvReq = serde_json::from_value(json!({
+            "symbol": "XSHG:600519",
+            "name": "贵州茅台",
+            "csv_text": csv
+        }))
+        .unwrap();
+        let _ = post_import_byod_csv(State(state.clone()), Json(imp))
+            .await
+            .unwrap();
+        let Json(res) = post_research_sync(
+            State(state),
+            Path("XSHG:600519".into()),
+            Some(Json(ResearchSyncReq {
+                skip_llm: true,
+                allow_fallback_llm: false,
+                temp_model: String::new(),
+            })),
+        )
+        .await
+        .unwrap();
+        assert_eq!(res["report"]["debate_mode"], "manual_objective");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

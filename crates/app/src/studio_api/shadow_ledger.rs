@@ -373,6 +373,10 @@ pub(super) async fn post_shadow_rebalance(
         if is_portfolio {
             if universe_syms.len() < 2 {
                 for item in &pool {
+                    // 严格隔离股票池与自选股：模拟盘组合兜底仅从已确认入池（in_pool=true）的标的补齐
+                    if !item.in_pool {
+                        continue;
+                    }
                     if !universe_syms.contains(&item.symbol) {
                         universe_syms.push(item.symbol.clone());
                     }
@@ -463,6 +467,41 @@ pub(super) async fn post_shadow_rebalance(
                 if check_constitution_entry_ban(sym, &nm, &constitution).is_some() {
                     continue;
                 }
+                if let Some((_, sym_bars)) = aligned.iter().find(|(s, _)| s == sym) {
+                    if crate::ashare_rules::check_constitution_bar_filters_with_source(
+                        sym,
+                        &nm,
+                        sym_bars,
+                        "",
+                        false,
+                        &constitution,
+                    )
+                    .is_some()
+                    {
+                        continue;
+                    }
+                    if sym_bars.len() >= 2 {
+                        let last_idx = sym_bars.len() - 1;
+                        let sec_r = classify_ashare_security(sym, &nm);
+                        let prev_c = sym_bars[last_idx - 1].close.max(0.001);
+                        let exec_b = sym_bars[last_idx].close;
+                        let chg = exec_b / prev_c - 1.0;
+                        if crate::ashare_rules::is_buy_blocked_by_constitution_on_bar(
+                            sym,
+                            &nm,
+                            sym_bars,
+                            last_idx,
+                            exec_b,
+                            chg,
+                            sec_r.limit_pct,
+                            &constitution,
+                        )
+                        .is_some()
+                        {
+                            continue;
+                        }
+                    }
+                }
                 *raw_target_pct.entry(sym.clone()).or_insert(0.0) += clamped_w * quota_pct;
                 let tags = symbol_tags.entry(sym.clone()).or_default();
                 if !tags.contains(&card.name) {
@@ -490,6 +529,41 @@ pub(super) async fn post_shadow_rebalance(
                     ),
                 }));
                 continue;
+            };
+            if let Some(bar_ban) = crate::ashare_rules::check_constitution_bar_filters_with_source(
+                &primary_sym,
+                &nm,
+                &bars,
+                ds,
+                true,
+                &constitution,
+            ) {
+                skipped_cards.push(json!({
+                    "id": card.id,
+                    "name": card.name,
+                    "reason": bar_ban,
+                }));
+                continue;
+            }
+            let single_buy_blocked_today = if bars.len() >= 2 {
+                let last_idx = bars.len() - 1;
+                let sec_r = classify_ashare_security(&primary_sym, &nm);
+                let prev_c = bars[last_idx - 1].close.max(0.001);
+                let exec_b = bars[last_idx].close;
+                let chg = exec_b / prev_c - 1.0;
+                crate::ashare_rules::is_buy_blocked_by_constitution_on_bar(
+                    &primary_sym,
+                    &nm,
+                    &bars,
+                    last_idx,
+                    exec_b,
+                    chg,
+                    sec_r.limit_pct,
+                    &constitution,
+                )
+                .is_some()
+            } else {
+                false
             };
             let bars_json = serde_json::to_value(&bars).unwrap_or(json!([]));
             let params_json = studio_export::extract_strategy_params_json(&card.code, false);
@@ -531,7 +605,7 @@ pub(super) async fn post_shadow_rebalance(
                     ),
                 );
             }
-            if last_sig > 0.0001 {
+            if last_sig > 0.0001 && !single_buy_blocked_today {
                 *raw_target_pct.entry(primary_sym.clone()).or_insert(0.0) += last_sig * quota_pct;
                 let tags = symbol_tags.entry(primary_sym).or_default();
                 if !tags.contains(&card.name) {

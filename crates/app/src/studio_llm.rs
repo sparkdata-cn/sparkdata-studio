@@ -158,7 +158,10 @@ pub struct ResolvedLlm {
     pub api_key: Option<String>,
 }
 
-/// 按模型名称或 ID 解析可真实调用的模型网关（优先专属 Key，兜底全局配置 Key）。
+/// 特殊哨兵：仅用于显式「单次临时借用 AI」且工位未指派时，按顺序回退任一可用远程模型或已启用的本机 Ollama。
+pub const ANY_READY_PROVIDER_SENTINEL: &str = "__any__";
+
+/// 按模型名称或 ID 解析可真实调用的模型网关（严格尊重空工位，不越权顶替；支持已启用的本机 Ollama）。
 pub fn resolve_provider(
     config: &Config,
     providers: &[LlmProvider],
@@ -167,36 +170,64 @@ pub fn resolve_provider(
     let keys = load_provider_keys(&config.config_dir);
     let q = target_name_or_id.trim().to_ascii_lowercase();
 
-    let find_match = |pr: &&LlmProvider| {
-        let id = pr.id.to_ascii_lowercase();
-        let name = pr.name.to_ascii_lowercase();
-        let mid = pr.model_id.to_ascii_lowercase();
-        !q.is_empty()
-            && (id == q || name == q || mid == q || name.starts_with(&q) || q.starts_with(&name))
-    };
-
-    let picked = providers.iter().find(find_match);
-    if let Some(pr) = picked {
-        let local = pr.is_local || is_loopback_url(&pr.base_url);
-        let key = keys.get(&pr.id).cloned().or_else(|| {
-            if config.model_base.trim_end_matches('/') == pr.base_url.trim_end_matches('/') {
-                config.model_key.clone()
-            } else {
-                None
-            }
-        });
-        if local || key.is_some() {
-            return Some(ResolvedLlm {
-                display_name: pr.name.clone(),
-                base_url: pr.base_url.trim_end_matches('/').to_owned(),
-                model_id: pr.model_id.clone(),
-                api_key: key,
-            });
-        }
+    // 严格遵守工位隔离：显式空工位绝不越权抓取任意远程模型顶替
+    if q.is_empty() {
+        return None;
     }
 
-    // 兜底：若用户任一已启用远程模型已配置 Key，或全局 Settings 已配置 model_key
-    for pr in providers.iter().filter(|p| p.enabled && !p.is_local) {
+    if q != ANY_READY_PROVIDER_SENTINEL {
+        let find_match = |pr: &&LlmProvider| {
+            let id = pr.id.to_ascii_lowercase();
+            let name = pr.name.to_ascii_lowercase();
+            let mid = pr.model_id.to_ascii_lowercase();
+            pr.enabled
+                && (id == q
+                    || name == q
+                    || mid == q
+                    || (!name.is_empty() && (name.starts_with(&q) || q.starts_with(&name))))
+        };
+
+        if let Some(pr) = providers.iter().find(find_match) {
+            let local = pr.is_local || is_loopback_url(&pr.base_url);
+            let key = keys.get(&pr.id).cloned().or_else(|| {
+                if config.model_base.trim_end_matches('/') == pr.base_url.trim_end_matches('/') {
+                    config.model_key.clone()
+                } else {
+                    None
+                }
+            });
+            if local || key.is_some() {
+                return Some(ResolvedLlm {
+                    display_name: pr.name.clone(),
+                    base_url: pr.base_url.trim_end_matches('/').to_owned(),
+                    model_id: pr.model_id.clone(),
+                    api_key: key,
+                });
+            }
+            // 目标模型明确存在于列表但尚未配置 Key，严禁越权回退到其他厂商模型
+            return None;
+        }
+
+        // 兼容全局环境变量/Settings 仅配置了 model_key 且名称匹配的场景
+        if let Some(ref key) = config.model_key {
+            let cfg_name = config.model_name.trim().to_ascii_lowercase();
+            if cfg_name == q || cfg_name.starts_with(&q) || q.starts_with(&cfg_name) {
+                return Some(ResolvedLlm {
+                    display_name: config.model_name.clone(),
+                    base_url: config.model_base.trim_end_matches('/').to_owned(),
+                    model_id: config.model_name.clone(),
+                    api_key: Some(key.clone()),
+                });
+            }
+        }
+        return None;
+    }
+
+    // 显式单次临时借用哨兵：优先已启用且已配 Key 的远程模型，其次已启用的本机 Ollama，再兜底全局 model_key
+    for pr in providers
+        .iter()
+        .filter(|p| p.enabled && !p.is_local && p.test_status != "failed")
+    {
         if let Some(key) = keys.get(&pr.id) {
             return Some(ResolvedLlm {
                 display_name: pr.name.clone(),
@@ -205,6 +236,16 @@ pub fn resolve_provider(
                 api_key: Some(key.clone()),
             });
         }
+    }
+    if let Some(pr) = providers.iter().find(|p| {
+        p.enabled && (p.is_local || is_loopback_url(&p.base_url)) && p.test_status != "failed"
+    }) {
+        return Some(ResolvedLlm {
+            display_name: pr.name.clone(),
+            base_url: pr.base_url.trim_end_matches('/').to_owned(),
+            model_id: pr.model_id.clone(),
+            api_key: keys.get(&pr.id).cloned(),
+        });
     }
 
     if let Some(ref key) = config.model_key {

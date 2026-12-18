@@ -167,6 +167,23 @@ pub(super) fn repair_role_routes_for_providers(
         }
     }
     set_kv(db, "role_routes", &routes)?;
+    // 同步清理投资研究部工位中已失效的模型绑定，避免恢复默认或删卡后残留幽灵模型名
+    let experts = load_json_rows::<ResearchExpert>(
+        db,
+        "SELECT body_json FROM research_experts ORDER BY sort_order ASC, id ASC",
+    )?;
+    for mut exp in experts {
+        let cur = exp.model.trim();
+        if !cur.is_empty() && !names.iter().any(|n| n == &cur.to_lowercase()) {
+            exp.model.clear();
+            let raw = serde_json::to_string(&exp).map_err(|_| failure())?;
+            db.execute(
+                "UPDATE research_experts SET body_json=?2 WHERE id=?1",
+                params![exp.id, raw],
+            )
+            .map_err(|_| failure())?;
+        }
+    }
     Ok(routes)
 }
 

@@ -171,10 +171,12 @@ void main() {
 
     final store = _cockpitStore();
     store.symbolPool = [
-      {'symbol': 'XSHG:510300', 'name': '沪深300ETF', 'category': 'ETF主仓', 'source': 'preset', 'price': '3.982', 'chg': '-0.35%', 'is_neg': true, 'in_stock_pool': true},
-      {'symbol': 'XSHG:600519', 'name': '贵州茅台', 'category': '个股卫星', 'source': 'research', 'price': '1542.00', 'chg': '+1.42%', 'is_neg': false, 'in_stock_pool': true},
-      {'symbol': 'XSHG:600900', 'name': '长江电力', 'category': '个股卫星', 'source': 'manual', 'price': '29.40', 'chg': '+0.40%', 'is_neg': false, 'in_stock_pool': false},
+      {'symbol': 'XSHG:510300', 'name': '沪深300ETF', 'category': 'ETF主仓', 'source': 'preset', 'price': '3.982', 'chg': '-0.35%', 'is_neg': true, 'in_pool': true},
+      {'symbol': 'XSHG:600519', 'name': '贵州茅台', 'category': '个股卫星', 'source': 'research', 'price': '1542.00', 'chg': '+1.42%', 'is_neg': false, 'in_pool': true},
+      {'symbol': 'XSHG:600900', 'name': '长江电力', 'category': '个股卫星', 'source': 'manual', 'price': '29.40', 'chg': '+0.40%', 'is_neg': false, 'in_pool': false},
     ];
+    expect(store.stockPoolSymbols.length, 2);
+    expect(store.stockPoolSymbols.any((e) => e['symbol'] == 'XSHG:600900'), isFalse);
     store.dataHub = {
       'modules': [
         {'code': 'basic', 'name': '基础行情', 'ops': 27, 'unlocked': true, 'enabled': true},
@@ -960,6 +962,111 @@ void main() {
     expect(store.activeUpgradePrompt, isNull);
   });
 
+  test('P1-5/P1-7/P2-4 regression: word-boundary module detection, 1M constitution prompt compiler, and 8 avoidance flags',
+      () {
+    final store = _cockpitStore();
+    // 含 Sharpe / Open / Paper / Type / Slope / Super 绝不误判为 valuation 付费模块
+    final cleanCard = <String, dynamic>{
+      'name': 'Sharpe Open Paper Strategy',
+      'summary': 'Type Slope Super momentum',
+      'data_deps': 'SparkData (基础行情) · Sharpe Paper Open',
+    };
+    expect(store.resolveStrategyRequiredModules(cleanCard), ['basic']);
+
+    // 独立 pe_ttm / PE / 估值 词边界正确识别 valuation
+    final valCard = <String, dynamic>{
+      'name': '低估红利',
+      'data_deps': 'SparkData (基础行情 · PE / PB 估值)',
+    };
+    expect(store.resolveStrategyRequiredModules(valCard), containsAll(['basic', 'valuation']));
+
+    // 编译 8 项硬避雷 + 100 万默认本金
+    final compiled = store.compilePromptDna('策略基线 {{交易宪法}}');
+    expect(compiled, contains('¥1000000'));
+    store.constitution = {
+      'capital_yuan': 1000000.0,
+      'max_drawdown_limit_pct': -8.0,
+      'single_trade_stop_pct': -5.0,
+      'single_position_cap_pct': 20.0,
+      'ban_st': true,
+      'ban_bse': true,
+      'ban_star': true,
+      'ban_chinext': true,
+      'ban_new_ipo_days': 60,
+      'ban_penny_stock': true,
+      'ban_low_liquidity': true,
+      'ban_limit_chase': true,
+    };
+    final strictPrompt = store.compilePromptDna('{{交易宪法}}');
+    expect(strictPrompt, contains('禁买ST/*ST'));
+    expect(strictPrompt, contains('禁买北交所'));
+    expect(strictPrompt, contains('禁买科创板(688)'));
+    expect(strictPrompt, contains('禁买创业板(300)'));
+    expect(strictPrompt, contains('禁买2元以下低价股'));
+    expect(strictPrompt, contains('禁买日均成交低于5000万冷门股'));
+    expect(strictPrompt, contains('涨停不追买/跌停不买'));
+    expect(strictPrompt, contains('禁买上市不满60日次新股'));
+  });
+
+  testWidgets('P0-1/P1-2/P1-4/P2-2/P2-3 regression: manual verify_only, skip_llm, persistent reset, quick return nav, and ledger incubate button',
+      (tester) async {
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final mockApi = _MockAuditRegressionApi();
+    final store = _cockpitStore(api: mockApi);
+    store.collabMode = 'manual';
+
+    // 1) 人工模式 syncAndRunResearch(skipLlm: true) 显式发送 skip_llm: true
+    await store.syncAndRunResearch('XSHG:600519', skipLlm: true);
+    expect(mockApi.lastResearchBody?['skip_llm'], isTrue);
+
+    // 2) 人工模式 startBoundedJob(verifyOnly: true) 显式发送 verify_only: true 且 resetBoundedArena 调后端持久化重置
+    await store.startBoundedJob(
+      symbol: 'XSHG:600519',
+      strategyName: '手工原样策略',
+      promptDna: '手工',
+      userInstruction: '',
+      currentCode: 'def generate_signals(bars, params):\n    return [0.5]*len(bars)',
+      strategyKind: 'custom',
+      dataModules: const ['basic'],
+      orchMode: 'single',
+      writerModel: '',
+      reviewerModel: '',
+      modelsLabel: '人工为主',
+      dataDeps: 'SparkData (基础行情)',
+      maxRounds: 1,
+      stopOnPass: true,
+      lookback: 20,
+      stopLoss: 0.08,
+      verifyOnly: true,
+    );
+    expect(mockApi.lastBoundedJobBody?['verify_only'], isTrue);
+    expect(mockApi.lastBoundedJobBody?['writer_model'], '');
+
+    await store.resetBoundedArena();
+    expect(mockApi.boundedResetCalls, 1);
+    expect(store.activeBoundedJob, isNull);
+
+    // 3) 账本复盘页（nav=5）直接包含「🗓 跑今天收盘」按钮
+    store.selectNav(5);
+    await tester.pumpWidget(SparkDataStudioApp(store: store));
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(find.byKey(const Key('ledger_incubate_today_btn')), findsOneWidget);
+
+    // 4) 主控台单点快改态右上角按钮应显示「返回原页面 ›」并跳回原 journeyReturnNav(4)
+    store.selectNav(4);
+    store.reopenJourney(stage: 4);
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(find.byKey(const Key('journey_top_exit_btn')), findsOneWidget);
+    expect(find.text('返回原页面 ›'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('journey_top_exit_btn')));
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(store.journeyActive, isFalse);
+    expect(store.activeNav, 4);
+  });
+
   testWidgets('1280x800 topbar geometric zero-clipping across all 10 pages in Light and Dark themes', (tester) async {
     tester.view.physicalSize = const Size(1280, 800);
     tester.view.devicePixelRatio = 1.0;
@@ -1281,6 +1388,42 @@ class _MockConstitutionApi extends Api {
           'updated_at': '2026-12-19 03:00:00',
         },
       };
+    }
+    return {'ok': true};
+  }
+}
+
+class _MockAuditRegressionApi extends Api {
+  JsonMap? lastResearchBody;
+  JsonMap? lastBoundedJobBody;
+  int boundedResetCalls = 0;
+
+  @override
+  Future<JsonMap> request(String path, {String method = 'GET', Object? body}) async {
+    if (path.contains('/sync-and-run') && method == 'POST') {
+      lastResearchBody = body is JsonMap ? Map<String, dynamic>.from(body) : null;
+      return {
+        'report': {'symbol': 'XSHG:600519', 'name': '贵州茅台', 'debate_mode': 'manual_objective'},
+        'synced_at': '刚刚',
+        'in_pool': true,
+        'experts': const [],
+      };
+    }
+    if (path == '/api/v2/lab/bounded-jobs' && method == 'POST') {
+      lastBoundedJobBody = body is JsonMap ? Map<String, dynamic>.from(body) : null;
+      return {
+        'job': {
+          'id': 'bjob_test_01',
+          'status': 'completed',
+          'verify_only': lastBoundedJobBody?['verify_only'] == true,
+          'current_code': lastBoundedJobBody?['current_code'] ?? '',
+          'events': const [],
+        },
+      };
+    }
+    if (path == '/api/v2/lab/bounded-jobs/reset' && method == 'POST') {
+      boundedResetCalls += 1;
+      return {'ok': true, 'job': null};
     }
     return {'ok': true};
   }

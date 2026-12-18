@@ -5,7 +5,12 @@ String readStudioSessionToken() => '';
 bool isNativeDesktopWindow() => false;
 
 class StudioSessionLease {
-  void start(String baseUrl, String clientId, {void Function()? onWindowFocus}) {}
+  void start(
+    String baseUrl,
+    String clientId, {
+    void Function()? onWindowFocus,
+    void Function(bool isFullscreen)? onFullscreenChange,
+  }) {}
 
   void stop() {}
 

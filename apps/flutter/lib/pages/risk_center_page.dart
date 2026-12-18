@@ -163,11 +163,17 @@ class _RiskCenterPageState extends State<RiskCenterPage> {
     final risk = s.risk;
     final gear = risk['active_gear'] is JsonMap ? risk['active_gear'] as JsonMap : <String, dynamic>{};
     final gearName = '${gear['name'] ?? '均衡标准档'}';
-    final l1 = (gear['l1_dd_pct'] as num? ?? gear['l1_dd'] as num? ?? -6).abs().round();
-    final l2 = (gear['l2_dd_pct'] as num? ?? gear['l2_dd'] as num? ?? -10).abs().round();
-    final l3 = (gear['l3_dd_pct'] as num? ?? gear['l3_dd'] as num? ?? -12).abs().round();
+    final constDdAbs = ((s.constitution['max_drawdown_limit_pct'] as num?)?.abs() ?? 12).round().clamp(1, 60);
+    final constPosCap = ((s.constitution['single_position_cap_pct'] as num?)?.toDouble() ?? 25).round().clamp(5, 100);
+    final gearL3 = (gear['l3_dd_pct'] as num? ?? gear['l3_dd'] as num? ?? -12).abs().round();
+    final l3 = constDdAbs < gearL3 ? constDdAbs : gearL3;
+    final rawL2 = (gear['l2_dd_pct'] as num? ?? gear['l2_dd'] as num? ?? -10).abs().round();
+    final rawL1 = (gear['l1_dd_pct'] as num? ?? gear['l1_dd'] as num? ?? -6).abs().round();
+    final l2 = rawL2 < l3 ? rawL2 : (l3 - 1).clamp(1, 60);
+    final l1 = rawL1 < l2 ? rawL1 : (l2 - 1).clamp(1, 60);
     final dayStop = (gear['daily_stop'] as num? ?? (l1 * 0.5)).toDouble();
-    final maxStk = (gear['single_cap_pct'] as num? ?? gear['max_stock_pct'] as num? ?? 25).toInt();
+    final gearMaxStk = (gear['single_cap_pct'] as num? ?? gear['max_stock_pct'] as num? ?? 25).toInt();
+    final maxStk = constPosCap < gearMaxStk ? constPosCap : gearMaxStk;
     final maxEtf = (maxStk + 20).clamp(30, 60);
     final maxCap = (gear['max_exposure_pct'] as num? ?? gear['max_cap_pct'] as num? ?? 85).toInt();
 

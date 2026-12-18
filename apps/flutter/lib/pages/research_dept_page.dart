@@ -17,9 +17,9 @@ void requestStartResearchWithConfirm(
   String symbol, {
   bool forceAiDialog = false,
 }) {
-  // 人工为主模式下点击「开始研究」默认直跑免 AI 客观数据体检，零多余弹窗阻断
+  // 人工为主模式下点击「开始研究」默认直跑免 AI 客观数据体检（显式传 skipLlm: true，绝不暗中调大模型）
   if (s.collabMode == 'manual' && !forceAiDialog) {
-    s.syncAndRunResearch(symbol);
+    s.syncAndRunResearch(symbol, skipLlm: true);
     return;
   }
   if (s.canSilentSkipResearchConfirm()) {
@@ -579,7 +579,12 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
                         taskLabel: 'AI 深度查股与研报整理',
                       );
                       if (!ok || !mounted) return;
-                      s.syncAndRunResearch(s.currentResearchSymbol);
+                      s.syncAndRunResearch(
+                        s.currentResearchSymbol,
+                        skipLlm: false,
+                        allowFallbackLlm: true,
+                        tempModel: s.tempAiAssistModel,
+                      );
                     },
             ),
           ],

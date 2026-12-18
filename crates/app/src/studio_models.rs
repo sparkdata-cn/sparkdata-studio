@@ -770,7 +770,7 @@ pub fn default_strategy_cards() -> Vec<StrategyCard> {
             status: "READY".into(),
             gates_label: "官方示例配方 · 待本机复验".into(),
             prompt_dna: "Prompt #P-018".into(),
-            models: "DeepSeek-R1 × Gemini × Qwen".into(),
+            models: "deepseek-reasoner × qwen-max".into(),
             data_deps: "SparkData (基础行情 · 指数与板块 · 基金与 ETF)".into(),
             market_scope: "XSHG:600519 · 官方示例配方".into(),
             cagr: 18.6,
@@ -837,7 +837,7 @@ def generate_signals(bars, params):
             status: "READY".into(),
             gates_label: "官方示例配方 · 待本机复验".into(),
             prompt_dna: "Prompt #P-011".into(),
-            models: "Gemini 2.5 Pro × DeepSeek-R1".into(),
+            models: "deepseek-reasoner × qwen-max".into(),
             data_deps: "SparkData (基础行情 · 财务与基本面 · 估值与因子)".into(),
             market_scope: "XSHG:600519 · 震荡低吸示例".into(),
             cagr: 15.4,
@@ -901,7 +901,7 @@ def generate_signals(bars, params):
             status: "READY".into(),
             gates_label: "官方示例配方 · 待本机复验".into(),
             prompt_dna: "Prompt #P-009".into(),
-            models: "DeepSeek-R1 单模型".into(),
+            models: "deepseek-reasoner 单模型".into(),
             data_deps: "SparkData (基础行情 · 基金与 ETF)".into(),
             market_scope: "XSHG:600036 · 防守底仓示例".into(),
             cagr: 11.8,
@@ -1306,8 +1306,8 @@ pub fn default_research_report(symbol: &str, name: &str) -> Value {
         "total_score": 0,
         "debate_mode": "pending_sync",
         "data_source": "pending_sync",
-        "awake_experts": ["量价与技术分析师"],
-        "sleeping_experts": ["财报 PIT 排雷专家", "估值分位分析师", "资金与筹码追踪官", "机构预期辩论官"],
+        "awake_experts": ["走势看盘员"],
+        "sleeping_experts": ["财报体检排雷员", "股价贵不贵评估员", "主力资金盯盘员", "机构看法汇总员"],
         "scores": [],
         "pros": if is_etf {
             "场内 ETF 交易摩擦低且天然规避单票非系统性风险，点击上方「开始研究」即可基于真实 K 线实算量价结构与多空辩论。"
@@ -1321,7 +1321,7 @@ pub fn default_research_report(symbol: &str, name: &str) -> Value {
                 "body": "点击「开始研究」后将由后端实时计算 MA20 / MA60 / HV20 / 近 60 日客观高低区间。",
                 "module_code": "basic",
                 "module_name": "基础行情",
-                "expert": "量价与技术分析师"
+                "expert": "走势看盘员"
             }
         ],
         "bears": [
@@ -1334,7 +1334,7 @@ pub fn default_research_report(symbol: &str, name: &str) -> Value {
                 },
                 "module_code": "basic",
                 "module_name": "基础行情",
-                "expert": "量价与技术分析师"
+                "expert": "走势看盘员"
             }
         ],
         "judge": "当前为初始待采数空态，不展示任何静态兜底估值或虚构曲线；点击「开始研究」后将基于实采数据生成客观研究结论。",
@@ -1616,7 +1616,7 @@ pub fn populate_baseline_6_sections(rep: &mut Value) {
                 "id": "sec_1_summary",
                 "title": "一、执行摘要与标的画像",
                 "module_tag": "基础行情 · 画像",
-                "expert": "量价与技术分析师",
+                "expert": "走势看盘员",
                 "summary": if pros.is_empty() { format!("{name}（{sym}）客观基线档案") } else { pros.clone() },
                 "paragraphs": [
                     format!("{name}（{sym}）归属维度为「{sector}」，当前记录参考价格 {price}（涨跌幅 {chg}）。本档案为冷启动客观基线，点击右上角「重采并启动辩论」即可按当前北京时间交易时段拉取最新真实行情与已点亮模块数据。"),
@@ -1637,7 +1637,7 @@ pub fn populate_baseline_6_sections(rep: &mut Value) {
                 "id": "sec_2_price_vol",
                 "title": "二、量价趋势、波动率与关键区间结构",
                 "module_tag": "基础行情 · 量价",
-                "expert": "量价与技术分析师",
+                "expert": "走势看盘员",
                 "summary": format!("20 日年化波动率 {hv20} · {zone}"),
                 "paragraphs": [
                     format!("量价结构层面，当前 20 日年化波动率记录为 {hv20}，客观价格区间锚定于「{zone}」。触发实时重采后，后端将自动补全近 5/20/60/120/250 日多周期涨跌幅、5/20 日均量比、近 20 日阳线占比及距阶段高点回撤幅度。"),
@@ -1657,7 +1657,7 @@ pub fn populate_baseline_6_sections(rep: &mut Value) {
                 "id": "sec_3_financial_pit",
                 "title": "三、财务质量与 PIT 趋势体检",
                 "module_tag": "财务与基本面",
-                "expert": "财报 PIT 排雷专家",
+                "expert": "财报体检排雷员",
                 "summary": format!("参考 ROE {roe} · 在数据枢纽点亮「财务与基本面」可实采近 4～8 期 PIT 报表"),
                 "paragraphs": [
                     "财务基本面分析严格遵循公告披露日（Point-in-Time, PIT）对齐原则，区分报告期末日与实际公告披露日，杜绝在回测与研究中提前偷看未披露财报。",
@@ -1677,7 +1677,7 @@ pub fn populate_baseline_6_sections(rep: &mut Value) {
                 "id": "sec_4_val_cap_cons",
                 "title": "四、估值水位、资金流向与一致预期",
                 "module_tag": "估值 · 资金 · 预期",
-                "expert": "估值分位分析师 · 资金与筹码追踪官",
+                "expert": "股价贵不贵评估员 · 主力资金盯盘员",
                 "summary": format!("PE {pe} / PB {pb} · 点亮估值/资金/预期模块可实算历史分位与主力分档净流向"),
                 "paragraphs": [
                     format!("当前估值基线显示 PE 为 {pe}、PB 为 {pb}。在数据枢纽点亮「估值与因子」后，系统将基于历史估值序列实算真实 PE/PB 历史分位，替代静态参考值。"),
