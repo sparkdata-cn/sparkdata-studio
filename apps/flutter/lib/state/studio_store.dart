@@ -248,6 +248,7 @@ class StudioStore extends ChangeNotifier {
   bool refreshingQuotes = false;
   JsonMap lastPoolQuoteMeta = {};
   JsonMap? researchProgress;
+  JsonMap? lastResearchRunReceipt;
   Timer? _researchPollTimer;
   bool _researchPollInFlight = false;
   List<JsonMap> researchHistory = [];
@@ -2395,6 +2396,30 @@ class StudioStore extends ChangeNotifier {
     }
   }
 
+  Future<bool> renameStrategy(String id, String newName) async {
+    final trimmed = newName.trim();
+    if (trimmed.isEmpty) {
+      showToast('策略名称不能为空');
+      return false;
+    }
+    try {
+      final res = await api.request(
+        '/api/v2/strategies/$id/rename',
+        method: 'POST',
+        body: {'name': trimmed},
+      );
+      if (res['strategies'] is List) {
+        strategies = objects(res['strategies']);
+      }
+      await _refreshBootstrapSoft();
+      showToast('✓ 策略已重命名为「$trimmed」');
+      return true;
+    } catch (e) {
+      showToast('$e');
+      return false;
+    }
+  }
+
   Future<void> updateStrategyQuota(String id, int quota) async {
     try {
       final res = await api.request('/api/v2/strategies/$id/quota', method: 'POST', body: {'quota': quota});
@@ -3246,7 +3271,23 @@ class StudioStore extends ChangeNotifier {
     unawaited(syncAndRunResearch(symbol));
   }
 
+  /// 当前投研阶段索引（0=同步数据中，1..3=研究中）。
+  int get researchStageIndex {
+    final raw = researchProgress?['stage_index'];
+    if (raw is num) return raw.toInt().clamp(0, 3);
+    return 0;
+  }
+
+  void dismissResearchReceipt() {
+    if (lastResearchRunReceipt == null) return;
+    lastResearchRunReceipt = null;
+    notifyListeners();
+  }
+
   Future<void> loadResearch(String symbol) async {
+    if (lastResearchRunReceipt != null && '${lastResearchRunReceipt!['symbol'] ?? ''}' != symbol) {
+      lastResearchRunReceipt = null;
+    }
     currentResearchSymbol = symbol;
     viewingHistoricalReport = false;
     viewingHistoryId = null;
@@ -3316,8 +3357,17 @@ class StudioStore extends ChangeNotifier {
 
   void _startResearchPoller(String symbol) {
     _stopResearchPoller();
-    researchProgress = null;
-    _researchPollTimer = Timer.periodic(const Duration(milliseconds: 750), (_) async {
+    // 立即预置阶段 0，确保按钮瞬间显示「同步数据中…」而非等待首次轮询
+    researchProgress = {
+      'symbol': symbol,
+      'running': true,
+      'stage_index': 0,
+      'total_stages': 4,
+      'stage_key': 'collect_data',
+      'stage_label': '① 同步最新行情与财务数据',
+      'elapsed_ms': 0,
+    };
+    _researchPollTimer = Timer.periodic(const Duration(milliseconds: 250), (_) async {
       if (_researchPollInFlight || !researchRunning) return;
       _researchPollInFlight = true;
       try {
@@ -3352,6 +3402,7 @@ class StudioStore extends ChangeNotifier {
     hubTransferring = true;
     dataHubState = 'running';
     currentResearchSymbol = symbol;
+    lastResearchRunReceipt = null;
     viewingHistoricalReport = false;
     viewingHistoryId = null;
     _latestReportSnapshot = null;
@@ -3393,9 +3444,24 @@ class StudioStore extends ChangeNotifier {
           ),
         );
       } else {
+        final rawMods = (currentReport['data_modules_used'] as List?)?.map((e) => '$e').toList() ?? const <String>[];
+        final modNames = rawMods.isEmpty
+            ? <String>['基础行情']
+            : rawMods.map((c) => modulePlainNames[c] ?? c).toSet().toList();
+        final nowLocal = DateTime.now();
+        final localClock =
+            '${nowLocal.hour.toString().padLeft(2, '0')}:${nowLocal.minute.toString().padLeft(2, '0')}:${nowLocal.second.toString().padLeft(2, '0')}';
+        lastResearchRunReceipt = {
+          'symbol': symbol,
+          'synced_at': localClock,
+          'latency_ms': (res['latency_ms'] as num?)?.toInt() ?? 0,
+          'modules': modNames,
+          'debate_mode': '${res['debate_mode'] ?? currentReport['debate_mode'] ?? ''}',
+          'price_basis_label': '${currentReport['price_basis_label'] ?? ''}',
+        };
         showToast(res['debate_mode'] == 'live_llm'
-            ? '✦ 已通过数据枢纽精准采数并完成 6 章节深度投研与多空辩论（${res['latency_ms']}ms）'
-            : '✓ 已通过数据枢纽精准采数并生成 6 章节结构化量化研报（${res['latency_ms']}ms）');
+            ? '✦ 已同步最新数据并完成 AI 深度研究（${res['latency_ms']}ms）'
+            : '✓ 已同步最新数据并更新研究报告（${res['latency_ms']}ms）');
       }
     } catch (e) {
       if (tryInterceptUpgradeError(e, onResume: () => syncAndRunResearch(symbol))) {

@@ -501,9 +501,9 @@ class _OverviewPageState extends State<OverviewPage> {
 }
 
 /// 总览顶部第 4 张核心 KPI 卡：「当前运行交易策略」
-/// - 600 颗三层纯白微粒子 3D 慢速呼吸球（无自转，粒子疏密适中、星芒清晰）：
-///   - 运行中（N > 0）：400 外球面 + 130 算力内核 + 70 外层星尘，纯白色微粒子以 6.8 秒慢节律由内向外层层缩涨呼吸；
-///   - 静默态（N == 0）：动画完全停止（0 功耗），呈现冷灰静态 3D 微粒子球体轮廓，显示 `0 个`。
+/// - 自由形态纯白微粒子有机呼吸云 + AI 神经网络脉冲连线：
+///   - 运行中（N > 0）：约 460 颗纯白微粒子以自由有机流形随呼吸相位缓舒聚散（不锁死球形），叠加以 28 枚神经枢纽与 66 条突触连线构成的 AI 神经网络，沿突触实时传导光脉冲并点亮神经元星芒；
+///   - 静默态（N == 0）：动画完全停止（0 功耗），呈现冷灰静态自由形态神经点阵轮廓，显示 `0 个`。
 class _ComputeMatrixKpiCard extends StatefulWidget {
   final StudioPalette p;
   final List<JsonMap> runningStrategies;
@@ -529,8 +529,8 @@ class _ComputeMatrixKpiCardState extends State<_ComputeMatrixKpiCard>
   @override
   void initState() {
     super.initState();
-    // 6.8 秒一次完整深沉吸气/呼气周期（慢节律纯呼吸）
-    _ctrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 6800));
+    // 8.4 秒一次完整自由呼吸与神经网络脉冲大周期（沉稳神秘不焦躁）
+    _ctrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 8400));
     if (_isRunning) {
       _ctrl.repeat();
     }
@@ -614,13 +614,13 @@ class _ComputeMatrixKpiCardState extends State<_ComputeMatrixKpiCard>
           ),
           child: Stack(
             children: [
-              // 右侧 600 颗纯白微粒子 3D 慢速呼吸球（不自转，疏密通透、星芒清澈）
+              // 右侧自由形态纯白微粒子呼吸云 + AI 神经网络突触脉冲动效
               Positioned.fill(
                 child: IgnorePointer(
                   child: AnimatedBuilder(
                     animation: _ctrl,
                     builder: (_, __) => CustomPaint(
-                      painter: _MicroParticle3DBreathingSpherePainter(
+                      painter: _FreeformNeuralBreathingCloudPainter(
                         phase: _ctrl.value,
                         active: active,
                         intensity: count.clamp(1, 6),
@@ -742,35 +742,33 @@ class _ComputeMatrixKpiCardState extends State<_ComputeMatrixKpiCard>
   }
 }
 
-/// 纯白微粒子组成的 3D 慢速纯呼吸球绘制器（600 颗三层空间微粒子，不自转，疏密黄金比例）：
-/// - 外层主球面 400 颗斐波那契微粒子 + 内层算力核心球 130 颗 + 外层悬浮星尘 70 颗，颗颗清晰通透不糊成团；
-/// - 纯白微粒子靠 Z-depth 明暗景深、尺寸层次与柔和银白芯光呈现出高级立体呼吸质感；
-/// - 静态预旋转并按 Z-depth 预排序，每帧零旋转/零排序开销，6.8 秒慢节律丝滑呼吸；
-/// - 静默态（0 个策略）：完全静止零消耗，呈现淡灰冷白休眠 3D 球体轮廓。
-class _MicroParticle3DBreathingSpherePainter extends CustomPainter {
+/// 自由形态纯白微粒子呼吸云 + AI 神经网络突触脉冲绘制器：
+/// - 取消固定圆球轮廓，改为由多谐波有机流体变形场驱动的 3D 自由形态微粒子星云（呼吸时沿多方向自然拉伸、聚散、舒卷）；
+/// - 叠加 28 枚 AI 神经枢纽节点与 66 条动态突触通路，实时沿连线传导多路白色/冰青神经脉冲光粒，信号抵达节点时瞬时激活星芒；
+/// - 静默态（0 个策略）：完全静止零消耗，定格为冷灰静态自由形态神经网络点阵。
+class _FreeformNeuralBreathingCloudPainter extends CustomPainter {
   final double phase;
   final bool active;
   final int intensity;
   final bool isDark;
 
-  const _MicroParticle3DBreathingSpherePainter({
+  const _FreeformNeuralBreathingCloudPainter({
     required this.phase,
     required this.active,
     required this.intensity,
     required this.isDark,
   });
 
-  /// 预计算并已按 Z 深度由远及近排序的 600 颗 3D 纯白微粒子（固定优雅视角，无自转）
-  static final _PrecomputedBreathSphere _mesh = _buildStaticSortedDenseSphere();
+  static final _PrecomputedNeuralCloud _mesh = _buildOrganicNeuralCloud();
 
-  static _PrecomputedBreathSphere _buildStaticSortedDenseSphere() {
-    final pts = <({double rx, double ry, double rz, double origY, int layer, int colorSeed})>[];
+  static _PrecomputedNeuralCloud _buildOrganicNeuralCloud() {
+    final pts = <_CloudParticle>[];
     final goldenAngle = math.pi * (3.0 - math.sqrt(5.0));
 
-    // 固定静谧 3D 观赏倾角（不自转）
-    const rotY = 0.48;
-    const tiltX = 0.34;
-    const tiltZ = -0.15;
+    // 有机空间观赏倾角（略扁横向铺展，适配右侧宽画幅且摆脱呆板圆球轮廓）
+    const rotY = 0.42;
+    const tiltX = 0.28;
+    const tiltZ = -0.18;
     final cosY = math.cos(rotY);
     final sinY = math.sin(rotY);
     final cosX = math.cos(tiltX);
@@ -778,7 +776,7 @@ class _MicroParticle3DBreathingSpherePainter extends CustomPainter {
     final cosZ = math.cos(tiltZ);
     final sinZ = math.sin(tiltZ);
 
-    void addRotated(double x0, double y0, double z0, double origY, int layer, int seed) {
+    ({double rx, double ry, double rz}) rotate3d(double x0, double y0, double z0) {
       final x1 = x0 * cosY + z0 * sinY;
       final z1 = -x0 * sinY + z0 * cosY;
       final y1 = y0;
@@ -790,118 +788,206 @@ class _MicroParticle3DBreathingSpherePainter extends CustomPainter {
       final x3 = x2 * cosZ - y2 * sinZ;
       final y3 = x2 * sinZ + y2 * cosZ;
       final z3 = z2;
-
-      pts.add((rx: x3, ry: y3, rz: z3, origY: origY, layer: layer, colorSeed: seed));
+      return (rx: x3, ry: y3, rz: z3);
     }
 
-    // 1) 外层主球面微粒子：400 颗（在 80px 球径下疏密通透、颗颗分明）
-    const mainCount = 400;
-    for (int i = 0; i < mainCount; i++) {
-      final y = 1.0 - ((i + 0.5) / mainCount) * 2.0;
-      final r = math.sqrt(math.max(0.0, 1.0 - y * y));
+    // 1) 自由形态有机微粒子星云（370 颗）：通过三组多谐波流形扭转，生成如思维星云般的自由有机轮廓
+    const cloudCount = 370;
+    for (int i = 0; i < cloudCount; i++) {
+      final t = (i + 0.5) / cloudCount;
+      final u = 1.0 - t * 2.0; // -1..1
+      final baseR = math.sqrt(math.max(0.0, 1.0 - u * u));
       final theta = goldenAngle * i;
-      addRotated(math.cos(theta) * r, y, math.sin(theta) * r, y, 0, i);
+      final phi = math.acos(u.clamp(-1.0, 1.0));
+
+      // 打破球形：多谐波有机囊瓣 + 横向展翼 + 丝状触须层次
+      final lobe = 0.86 +
+          0.26 * math.sin(theta * 2.0 + phi * 1.7) +
+          0.18 * math.cos(theta * 3.0 - phi * 2.3) +
+          0.11 * math.sin(phi * 4.0 + i * 0.19);
+      final shell = (i % 5 == 0) ? (0.45 + (i % 7) * 0.08) : lobe;
+      final x0 = math.cos(theta) * baseR * shell * 1.38; // 横向自由舒展
+      final y0 = u * shell * 0.94 + 0.12 * math.sin(theta * 2.0);
+      final z0 = math.sin(theta) * baseR * shell * 0.98;
+      final rot = rotate3d(x0, y0, z0);
+      pts.add(_CloudParticle(
+        rx: rot.rx,
+        ry: rot.ry,
+        rz: rot.rz,
+        theta: theta,
+        phi: phi,
+        seed: i,
+        role: (i % 5 == 0) ? 1 : 0, // 0=自由星云微粒 | 1=内层漂浮微粒 | 2=AI 神经枢纽节点
+      ));
     }
 
-    // 2) 内层算力核心球：130 颗（半径 0.55，增强 3D 纵深与呼吸律动核心）
-    const coreCount = 130;
-    const coreShell = 0.55;
-    for (int i = 0; i < coreCount; i++) {
-      final y = 1.0 - ((i + 0.5) / coreCount) * 2.0;
-      final r = math.sqrt(math.max(0.0, 1.0 - y * y));
-      final theta = goldenAngle * (i * 2 + 13);
-      addRotated(math.cos(theta) * r * coreShell, y * coreShell, math.sin(theta) * r * coreShell, y, 1, i + 1000);
+    // 2) 游离触须星尘（62 颗）：在自由星云边缘若即若离飘散，增强无边界呼吸感
+    const wispCount = 62;
+    for (int i = 0; i < wispCount; i++) {
+      final u = 1.0 - ((i + 0.5) / wispCount) * 2.0;
+      final baseR = math.sqrt(math.max(0.0, 1.0 - u * u));
+      final theta = goldenAngle * (i * 3 + 17);
+      final phi = math.acos(u.clamp(-1.0, 1.0));
+      final shell = 1.18 + (i % 5) * 0.09 + 0.14 * math.sin(theta * 3.0);
+      final rot = rotate3d(
+        math.cos(theta) * baseR * shell * 1.46,
+        u * shell * 0.98,
+        math.sin(theta) * baseR * shell * 0.88,
+      );
+      pts.add(_CloudParticle(
+        rx: rot.rx,
+        ry: rot.ry,
+        rz: rot.rz,
+        theta: theta,
+        phi: phi,
+        seed: i + 1000,
+        role: 3, // 3=边缘游离星尘
+      ));
     }
 
-    // 3) 球外游离星尘微粒：70 颗（半径 1.14..1.30）
-    const outerCount = 70;
-    for (int i = 0; i < outerCount; i++) {
-      final y = 1.0 - ((i + 0.5) / outerCount) * 2.0;
-      final r = math.sqrt(math.max(0.0, 1.0 - y * y));
-      final theta = goldenAngle * (i * 3 + 29);
-      final shell = 1.14 + (i % 6) * 0.032;
-      addRotated(math.cos(theta) * r * shell, y * shell, math.sin(theta) * r * shell, y, 2, i + 2000);
-    }
-
-    // 严格按 Z 深度由远及近预排序一次
-    pts.sort((a, b) => a.rz.compareTo(b.rz));
-
-    // 预索引正面主球稀疏邻近发丝连线（纯白极淡连丝，随呼吸同步伸缩）
-    final frontIdx = <int>[];
-    int step = 0;
-    for (int i = 0; i < pts.length; i++) {
-      final pt = pts[i];
-      if (pt.layer == 0 && pt.rz > 0.36) {
-        if (step % 2 == 0) {
-          frontIdx.add(i);
-        }
-        step++;
+    // 3) 28 枚 AI 神经网络核心枢纽节点（内核 6 + 中继隐层 12 + 外感知层 10）
+    final neuronIndices = <int>[];
+    final layerCounts = [(6, 0.34), (12, 0.78), (10, 1.16)];
+    int nSeed = 2000;
+    for (final (cnt, rad) in layerCounts) {
+      for (int i = 0; i < cnt; i++) {
+        final u = 1.0 - ((i + 0.5) / cnt) * 2.0;
+        final baseR = math.sqrt(math.max(0.0, 1.0 - u * u));
+        final theta = goldenAngle * (i * 2 + cnt * 5);
+        final phi = math.acos(u.clamp(-1.0, 1.0));
+        final organic = rad * (0.92 + 0.18 * math.sin(theta * 2.0 + phi));
+        final rot = rotate3d(
+          math.cos(theta) * baseR * organic * 1.36,
+          u * organic * 0.92,
+          math.sin(theta) * baseR * organic * 0.96,
+        );
+        pts.add(_CloudParticle(
+          rx: rot.rx,
+          ry: rot.ry,
+          rz: rot.rz,
+          theta: theta,
+          phi: phi,
+          seed: nSeed++,
+          role: 2,
+        ));
       }
     }
-    final links = <(int, int, double)>[];
-    const maxUnitD2 = 0.34 * 0.34;
-    for (int i = 0; i < frontIdx.length; i++) {
-      final ia = frontIdx[i];
+
+    // 按静态 Z 深度预排，零帧排序开销
+    pts.sort((a, b) => a.rz.compareTo(b.rz));
+    for (int i = 0; i < pts.length; i++) {
+      if (pts[i].role == 2) {
+        neuronIndices.add(i);
+      }
+    }
+
+    // 构筑 AI 神经网络突触拓扑（每个神经节点连向最近的 2~3 个相邻神经元，形成密集又通透的神经网络）
+    final synapses = <_NeuralSynapse>[];
+    final edgeSet = <int>{};
+    for (int i = 0; i < neuronIndices.length; i++) {
+      final ia = neuronIndices[i];
+      final a = pts[ia];
+      final dists = <(double, int)>[];
+      for (int j = 0; j < neuronIndices.length; j++) {
+        if (i == j) continue;
+        final ib = neuronIndices[j];
+        final b = pts[ib];
+        final dx = a.rx - b.rx;
+        final dy = a.ry - b.ry;
+        final dz = a.rz - b.rz;
+        dists.add((dx * dx + dy * dy + dz * dz, ib));
+      }
+      dists.sort((x, y) => x.$1.compareTo(y.$1));
+      int linked = 0;
+      for (final (d2, ib) in dists) {
+        if (linked >= 3) break;
+        if (d2 > 1.55) break;
+        final lo = math.min(ia, ib);
+        final hi = math.max(ia, ib);
+        final key = lo * 10000 + hi;
+        if (edgeSet.add(key)) {
+          synapses.add(_NeuralSynapse(
+            from: ia,
+            to: ib,
+            speedMul: 1 + (synapses.length % 3),
+            phaseOffset: (synapses.length * 0.173) % 1.0,
+            isCyanPulse: synapses.length % 3 == 0,
+          ));
+          linked++;
+        }
+      }
+    }
+
+    // 稀疏微粒子丝网连接（仅部分高景深微粒子，衬托神经网络层次）
+    final microLinks = <(int, int, double)>[];
+    final cloudFront = <int>[];
+    for (int i = 0; i < pts.length; i++) {
+      if (pts[i].role == 0 && pts[i].rz > 0.12 && (pts[i].seed % 4 == 0)) {
+        cloudFront.add(i);
+      }
+    }
+    for (int i = 0; i < cloudFront.length; i++) {
+      final ia = cloudFront[i];
       final a = pts[ia];
       int deg = 0;
-      for (int j = i + 1; j < frontIdx.length && deg < 2; j++) {
-        final ib = frontIdx[j];
+      for (int j = i + 1; j < cloudFront.length && deg < 2; j++) {
+        final ib = cloudFront[j];
         final b = pts[ib];
         final dx = a.rx - b.rx;
         final dy = a.ry - b.ry;
         final dz = a.rz - b.rz;
         final d2 = dx * dx + dy * dy + dz * dz;
-        if (d2 < maxUnitD2 && d2 > 0.012) {
+        if (d2 < 0.24 && d2 > 0.015) {
           deg++;
-          final strength = (1.0 - math.sqrt(d2) / 0.34).clamp(0.0, 1.0);
-          links.add((ia, ib, strength));
+          microLinks.add((ia, ib, (1.0 - math.sqrt(d2) / 0.49).clamp(0.0, 1.0)));
         }
       }
     }
 
-    return _PrecomputedBreathSphere(points: pts, links: links);
+    return _PrecomputedNeuralCloud(
+      points: pts,
+      neuronIndices: neuronIndices,
+      synapses: synapses,
+      microLinks: microLinks,
+    );
   }
 
   @override
   void paint(Canvas canvas, Size size) {
     final w = size.width;
     final h = size.height;
-    final cx = w * 0.765;
-    final cy = h * 0.515;
-    final baseR = math.min(h * 0.345, 40.5);
+    final cx = w * 0.725;
+    final cy = h * 0.52;
+    final baseR = math.min(h * 0.34, 38.0);
 
-    // 慢节律纯呼吸波形（每 6.8 秒一次深沉完整吸呼：内核先起 → 主球舒展 → 外尘轻漾）
     final tau = phase * math.pi * 2.0;
-    final breathWave = active ? math.sin(tau) : 0.0; // -1 .. 1
-    final coreBreathWave = active ? math.sin(tau + 0.55) : 0.0;
-    final outerBreathWave = active ? math.sin(tau - 0.55) : 0.0;
+    final breathMain = active ? math.sin(tau) : 0.0;
+    final breathCross = active ? math.cos(tau * 2.0) : 0.0;
+    final energyGlow = active ? (0.64 + 0.36 * (0.5 + 0.5 * breathMain)) : 0.0;
 
-    final globalBreath = active ? (1.0 + 0.165 * breathWave) : 0.90;
-    final coreBreath = active ? (1.0 + 0.195 * coreBreathWave) : 0.90;
-    final outerBreath = active ? (1.0 + 0.120 * outerBreathWave) : 0.90;
-    final energyGlow = active ? (0.62 + 0.38 * (0.5 + 0.5 * breathWave)) : 0.0;
-
-    // 1) 运行态：球芯柔和纯净银白呼吸微光（衬托纯白微粒子层次）
+    // 1) 运行态：自由非对称极光核辉（随自由呼吸轻微漂移变形，不锁圆心死光晕）
     if (active) {
-      final auraR = baseR * globalBreath * 1.44;
-      final auraRect = Rect.fromCircle(center: Offset(cx, cy), radius: auraR);
+      final auraShiftX = 5.5 * math.sin(tau + 0.6);
+      final auraShiftY = 3.2 * math.cos(tau * 2.0);
+      final auraCenter = Offset(cx + auraShiftX, cy + auraShiftY);
+      final auraR = baseR * (1.42 + 0.16 * breathMain);
       canvas.drawCircle(
-        Offset(cx, cy),
+        auraCenter,
         auraR,
         Paint()
           ..shader = RadialGradient(
             colors: [
-              Color.fromARGB((74 * energyGlow).round(), 255, 255, 255),
-              Color.fromARGB((34 * energyGlow).round(), 226, 232, 240),
-              Color.fromARGB((14 * energyGlow).round(), 148, 163, 184),
+              Color.fromARGB((56 * energyGlow).round(), 255, 255, 255),
+              Color.fromARGB((34 * energyGlow).round(), 125, 211, 252),
+              Color.fromARGB((18 * energyGlow).round(), 45, 212, 191),
               const Color(0x0006131D),
             ],
-            stops: const [0.0, 0.36, 0.70, 1.0],
-          ).createShader(auraRect),
+            stops: const [0.0, 0.34, 0.68, 1.0],
+          ).createShader(Rect.fromCircle(center: auraCenter, radius: auraR)),
       );
     }
 
-    const camDist = 3.15;
+    const camDist = 3.25;
     final pts = _mesh.points;
     final count = pts.length;
     final sxList = List<double>.filled(count, 0.0);
@@ -910,108 +996,230 @@ class _MicroParticle3DBreathingSpherePainter extends CustomPainter {
     final rList = List<double>.filled(count, 0.0);
     final alphaList = List<double>.filled(count, 0.0);
 
-    final breathBoost = active ? (0.80 + 0.20 * (0.5 + 0.5 * breathWave)) : 1.0;
+    final breathBoost = active ? (0.80 + 0.20 * (0.5 + 0.5 * breathMain)) : 1.0;
 
     for (int i = 0; i < count; i++) {
       final pt = pts[i];
-      final layer = pt.layer;
+      double x = pt.rx;
+      double y = pt.ry;
+      double z = pt.rz;
 
-      // 纯呼吸缩放（附带极舒缓的球面弹性微涟漪，完全不自转）
-      final double radScale;
       if (!active) {
-        radScale = globalBreath;
-      } else if (layer == 1) {
-        final ripple = 1.0 + 0.032 * math.sin(tau + 0.55 - pt.origY * 2.2);
-        radScale = coreBreath * ripple;
-      } else if (layer == 2) {
-        radScale = outerBreath * (1.0 + 0.025 * math.cos(tau - 0.55 + pt.colorSeed * 0.13));
+        x *= 0.88;
+        y *= 0.88;
+        z *= 0.88;
       } else {
-        final ripple = 1.0 + 0.030 * math.sin(tau - pt.origY * 2.4);
-        radScale = globalBreath * ripple;
+        // 自由形态呼吸变形场：不同角度波瓣异步舒张/收敛 + 柔和流体漂移，彻底摆脱刚性圆球
+        final localBreath = 1.0 +
+            0.13 * math.sin(tau + pt.theta * 1.5 - pt.phi * 0.9) +
+            0.09 * math.cos(tau * 2.0 - pt.theta * 2.0 + pt.phi * 1.4);
+        final morphX = 0.11 * math.sin(tau + pt.ry * 2.4 + pt.seed * 0.03);
+        final morphY = 0.09 * math.cos(tau + pt.rx * 2.1 - pt.rz * 1.6);
+        final morphZ = 0.08 * math.sin(tau * 2.0 + pt.rx * 1.9);
+
+        final scaleByRole = switch (pt.role) {
+          1 => localBreath * (0.96 + 0.08 * breathCross),
+          2 => 1.0 + 0.11 * math.sin(tau + pt.theta) + 0.05 * breathCross,
+          3 => localBreath * 1.05,
+          _ => localBreath,
+        };
+        x = x * scaleByRole + morphX;
+        y = y * scaleByRole + morphY;
+        z = z * scaleByRole + morphZ;
       }
 
-      final x = pt.rx * radScale;
-      final y = pt.ry * radScale;
-      final z = pt.rz * radScale;
-
-      final persp = camDist / (camDist - z * 0.85);
+      final persp = camDist / (camDist - z * 0.78);
       sxList[i] = cx + x * baseR * persp;
       syList[i] = cy + y * baseR * persp;
 
-      final depth = ((z + 1.48) / 2.96).clamp(0.0, 1.0);
+      final depth = ((z + 1.55) / 3.10).clamp(0.0, 1.0);
       depthList[i] = depth;
 
       if (!active) {
-        if (layer == 2) {
-          alphaList[i] = (0.08 + depth * 0.12).clamp(0.0, 1.0);
-          rList[i] = 0.34 + depth * 0.34;
-        } else if (layer == 1) {
-          alphaList[i] = (0.12 + depth * 0.22).clamp(0.0, 1.0);
-          rList[i] = 0.36 + depth * 0.42;
+        if (pt.role == 2) {
+          alphaList[i] = (0.20 + depth * 0.30).clamp(0.0, 1.0);
+          rList[i] = 0.85 + depth * 0.65;
+        } else if (pt.role == 3) {
+          alphaList[i] = (0.07 + depth * 0.11).clamp(0.0, 1.0);
+          rList[i] = 0.34 + depth * 0.32;
         } else {
-          alphaList[i] = (0.12 + depth * 0.34).clamp(0.0, 1.0);
-          rList[i] = 0.38 + depth * 0.50;
+          alphaList[i] = (0.10 + depth * 0.28).clamp(0.0, 1.0);
+          rList[i] = 0.36 + depth * 0.46;
         }
       } else {
-        // 舒缓纯白星芒微烁（慢频不噪）
-        final twinkle = 0.72 + 0.28 * math.sin(tau * 2.0 + pt.colorSeed * 1.618);
-        if (layer == 2) {
-          alphaList[i] = ((0.14 + depth * 0.44) * twinkle * breathBoost).clamp(0.0, 1.0);
-          rList[i] = 0.34 + depth * 0.46;
-        } else if (layer == 1) {
-          alphaList[i] = ((0.22 + depth * 0.58) * twinkle * breathBoost).clamp(0.0, 1.0);
-          rList[i] = (0.38 + depth * 0.56) * (0.94 + 0.10 * coreBreathWave);
+        final twinkle = 0.72 + 0.28 * math.sin(tau * 2.0 + pt.seed * 1.618);
+        if (pt.role == 2) {
+          alphaList[i] = ((0.55 + depth * 0.45) * breathBoost).clamp(0.0, 1.0);
+          rList[i] = 1.05 + depth * 0.95;
+        } else if (pt.role == 3) {
+          alphaList[i] = ((0.14 + depth * 0.40) * twinkle * breathBoost).clamp(0.0, 1.0);
+          rList[i] = 0.34 + depth * 0.44;
+        } else if (pt.role == 1) {
+          alphaList[i] = ((0.20 + depth * 0.56) * twinkle * breathBoost).clamp(0.0, 1.0);
+          rList[i] = 0.38 + depth * 0.54;
         } else {
-          alphaList[i] = ((0.15 + depth * 0.82) * twinkle * breathBoost).clamp(0.0, 1.0);
-          rList[i] = (0.40 + depth * 0.72) * (0.93 + 0.10 * breathWave);
+          alphaList[i] = ((0.16 + depth * 0.78) * twinkle * breathBoost).clamp(0.0, 1.0);
+          rList[i] = 0.40 + depth * 0.66;
         }
       }
     }
 
-    // 复用 Paint 实例，纯白微粒子 60fps 丝滑渲染
-    final linePaint = Paint()..strokeWidth = 0.40;
-    final glowPaint = Paint()..maskFilter = const MaskFilter.blur(BlurStyle.normal, 1.8);
+    // 复用 Paint 实例保障 60fps 丝滑绘制
+    final microLinePaint = Paint()..strokeWidth = 0.36;
+    final synapsePaint = Paint()
+      ..strokeWidth = 0.68
+      ..strokeCap = StrokeCap.round;
+    final pulseTrailPaint = Paint()
+      ..strokeWidth = 1.45
+      ..strokeCap = StrokeCap.round;
+    final glowPaint = Paint()..maskFilter = const MaskFilter.blur(BlurStyle.normal, 2.2);
     final dotPaint = Paint();
     final Color baseParticleColor = active
         ? Colors.white
         : (isDark ? const Color(0xFFCBD5E1) : const Color(0xFF64748B));
 
-    // 2) 运行态：正面极轻纯白发丝连线（随球体慢呼吸同步舒展收缩）
+    // 2) 微粒子极淡自由丝网
     if (active) {
-      for (final link in _mesh.links) {
+      for (final link in _mesh.microLinks) {
         final ia = link.$1;
         final ib = link.$2;
-        final wAlpha = link.$3 * 0.17 * energyGlow;
-        linePaint.color = Colors.white.withValues(alpha: wAlpha.clamp(0.0, 0.20));
-        canvas.drawLine(Offset(sxList[ia], syList[ia]), Offset(sxList[ib], syList[ib]), linePaint);
+        final wAlpha = link.$3 * 0.14 * energyGlow;
+        microLinePaint.color = Colors.white.withValues(alpha: wAlpha.clamp(0.0, 0.16));
+        canvas.drawLine(Offset(sxList[ia], syList[ia]), Offset(sxList[ib], syList[ib]), microLinePaint);
       }
     }
 
-    // 3) 按预排好的 Z-depth 顺序逐颗绘制 600 颗纯白微粒子
+    // 3) AI 神经网络突触连线 + 流动电脉冲信号
+    final nodeExcite = <int, double>{};
+    for (final syn in _mesh.synapses) {
+      final p0 = Offset(sxList[syn.from], syList[syn.from]);
+      final p1 = Offset(sxList[syn.to], syList[syn.to]);
+      final avgDepth = (depthList[syn.from] + depthList[syn.to]) * 0.5;
+      if (!active) {
+        synapsePaint.color = baseParticleColor.withValues(alpha: (0.07 + avgDepth * 0.10).clamp(0.0, 0.18));
+        canvas.drawLine(p0, p1, synapsePaint);
+        continue;
+      }
+      final baseSynAlpha = (0.12 + avgDepth * 0.24) * energyGlow;
+      synapsePaint.color = (syn.isCyanPulse ? const Color(0xFFBAE6FD) : Colors.white)
+          .withValues(alpha: baseSynAlpha.clamp(0.0, 0.34));
+      canvas.drawLine(p0, p1, synapsePaint);
+
+      // 沿突触传导的 AI 神经电脉冲（速度随活跃策略数轻微提振，但维持神秘优雅节律）
+      final prog = (phase * syn.speedMul + syn.phaseOffset) % 1.0;
+      if (prog < 0.72) {
+        final t = prog / 0.72; // 0..1 沿突触从 from 传至 to
+        final tailT = math.max(0.0, t - 0.22);
+        final head = Offset.lerp(p0, p1, t)!;
+        final tail = Offset.lerp(p0, p1, tailT)!;
+        final pulseCol = syn.isCyanPulse ? const Color(0xFF67E8F9) : Colors.white;
+        final fade = math.sin(t * math.pi).clamp(0.0, 1.0);
+
+        pulseTrailPaint.color = pulseCol.withValues(alpha: (0.68 * fade * (0.55 + 0.45 * avgDepth)).clamp(0.0, 0.85));
+        canvas.drawLine(tail, head, pulseTrailPaint);
+
+        glowPaint.color = pulseCol.withValues(alpha: (0.48 * fade).clamp(0.0, 0.55));
+        canvas.drawCircle(head, 2.3, glowPaint);
+        dotPaint.color = Colors.white.withValues(alpha: (0.95 * fade).clamp(0.0, 1.0));
+        canvas.drawCircle(head, 1.05, dotPaint);
+
+        // 脉冲接近目标神经元时，实时激亮终点神经元节点
+        if (t > 0.78) {
+          final excite = ((t - 0.78) / 0.22).clamp(0.0, 1.0);
+          final prev = nodeExcite[syn.to] ?? 0.0;
+          if (excite > prev) nodeExcite[syn.to] = excite;
+        }
+        if (t < 0.18) {
+          final excite = (1.0 - t / 0.18).clamp(0.0, 1.0);
+          final prev = nodeExcite[syn.from] ?? 0.0;
+          if (excite > prev) nodeExcite[syn.from] = excite;
+        }
+      }
+    }
+
+    // 4) 绘制全部纯白自由微粒子 + 被脉冲激发的 AI 神经元节点
     for (int i = 0; i < count; i++) {
+      final pt = pts[i];
       final pos = Offset(sxList[i], syList[i]);
       final r = rList[i];
       final a = alphaList[i];
-      if (active && pts[i].layer != 2 && depthList[i] > 0.76 && a > 0.58 && (i % 3 == 0)) {
-        glowPaint.color = Colors.white.withValues(alpha: a * 0.26);
-        canvas.drawCircle(pos, r * 2.4, glowPaint);
+
+      if (pt.role == 2) {
+        final ex = active ? (nodeExcite[i] ?? 0.0) : 0.0;
+        if (active) {
+          final haloR = r * (2.2 + ex * 2.0);
+          glowPaint.color = (ex > 0.3 ? const Color(0xFF7DD3FC) : Colors.white)
+              .withValues(alpha: (0.24 + ex * 0.46).clamp(0.0, 0.75));
+          canvas.drawCircle(pos, haloR, glowPaint);
+        }
+        dotPaint.color = (active ? Colors.white : baseParticleColor)
+            .withValues(alpha: (a + ex * 0.25).clamp(0.0, 1.0));
+        canvas.drawCircle(pos, r * (1.0 + ex * 0.32), dotPaint);
+      } else {
+        if (active && pt.role == 0 && depthList[i] > 0.74 && a > 0.56 && (i % 4 == 0)) {
+          glowPaint.color = Colors.white.withValues(alpha: a * 0.24);
+          canvas.drawCircle(pos, r * 2.3, glowPaint);
+        }
+        dotPaint.color = baseParticleColor.withValues(alpha: a);
+        canvas.drawCircle(pos, r, dotPaint);
       }
-      dotPaint.color = baseParticleColor.withValues(alpha: a);
-      canvas.drawCircle(pos, r, dotPaint);
     }
   }
 
   @override
-  bool shouldRepaint(covariant _MicroParticle3DBreathingSpherePainter oldDelegate) =>
+  bool shouldRepaint(covariant _FreeformNeuralBreathingCloudPainter oldDelegate) =>
       oldDelegate.phase != phase ||
       oldDelegate.active != active ||
       oldDelegate.intensity != intensity ||
       oldDelegate.isDark != isDark;
 }
 
-class _PrecomputedBreathSphere {
-  final List<({double rx, double ry, double rz, double origY, int layer, int colorSeed})> points;
-  final List<(int, int, double)> links;
+class _CloudParticle {
+  final double rx;
+  final double ry;
+  final double rz;
+  final double theta;
+  final double phi;
+  final int seed;
+  final int role; // 0=主星云微粒 | 1=内层漂浮微粒 | 2=AI神经枢纽 | 3=边缘游离星尘
 
-  const _PrecomputedBreathSphere({required this.points, required this.links});
+  const _CloudParticle({
+    required this.rx,
+    required this.ry,
+    required this.rz,
+    required this.theta,
+    required this.phi,
+    required this.seed,
+    required this.role,
+  });
+}
+
+class _NeuralSynapse {
+  final int from;
+  final int to;
+  final int speedMul;
+  final double phaseOffset;
+  final bool isCyanPulse;
+
+  const _NeuralSynapse({
+    required this.from,
+    required this.to,
+    required this.speedMul,
+    required this.phaseOffset,
+    required this.isCyanPulse,
+  });
+}
+
+class _PrecomputedNeuralCloud {
+  final List<_CloudParticle> points;
+  final List<int> neuronIndices;
+  final List<_NeuralSynapse> synapses;
+  final List<(int, int, double)> microLinks;
+
+  const _PrecomputedNeuralCloud({
+    required this.points,
+    required this.neuronIndices,
+    required this.synapses,
+    required this.microLinks,
+  });
 }

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import '../api.dart';
 import '../state/studio_store.dart';
@@ -40,6 +41,8 @@ class _JourneyAct4ConstitutionState extends State<JourneyAct4Constitution> {
 
   bool _saving = false;
   bool _addingBlacklist = false;
+  Timer? _numAutoSaveTimer;
+  bool _numDirty = false;
 
   @override
   void initState() {
@@ -58,11 +61,35 @@ class _JourneyAct4ConstitutionState extends State<JourneyAct4Constitution> {
 
   @override
   void dispose() {
+    _numAutoSaveTimer?.cancel();
+    if (_numDirty) {
+      _flushNumAutoSave();
+    }
     _ddCtrl.dispose();
     _stopCtrl.dispose();
     _posCapCtrl.dispose();
     _blacklistCtrl.dispose();
     super.dispose();
+  }
+
+  void _scheduleNumAutoSave() {
+    _numDirty = true;
+    _numAutoSaveTimer?.cancel();
+    _numAutoSaveTimer = Timer(const Duration(milliseconds: 450), _flushNumAutoSave);
+  }
+
+  void _flushNumAutoSave() {
+    _numAutoSaveTimer?.cancel();
+    _numDirty = false;
+    final ddRaw = double.tryParse(_ddCtrl.text.trim());
+    final slRaw = double.tryParse(_stopCtrl.text.trim());
+    final posRaw = double.tryParse(_posCapCtrl.text.trim());
+    if (ddRaw == null && slRaw == null && posRaw == null) return;
+    final payload = <String, dynamic>{};
+    if (ddRaw != null) payload['max_drawdown_limit_pct'] = -(ddRaw.abs().clamp(1.0, 60.0));
+    if (slRaw != null) payload['single_trade_stop_pct'] = -(slRaw.abs().clamp(1.0, 40.0));
+    if (posRaw != null) payload['single_position_cap_pct'] = posRaw.abs().clamp(5.0, 100.0);
+    unawaited(widget.store.saveConstitution(payload, silentToast: true));
   }
 
   void _applyRiskPreset(
@@ -119,6 +146,8 @@ class _JourneyAct4ConstitutionState extends State<JourneyAct4Constitution> {
   }
 
   Future<void> _saveAndProceed(StudioStore s) async {
+    _numAutoSaveTimer?.cancel();
+    _numDirty = false;
     final dd = (double.tryParse(_ddCtrl.text.trim()) ?? 12).abs().clamp(1.0, 60.0);
     final sl = (double.tryParse(_stopCtrl.text.trim()) ?? 6).abs().clamp(1.0, 40.0);
     final pos = (double.tryParse(_posCapCtrl.text.trim()) ?? 25).abs().clamp(5.0, 100.0);
@@ -748,6 +777,11 @@ class _JourneyAct4ConstitutionState extends State<JourneyAct4Constitution> {
         TextField(
           controller: ctrl,
           keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          onChanged: (_) => _scheduleNumAutoSave(),
+          onEditingComplete: _flushNumAutoSave,
+          onTapOutside: (_) {
+            if (_numDirty) _flushNumAutoSave();
+          },
           style: const TextStyle(
             fontSize: 24,
             fontWeight: FontWeight.w900,

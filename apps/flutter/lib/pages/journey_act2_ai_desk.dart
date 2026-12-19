@@ -1102,7 +1102,7 @@ class _JourneyAct2AiDeskState extends State<JourneyAct2AiDesk> {
               const SizedBox(width: 10),
               const Expanded(
                 child: Text(
-                  '把想法写成自动规则并反复找漏洞',
+                  'AI编辑自动交易规则并反复找漏洞',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(fontSize: 13.5, color: Color(0xFF94A3B8)),
@@ -1520,7 +1520,7 @@ class _JourneyAct2AiDeskState extends State<JourneyAct2AiDesk> {
               const SizedBox(width: 10),
               const Expanded(
                 child: Text(
-                  '查透个股涨跌、财报、贵不贵和大资金',
+                  '个股研究，决定是否加入交易',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(fontSize: 13.5, color: Color(0xFF94A3B8)),

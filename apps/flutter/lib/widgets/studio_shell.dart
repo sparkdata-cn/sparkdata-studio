@@ -714,7 +714,7 @@ class _StudioShellState extends State<StudioShell> with WidgetsBindingObserver {
         return [
           _topPill(
             p,
-            strong: '社区共享策略',
+            strong: '社区共享交易策略',
             suffix: s.communityCards.isNotEmpty ? ' · 已移入 $commImported/${s.communityCards.length}' : null,
             tone: 'cyan',
             dotColor: p.cyan,

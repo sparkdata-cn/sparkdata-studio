@@ -2189,21 +2189,31 @@ def generate_weights(universe_bars, params):
     );
   }
 
-  /// 第 2 段固定三区顶栏：左侧「02 策略共创工坊」+ 紧随其后的固定锚点 4 模式切换（切换绝不跳位）+ 右侧上下文动作区（零 #P-0** 徽章）。
+  /// 第 2 段固定三区顶栏：左侧「01 选一种方式打造策略」+ 高辨识度 4 模式选项卡 + 右侧上下文动作区。
   Widget _buildSection2Header(StudioPalette p, StudioStore s) {
     final modeSwitcher = Container(
-      padding: const EdgeInsets.all(3),
+      key: const Key('lab_mode_tabs_bar'),
+      padding: const EdgeInsets.all(4),
       decoration: BoxDecoration(
-        color: p.input,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: p.borderSubtle),
+        color: p.isDark ? const Color(0xFF0A192F) : p.elevated,
+        borderRadius: BorderRadius.circular(11),
+        border: Border.all(
+          color: p.isDark ? const Color(0x7838BDF8) : p.cyanLine,
+          width: 1.15,
+        ),
+        boxShadow: p.isDark
+            ? const [BoxShadow(color: Color(0x2A0284C7), blurRadius: 12, offset: Offset(0, 2))]
+            : null,
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           _dnaModeBtn(p, 'lego', '🧩 策略模板'),
+          const SizedBox(width: 4),
           _dnaModeBtn(p, 'handcraft', '🛠 策略代码加工'),
+          const SizedBox(width: 4),
           _dnaModeBtn(p, 'prompt', '✍️ 给AI说要求'),
+          const SizedBox(width: 4),
           _dnaModeBtn(p, 'portfolio', '🌐 多只股轮着买'),
         ],
       ),
@@ -2479,20 +2489,36 @@ def generate_weights(universe_bars, params):
           _pfCodeWasFocused = false;
         });
       },
-      borderRadius: BorderRadius.circular(6),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      borderRadius: BorderRadius.circular(8),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7.5),
         decoration: BoxDecoration(
-          color: on ? p.violetSoft : Colors.transparent,
-          borderRadius: BorderRadius.circular(6),
-          border: Border.all(color: on ? p.violetLine : Colors.transparent),
+          gradient: on
+              ? const LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [Color(0xFF0284C7), Color(0xFF0D9488)],
+                )
+              : null,
+          color: on ? null : (p.isDark ? const Color(0x241E3A5F) : p.surface),
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(
+            color: on
+                ? const Color(0xCC7DD3FC)
+                : (p.isDark ? const Color(0x4538BDF8) : p.borderStrong),
+            width: on ? 1.25 : 0.9,
+          ),
+          boxShadow: on
+              ? const [BoxShadow(color: Color(0x550EA5E9), blurRadius: 10, offset: Offset(0, 2))]
+              : null,
         ),
         child: Text(
           label,
           style: TextStyle(
-            fontSize: 12,
-            fontWeight: FontWeight.w700,
-            color: on ? (p.isDark ? const Color(0xFFDDD6FE) : p.violet) : p.textSecondary,
+            fontSize: 13,
+            fontWeight: on ? FontWeight.w900 : FontWeight.w700,
+            color: on ? Colors.white : (p.isDark ? const Color(0xFFE2E8F0) : p.textPrimary),
           ),
         ),
       ),

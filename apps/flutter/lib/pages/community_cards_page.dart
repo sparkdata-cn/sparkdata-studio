@@ -294,7 +294,7 @@ class _CommunityCardsPageState extends State<CommunityCardsPage> {
                         Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            Text('社区共享策略', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: p.textPrimary)),
+                            Text('社区共享交易策略', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: p.textPrimary)),
                             const SizedBox(width: 8),
                             MiniTag.tone(p, '${sorted.length} 个 · 已移入 $importedCnt', 'cyan'),
                           ],
@@ -338,9 +338,12 @@ class _CommunityCardsPageState extends State<CommunityCardsPage> {
                       ),
 
                     const SizedBox(height: 12),
-                    // 每页 10 栏简洁分页条
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    // 每页 10 栏完整翻页条（首页 / 上一页 / 下一页 / 尾页）
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      alignment: WrapAlignment.spaceBetween,
+                      crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
                         Text(
                           '每页最多 10 栏 · 第 ${safePage + 1} / $totalPages 页',
@@ -350,17 +353,35 @@ class _CommunityCardsPageState extends State<CommunityCardsPage> {
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             StudioBtn(
+                              key: const Key('community_page_first'),
                               p: p,
-                              label: '‹ 上一页',
-                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                              label: '首页',
+                              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                              onTap: safePage > 0 ? () => setState(() => _pageIndex = 0) : null,
+                            ),
+                            const SizedBox(width: 5),
+                            StudioBtn(
+                              key: const Key('community_page_prev'),
+                              p: p,
+                              label: '上一页',
+                              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
                               onTap: safePage > 0 ? () => setState(() => _pageIndex = safePage - 1) : null,
                             ),
-                            const SizedBox(width: 6),
+                            const SizedBox(width: 5),
                             StudioBtn(
+                              key: const Key('community_page_next'),
                               p: p,
-                              label: '下一页 ›',
-                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                              label: '下一页',
+                              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
                               onTap: safePage < totalPages - 1 ? () => setState(() => _pageIndex = safePage + 1) : null,
+                            ),
+                            const SizedBox(width: 5),
+                            StudioBtn(
+                              key: const Key('community_page_last'),
+                              p: p,
+                              label: '尾页',
+                              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                              onTap: safePage < totalPages - 1 ? () => setState(() => _pageIndex = totalPages - 1) : null,
                             ),
                           ],
                         ),

@@ -536,7 +536,7 @@ void main() {
         expect(find.textContaining('32,480'), findsNothing);
       }
       if (nav == 3) {
-        expect(find.text('✦ 运行中心还没有策略'), findsOneWidget);
+        expect(find.text('✦ 我的交易策略库还没有策略'), findsOneWidget);
       }
       if (nav == 7) {
         expect(find.text('AI员工'), findsOneWidget);
@@ -1293,6 +1293,189 @@ void main() {
     await tester.pump();
     expect(find.text('DISCLOSURE_INNER_CONTENT'), findsNothing);
   });
+
+  testWidgets('UX batch: Act2 subtitles, >5 research staff horizontal scrollbar, 12-per-page library & rename, community 4-button pagination, ledger dedup',
+      (tester) async {
+    tester.view.physicalSize = const Size(1440, 920);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final mockApi = _MockLibraryRenameApi();
+    final store = StudioStore(api: mockApi);
+    store.loading = false;
+    store.journeyActive = true;
+    store.journeyStage = 2;
+    store.collabMode = 'ai_full';
+    store.providers = [
+      {'id': 'p1', 'name': 'deepseek-reasoner', 'model_id': 'deepseek-reasoner', 'enabled': true, 'key_configured': true, 'test_status': 'passed'},
+    ];
+    store.researchExperts = List.generate(
+      7,
+      (i) => {
+        'id': 'exp_$i',
+        'name': '投研专家 ${i + 1}',
+        'role_desc': '专项研究 ${i + 1}',
+        'model': i.isEven ? 'deepseek-reasoner' : '',
+        'enabled': true,
+        'required_module': 'basic',
+      },
+    );
+    store.strategies = List.generate(
+      15,
+      (i) => {
+        'id': 'strat_${i + 1}',
+        'tier': i == 0 ? 'SSS' : 'S',
+        'name': '我的策略卡 ${i + 1}',
+        'status': 'READY',
+        'status_label': '待启动',
+        'gates_label': '6/6 过闸',
+        'required_modules': ['basic'],
+        'cagr': 12.0 + i,
+        'oos_sharpe': 1.25,
+        'max_dd': -7.5,
+        'corr': 0.2,
+        'quota': 20,
+        'params_count': 3,
+        'spark_points': [1.0, 1.04, 1.09, 1.14],
+      },
+    );
+    store.communityCards = List.generate(
+      14,
+      (i) => {
+        'community_id': 'comm_${i + 1}',
+        'name': '共享范例 ${i + 1}',
+        'category': '动量趋势',
+        'author': '@社区',
+        'reference_tier': 'S',
+        'summary': '说明 ${i + 1}',
+        'required_modules': ['basic'],
+        'required_module_names': ['基础行情'],
+        'missing_modules': const [],
+        'all_modules_ready': true,
+        'spark_points': [1.0, 1.03, 1.08],
+        'already_imported': false,
+      },
+    );
+    mockApi.strategies = List<JsonMap>.from(store.strategies);
+
+    await tester.pumpWidget(SparkDataStudioApp(store: store));
+    await tester.pump(const Duration(milliseconds: 200));
+
+    // 1. 第 2 幕「先安排AI分工」副标题更新
+    expect(find.text('AI编辑自动交易规则并反复找漏洞'), findsOneWidget);
+    expect(find.text('个股研究，决定是否加入交易'), findsOneWidget);
+
+    // 进入主控台
+    store.journeyCompleted = true;
+    store.journeyActive = false;
+    store.selectNav(6);
+    await tester.pump(const Duration(milliseconds: 200));
+
+    // 2. 投资研究 > 5 位员工展示可见横向滚动条并支持滚动查看第 7 位员工
+    expect(find.byKey(const Key('research_staff_h_scrollbar')), findsOneWidget);
+    expect(find.byKey(const Key('research_staff_h_scrollview')), findsOneWidget);
+    expect(find.byKey(const Key('research_subtabs_bar')), findsOneWidget);
+    await tester.drag(find.byKey(const Key('research_staff_h_scrollview')), const Offset(-500, 0));
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('research_staff_h_scrollview')),
+        matching: find.text('投研专家 7'),
+      ),
+      findsOneWidget,
+    );
+
+    // 3. 运行中心：Tab 改名 + 每页 12 张 + 首页/上一页/下一页/尾页 + 重命名弹窗持久化
+    store.selectNav(3);
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('✦ 我的交易策略库 (15)'), findsOneWidget);
+    expect(find.text('🌐 社区共享交易策略 (14)'), findsOneWidget);
+    expect(find.text('我的策略卡 1'), findsWidgets);
+    expect(find.text('我的策略卡 13'), findsNothing);
+    expect(find.byKey(const Key('library_page_first')), findsOneWidget);
+    expect(find.byKey(const Key('library_page_prev')), findsOneWidget);
+    expect(find.byKey(const Key('library_page_next')), findsOneWidget);
+    expect(find.byKey(const Key('library_page_last')), findsOneWidget);
+
+    // 翻至下一页看到第 13~15 张，再点首页回到第 1 页
+    await tester.ensureVisible(find.byKey(const Key('library_page_next')));
+    await tester.tap(find.byKey(const Key('library_page_next')));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('我的策略卡 13'), findsOneWidget);
+    expect(find.text('我的策略卡 15'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('library_page_first')));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('我的策略卡 1'), findsWidgets);
+
+    // 重命名按钮位于归档与删除之间，改名落盘并实时刷新
+    await tester.ensureVisible(find.byKey(const Key('strategy_rename_btn')));
+    await tester.tap(find.byKey(const Key('strategy_rename_btn')));
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.enterText(find.byKey(const Key('strategy_rename_input')), '重命名后的核心蓝筹策略');
+    await tester.tap(find.byKey(const Key('strategy_rename_confirm_btn')));
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(mockApi.renameCalls, 1);
+    expect(find.text('重命名后的核心蓝筹策略'), findsWidgets);
+
+    // 4. 社区共享交易策略：标题与 4 按钮分页（首页/上一页/下一页/尾页）
+    await tester.ensureVisible(find.text('🌐 社区共享交易策略 (14)'));
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.tap(find.text('🌐 社区共享交易策略 (14)'));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('社区共享交易策略'), findsWidgets);
+    expect(find.byKey(const Key('community_page_first')), findsOneWidget);
+    expect(find.byKey(const Key('community_page_last')), findsOneWidget);
+    await tester.ensureVisible(find.byKey(const Key('community_page_last')));
+    await tester.tap(find.byKey(const Key('community_page_last')));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('共享范例 14'), findsOneWidget);
+
+    // 5. 账本复盘：已移除与实盘连接重复的「安全说明 ↗」
+    store.selectNav(5);
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('安全说明 ↗'), findsNothing);
+    expect(find.textContaining('不存券商密码 · 默认人工确认'), findsNothing);
+
+    // 6. 投资研究进度完成态常驻回执条（彻底解决一闪而过看不见）与可关闭性校验
+    store.selectNav(6);
+    store.currentResearchSymbol = 'XSHG:600519';
+    store.lastResearchRunReceipt = {
+      'symbol': 'XSHG:600519',
+      'synced_at': '2026-12-19 16:48:12',
+      'latency_ms': 380,
+      'modules': ['基础行情', '财报基本面'],
+      'debate_mode': 'live_llm',
+    };
+    await tester.pump(const Duration(milliseconds: 150));
+    expect(find.byKey(const Key('research_completed_receipt_bar')), findsOneWidget);
+    expect(find.textContaining('① 已同步最新数据（基础行情 · 财报基本面）'), findsOneWidget);
+    expect(find.textContaining('② AI 研究报告已更新'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('research_receipt_close_btn')));
+    await tester.pump(const Duration(milliseconds: 150));
+    expect(find.byKey(const Key('research_completed_receipt_bar')), findsNothing);
+  });
+}
+
+class _MockLibraryRenameApi extends Api {
+  List<JsonMap> strategies = [];
+  int renameCalls = 0;
+
+  @override
+  Future<JsonMap> request(String path, {String method = 'GET', Object? body}) async {
+    if (path.startsWith('/api/v2/strategies/') && path.endsWith('/rename') && method == 'POST') {
+      renameCalls += 1;
+      final id = path.split('/')[4];
+      final newName = '${(body is JsonMap ? body['name'] : '') ?? ''}'.trim();
+      strategies = strategies
+          .map((c) => '${c['id']}' == id ? {...c, 'name': newName} : c)
+          .toList();
+      return {'ok': true, 'strategies': strategies};
+    }
+    if (path == '/api/v2/bootstrap') {
+      return {'strategies': strategies};
+    }
+    return {'ok': true};
+  }
 }
 
 class _MockOAuthUpgradeApi extends Api {

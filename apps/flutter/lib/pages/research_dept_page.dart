@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../api.dart';
@@ -77,6 +78,7 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
   int _subTab = 0; // 0 综合体检 | 1 看涨 vs 看跌 | 2 贵不贵与财报 | 3 完整报告
   int _listTab = 0; // 0 我的自选股 | 1 我的股票池
   final _searchCtrl = TextEditingController();
+  final _staffScrollCtrl = ScrollController();
   bool _searching = false;
   bool _hasSearched = false;
   List<JsonMap> _searchResults = [];
@@ -105,6 +107,7 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
   void dispose() {
     widget.store.onRequestStartResearch = null;
     _searchCtrl.dispose();
+    _staffScrollCtrl.dispose();
     super.dispose();
   }
 
@@ -351,18 +354,53 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
                     ],
                   );
                 }
-                return SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    children: [
-                      for (int i = 0; i < experts.length; i++) ...[
-                        if (i > 0) const SizedBox(width: 8),
-                        ConstrainedBox(
-                          constraints: const BoxConstraints(minWidth: 162, maxWidth: 220),
-                          child: buildCard(experts[i]),
+                return Listener(
+                  onPointerSignal: (event) {
+                    if (event is PointerScrollEvent && _staffScrollCtrl.hasClients) {
+                      final delta = event.scrollDelta.dy != 0 ? event.scrollDelta.dy : event.scrollDelta.dx;
+                      final target = (_staffScrollCtrl.offset + delta).clamp(
+                        _staffScrollCtrl.position.minScrollExtent,
+                        _staffScrollCtrl.position.maxScrollExtent,
+                      );
+                      _staffScrollCtrl.jumpTo(target);
+                    }
+                  },
+                  child: ScrollConfiguration(
+                    behavior: ScrollConfiguration.of(context).copyWith(
+                      dragDevices: const {
+                        PointerDeviceKind.touch,
+                        PointerDeviceKind.mouse,
+                        PointerDeviceKind.trackpad,
+                      },
+                    ),
+                    child: Scrollbar(
+                      key: const Key('research_staff_h_scrollbar'),
+                      controller: _staffScrollCtrl,
+                      thumbVisibility: true,
+                      interactive: true,
+                      thickness: 5.5,
+                      radius: const Radius.circular(99),
+                      child: MouseRegion(
+                        cursor: SystemMouseCursors.grab,
+                        child: SingleChildScrollView(
+                          key: const Key('research_staff_h_scrollview'),
+                          controller: _staffScrollCtrl,
+                          scrollDirection: Axis.horizontal,
+                          padding: const EdgeInsets.only(bottom: 9),
+                          child: Row(
+                            children: [
+                              for (int i = 0; i < experts.length; i++) ...[
+                                if (i > 0) const SizedBox(width: 8),
+                                ConstrainedBox(
+                                  constraints: const BoxConstraints(minWidth: 162, maxWidth: 220),
+                                  child: buildCard(experts[i]),
+                                ),
+                              ],
+                            ],
+                          ),
                         ),
-                      ],
-                    ],
+                      ),
+                    ),
                   ),
                 );
               },
@@ -602,49 +640,58 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
                                 runSpacing: 8,
                                 crossAxisAlignment: WrapCrossAlignment.center,
                                 children: [
-                                  // 2号区域：股票池状态与增删按钮（二次确认）
+                                  // 2号区域：股票池状态与增删按钮（低调沉稳风，不抢右侧 4 大研究选项卡主视觉）
                                   if (!curInStockPool)
-                                    StudioBtn(
+                                    InkWell(
                                       key: const Key('research_add_pool_btn'),
-                                      p: p,
-                                      label: '＋ 加入我的股票池',
-                                      variant: 'emerald',
-                                      padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
                                       onTap: () => _confirmAddToStockPool(p, s, sym, name, sector),
+                                      borderRadius: BorderRadius.circular(8),
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+                                        decoration: BoxDecoration(
+                                          color: p.input,
+                                          borderRadius: BorderRadius.circular(8),
+                                          border: Border.all(color: p.borderSubtle),
+                                        ),
+                                        child: Text(
+                                          '＋ 加入我的股票池',
+                                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.textSecondary),
+                                        ),
+                                      ),
                                     )
                                   else
                                     Container(
-                                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4.5),
                                       decoration: BoxDecoration(
-                                        color: p.emeraldSoft,
-                                        borderRadius: BorderRadius.circular(9),
-                                        border: Border.all(color: p.emeraldLine),
+                                        color: p.input,
+                                        borderRadius: BorderRadius.circular(8),
+                                        border: Border.all(color: p.borderSubtle),
                                       ),
                                       child: Row(
                                         mainAxisSize: MainAxisSize.min,
                                         children: [
                                           Text(
                                             '✓ 已在股票池',
-                                            style: TextStyle(fontSize: 12.2, fontWeight: FontWeight.w800, color: p.emerald),
+                                            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.textSecondary),
                                           ),
                                           const SizedBox(width: 7),
                                           InkWell(
                                             key: const Key('research_del_pool_btn'),
                                             onTap: () => _confirmRemoveFromStockPool(p, s, sym, name),
-                                            borderRadius: BorderRadius.circular(7),
+                                            borderRadius: BorderRadius.circular(6),
                                             child: Container(
-                                              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4.5),
+                                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
                                               decoration: BoxDecoration(
-                                                color: p.isDark ? const Color(0x47F43F5E) : p.coralSoft,
-                                                borderRadius: BorderRadius.circular(7),
-                                                border: Border.all(color: p.isDark ? const Color(0x99FB7185) : p.coralLine),
+                                                color: p.elevated,
+                                                borderRadius: BorderRadius.circular(6),
+                                                border: Border.all(color: p.borderSubtle),
                                               ),
                                               child: Text(
                                                 '从股票池删除',
                                                 style: TextStyle(
-                                                  fontSize: 11.8,
-                                                  fontWeight: FontWeight.w700,
-                                                  color: p.isDark ? const Color(0xFFFFD1DA) : p.coral,
+                                                  fontSize: 11.5,
+                                                  fontWeight: FontWeight.w600,
+                                                  color: p.textMuted,
                                                 ),
                                               ),
                                             ),
@@ -653,48 +700,58 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
                                       ),
                                     ),
 
-                                  // 3号区域：自选股状态与增删按钮（二次确认）
+                                  // 3号区域：自选股状态与增删按钮（低调沉稳风，不抢右侧 4 大研究选项卡主视觉）
                                   if (!curInWatchlist)
-                                    StudioBtn(
+                                    InkWell(
                                       key: const Key('research_add_watch_btn'),
-                                      p: p,
-                                      label: '先加自选不进池',
-                                      padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
                                       onTap: () => _confirmAddToWatchlistOnly(p, s, sym, name, sector),
+                                      borderRadius: BorderRadius.circular(8),
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+                                        decoration: BoxDecoration(
+                                          color: p.input,
+                                          borderRadius: BorderRadius.circular(8),
+                                          border: Border.all(color: p.borderSubtle),
+                                        ),
+                                        child: Text(
+                                          '先加自选不进池',
+                                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.textSecondary),
+                                        ),
+                                      ),
                                     )
                                   else
                                     Container(
-                                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4.5),
                                       decoration: BoxDecoration(
-                                        color: p.cyanSoft,
-                                        borderRadius: BorderRadius.circular(9),
-                                        border: Border.all(color: p.cyanLine),
+                                        color: p.input,
+                                        borderRadius: BorderRadius.circular(8),
+                                        border: Border.all(color: p.borderSubtle),
                                       ),
                                       child: Row(
                                         mainAxisSize: MainAxisSize.min,
                                         children: [
                                           Text(
                                             '✓ 已在自选',
-                                            style: TextStyle(fontSize: 12.2, fontWeight: FontWeight.w800, color: p.cyan),
+                                            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.textSecondary),
                                           ),
                                           const SizedBox(width: 7),
                                           InkWell(
                                             key: const Key('research_del_watch_btn'),
                                             onTap: () => _confirmRemoveFromWatchlist(p, s, sym, name),
-                                            borderRadius: BorderRadius.circular(7),
+                                            borderRadius: BorderRadius.circular(6),
                                             child: Container(
-                                              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4.5),
+                                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
                                               decoration: BoxDecoration(
-                                                color: p.isDark ? const Color(0x47F43F5E) : p.coralSoft,
-                                                borderRadius: BorderRadius.circular(7),
-                                                border: Border.all(color: p.isDark ? const Color(0x99FB7185) : p.coralLine),
+                                                color: p.elevated,
+                                                borderRadius: BorderRadius.circular(6),
+                                                border: Border.all(color: p.borderSubtle),
                                               ),
                                               child: Text(
                                                 '从自选删除',
                                                 style: TextStyle(
-                                                  fontSize: 11.8,
-                                                  fontWeight: FontWeight.w700,
-                                                  color: p.isDark ? const Color(0xFFFFD1DA) : p.coral,
+                                                  fontSize: 11.5,
+                                                  fontWeight: FontWeight.w600,
+                                                  color: p.textMuted,
                                                 ),
                                               ),
                                             ),
@@ -703,20 +760,30 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
                                       ),
                                     ),
 
-                                  // 4 大投研子功能 Tabs
+                                  // 4 大投研子功能 Tabs（高频主交互：强化发光轮廓与立体高亮胶囊风格）
                                   Container(
-                                    padding: const EdgeInsets.all(3),
+                                    key: const Key('research_subtabs_bar'),
+                                    padding: const EdgeInsets.all(4),
                                     decoration: BoxDecoration(
-                                      color: p.input,
-                                      borderRadius: BorderRadius.circular(10),
-                                      border: Border.all(color: p.borderSubtle),
+                                      color: p.isDark ? const Color(0xFF0A192F) : p.elevated,
+                                      borderRadius: BorderRadius.circular(11),
+                                      border: Border.all(
+                                        color: p.isDark ? const Color(0x7838BDF8) : p.cyanLine,
+                                        width: 1.15,
+                                      ),
+                                      boxShadow: p.isDark
+                                          ? const [BoxShadow(color: Color(0x2A0284C7), blurRadius: 12, offset: Offset(0, 2))]
+                                          : null,
                                     ),
                                     child: Row(
                                       mainAxisSize: MainAxisSize.min,
                                       children: [
                                         _subTabBtn(p, 0, '1. 综合体检'),
+                                        const SizedBox(width: 4),
                                         _subTabBtn(p, 1, '2. 看涨 vs 看跌'),
+                                        const SizedBox(width: 4),
                                         _subTabBtn(p, 2, '3. 贵不贵与财报'),
+                                        const SizedBox(width: 4),
                                         _subTabBtn(p, 3, '4. 完整报告'),
                                       ],
                                     ),
@@ -743,7 +810,9 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
                                 child: Text(
                                   s.aiPreflightChecking
                                       ? '测通 AI 中…'
-                                      : (s.busy ? '研究中…' : '▶ 开始研究'),
+                                      : (s.researchRunning
+                                          ? (s.researchStageIndex == 0 ? '同步数据中…' : '研究中…')
+                                          : (s.busy ? '处理中…' : '▶ 开始研究')),
                                   style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w900, color: Colors.white),
                                 ),
                               ),
@@ -1126,6 +1195,7 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
                         children: [
                           if (s.researchRunning) ...[
                             Container(
+                              key: const Key('research_running_progress_bar'),
                               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                               decoration: BoxDecoration(
                                 color: p.cyanSoft.withValues(alpha: p.isDark ? 0.35 : 0.65),
@@ -1134,7 +1204,10 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
                               ),
                               child: Row(
                                 children: [
-                                  const Text('✦ 正在采集行情并分析中…', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800)),
+                                  Text(
+                                    s.researchStageIndex == 0 ? '✦ 正在同步最新数据…' : '✦ 正在分析并生成报告…',
+                                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: p.textPrimary),
+                                  ),
                                   const SizedBox(width: 10),
                                   Expanded(
                                     child: AnticipationProgressBar(
@@ -1144,7 +1217,7 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
                                       accentEnd: p.emerald,
                                       liveProgress: s.researchProgress,
                                       stages: const [
-                                        '① 拉取最新行情与财务数据',
+                                        '① 同步最新行情与财务数据',
                                         '② 梳理走势与财务要点',
                                         '③ 看涨 vs 看跌交叉挑刺',
                                         '④ 生成完整深度查股报告',
@@ -1154,6 +1227,10 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
                                 ],
                               ),
                             ),
+                            const SizedBox(height: 14),
+                          ] else if (s.lastResearchRunReceipt != null &&
+                              '${s.lastResearchRunReceipt!['symbol'] ?? ''}' == sym) ...[
+                            _buildResearchCompletedReceiptBar(p, s, s.lastResearchRunReceipt!),
                             const SizedBox(height: 14),
                           ],
 
@@ -2464,24 +2541,105 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
     );
   }
 
+  Widget _buildResearchCompletedReceiptBar(StudioPalette p, StudioStore s, JsonMap receipt) {
+    final mods = (receipt['modules'] as List?)?.map((e) => '$e').where((e) => e.isNotEmpty).toList() ?? const ['基础行情'];
+    final modSummary = mods.length <= 2 ? mods.join(' · ') : '${mods.take(2).join(' · ')} 等 ${mods.length} 项';
+    final latencyMs = (receipt['latency_ms'] as num?)?.toInt() ?? 0;
+    final durText = latencyMs >= 1000
+        ? '${(latencyMs / 1000.0).toStringAsFixed(1)}s'
+        : (latencyMs > 0 ? '${latencyMs}ms' : '刚刚');
+    final syncedAt = '${receipt['synced_at'] ?? ''}'.trim();
+    final timePart = syncedAt.contains(' ') ? syncedAt.split(' ').last : syncedAt;
+    final isLiveAi = '${receipt['debate_mode'] ?? ''}' == 'live_llm';
+
+    return Container(
+      key: const Key('research_completed_receipt_bar'),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+      decoration: BoxDecoration(
+        color: p.emeraldSoft.withValues(alpha: p.isDark ? 0.30 : 0.55),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: p.emeraldLine),
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.check_circle_rounded, size: 16, color: p.emerald),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text(
+                  '① 已同步最新数据（$modSummary）',
+                  style: TextStyle(fontSize: 12.2, fontWeight: FontWeight.w800, color: p.emerald),
+                ),
+                Text('→', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: p.textMuted)),
+                Text(
+                  isLiveAi ? '② AI 研究报告已更新' : '② 本机体检报告已更新',
+                  style: TextStyle(fontSize: 12.2, fontWeight: FontWeight.w800, color: p.textPrimary),
+                ),
+                Text(
+                  timePart.isNotEmpty ? '· 耗时 $durText · $timePart' : '· 耗时 $durText',
+                  style: TextStyle(
+                    fontSize: 11.8,
+                    color: p.textSecondary,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          InkWell(
+            key: const Key('research_receipt_close_btn'),
+            onTap: s.dismissResearchReceipt,
+            borderRadius: BorderRadius.circular(6),
+            child: Padding(
+              padding: const EdgeInsets.all(3),
+              child: Icon(Icons.close_rounded, size: 15, color: p.textMuted),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _subTabBtn(StudioPalette p, int idx, String label) {
     final active = _subTab == idx;
     return InkWell(
+      key: Key('research_subtab_$idx'),
       onTap: () => setState(() => _subTab = idx),
-      borderRadius: BorderRadius.circular(7),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      borderRadius: BorderRadius.circular(8),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7.5),
         decoration: BoxDecoration(
-          color: active ? (p.isDark ? p.elevated : p.surface) : Colors.transparent,
-          borderRadius: BorderRadius.circular(7),
-          border: Border.all(color: active ? p.cyanLine : Colors.transparent),
+          gradient: active
+              ? const LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [Color(0xFF0284C7), Color(0xFF0D9488)],
+                )
+              : null,
+          color: active ? null : (p.isDark ? const Color(0x241E3A5F) : p.surface),
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(
+            color: active
+                ? const Color(0xCC7DD3FC)
+                : (p.isDark ? const Color(0x4538BDF8) : p.borderStrong),
+            width: active ? 1.25 : 0.9,
+          ),
+          boxShadow: active
+              ? const [BoxShadow(color: Color(0x550EA5E9), blurRadius: 10, offset: Offset(0, 2))]
+              : null,
         ),
         child: Text(
           label,
           style: TextStyle(
-            fontSize: 12,
-            fontWeight: FontWeight.w700,
-            color: active ? (p.isDark ? const Color(0xFFCFFAFE) : p.brandAccent) : p.textSecondary,
+            fontSize: 13,
+            fontWeight: active ? FontWeight.w900 : FontWeight.w700,
+            color: active ? Colors.white : (p.isDark ? const Color(0xFFE2E8F0) : p.textPrimary),
           ),
         ),
       ),

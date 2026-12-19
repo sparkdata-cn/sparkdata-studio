@@ -1844,6 +1844,7 @@ pub fn routes() -> Router<ServerState> {
         .route("/api/v2/strategies/fuse", post(post_fuse_strategies))
         .route("/api/v2/strategies/{id}/toggle", post(toggle_strategy))
         .route("/api/v2/strategies/{id}/archive", post(archive_strategy))
+        .route("/api/v2/strategies/{id}/rename", post(rename_strategy))
         .route(
             "/api/v2/strategies/{id}/incubate",
             post(post_incubate_strategy),
@@ -5840,6 +5841,53 @@ assert RiskGuard.clamp_weight(-13.0, 0.18, 0.25, '600036.SH') == 0.0\n",
             .await
             .unwrap();
         assert_eq!(snap_legacy["execution"]["initial_capital_yuan"], 100_000.0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn rename_strategy_persists_and_validates_bounds() {
+        let (dir, state) = make_test_state();
+        // 1) 正常重命名并立即落盘至 SQLite
+        let ok_req: RenameStrategyReq =
+            serde_json::from_value(json!({"name": "  我的均线长跑策略 v2  "})).unwrap();
+        let Json(renamed) =
+            rename_strategy(State(state.clone()), Path("ma_base".into()), Json(ok_req))
+                .await
+                .unwrap();
+        assert_eq!(renamed["ok"], true);
+        assert_eq!(renamed["strategy"]["name"], "我的均线长跑策略 v2");
+
+        // 重读 bootstrap 快照验证持久落盘（模拟完全退出重启）
+        let snap = store_of(&state)
+            .run(|db| build_bootstrap_snapshot(db, None, false, "./studio_data"))
+            .await
+            .unwrap();
+        let found = snap["strategies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == "ma_base")
+            .unwrap();
+        assert_eq!(found["name"], "我的均线长跑策略 v2");
+
+        // 2) 空名 / 超长 / 控制字符 / 不存在 ID 均拦截
+        for bad in ["   ", &"超".repeat(61), "非法\n换行"] {
+            let bad_req: RenameStrategyReq = serde_json::from_value(json!({"name": bad})).unwrap();
+            let err = rename_strategy(State(state.clone()), Path("ma_base".into()), Json(bad_req))
+                .await
+                .unwrap_err();
+            assert_eq!(err.code, "invalid_name");
+        }
+        let nf_req: RenameStrategyReq =
+            serde_json::from_value(json!({"name": "合法名称"})).unwrap();
+        let err = rename_strategy(
+            State(state.clone()),
+            Path("non_existent_card".into()),
+            Json(nf_req),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "not_found");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

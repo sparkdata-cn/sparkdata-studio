@@ -27,8 +27,11 @@ class StrategyLibraryPage extends StatefulWidget {
 }
 
 class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
+  static const int _pageSize = 12;
+
   late int _mainTab;
   String _filter = 'ALL';
+  int _pageIndex = 0;
   String? _selectedId;
   bool _incubatingBusy = false;
   bool _hideBuiltinExamples = false;
@@ -82,8 +85,8 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          tabBtn(0, '✦ 运行中心 ($myCount)'),
-          tabBtn(1, '🌐 社区共享策略 (${s.communityCards.length})'),
+          tabBtn(0, '✦ 我的交易策略库 ($myCount)'),
+          tabBtn(1, '🌐 社区共享交易策略 (${s.communityCards.length})'),
         ],
       ),
     );
@@ -99,6 +102,8 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
       _mainTab = 0;
       _filter = 'ALL';
       _hideBuiltinExamples = false;
+      final focusIdx = all.indexWhere((e) => '${e['id']}' == _selectedId);
+      _pageIndex = focusIdx >= 0 ? (focusIdx ~/ _pageSize) : 0;
       s.focusStrategyId = null;
     }
     if (_mainTab == 1) {
@@ -137,9 +142,9 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Text('✦ 运行中心还没有策略', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: p.textPrimary)),
+                        Text('✦ 我的交易策略库还没有策略', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: p.textPrimary)),
                         const SizedBox(height: 6),
-                        Text('去策略工坊打造一份新策略、从社区共享策略移入，或导入本地文件', style: TextStyle(fontSize: 12.5, color: p.textSecondary)),
+                        Text('去策略工坊打造一份新策略、从社区共享交易策略移入，或导入本地文件', style: TextStyle(fontSize: 12.5, color: p.textSecondary)),
                         const SizedBox(height: 14),
                         Wrap(
                           spacing: 8,
@@ -147,7 +152,7 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                           alignment: WrapAlignment.center,
                           children: [
                             StudioBtn(p: p, label: '＋ 去策略工坊', variant: 'cta', onTap: () => s.selectNav(2)),
-                            StudioBtn(p: p, label: '🌐 看社区共享策略', variant: 'gold', onTap: () => setState(() => _mainTab = 1)),
+                            StudioBtn(p: p, label: '🌐 看社区共享交易策略', variant: 'gold', onTap: () => setState(() => _mainTab = 1)),
                             StudioBtn(p: p, label: '📥 导入策略文件', onTap: () => _openImportDialog(context, p, s)),
                           ],
                         ),
@@ -183,8 +188,13 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
       return true;
     }).toList();
 
+    final totalPages = visible.isEmpty ? 1 : ((visible.length - 1) ~/ _pageSize) + 1;
+    final safePage = _pageIndex.clamp(0, totalPages - 1);
+    final pageItems = visible.skip(safePage * _pageSize).take(_pageSize).toList();
+
     final selectedPool = visible.isNotEmpty ? visible : all;
-    final selected = selectedPool.where((e) => '${e['id']}' == _selectedId).firstOrNull ?? selectedPool.first;
+    final selected = selectedPool.where((e) => '${e['id']}' == _selectedId).firstOrNull ??
+        (pageItems.isNotEmpty ? pageItems.first : selectedPool.first);
     _selectedId = '${selected['id']}';
     final selId = _selectedId!;
     final currentDataFp = s.dataHubStateFingerprint;
@@ -232,7 +242,10 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
                       InkWell(
-                        onTap: () => setState(() => _hideBuiltinExamples = !_hideBuiltinExamples),
+                        onTap: () => setState(() {
+                          _hideBuiltinExamples = !_hideBuiltinExamples;
+                          _pageIndex = 0;
+                        }),
                         borderRadius: BorderRadius.circular(8),
                         child: Container(
                           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
@@ -412,14 +425,14 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                                 ],
                               ),
                             )
-                          else
+                          else ...[
                             LayoutBuilder(
                               builder: (ctx, box) {
                                 final cols = box.maxWidth >= 560 ? 3 : 2;
                                 return GridView.builder(
                                   shrinkWrap: true,
                                   physics: const NeverScrollableScrollPhysics(),
-                                  itemCount: visible.length,
+                                  itemCount: pageItems.length,
                                   gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                                     crossAxisCount: cols,
                                     crossAxisSpacing: 12,
@@ -427,10 +440,60 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                                     childAspectRatio: 0.88,
                                   ),
                                   itemBuilder: (context, idx) =>
-                                      _buildPortraitCard(p, s, visible[idx], all.indexOf(visible[idx]) + 1),
+                                      _buildPortraitCard(p, s, pageItems[idx], all.indexOf(pageItems[idx]) + 1),
                                 );
                               },
                             ),
+                            const SizedBox(height: 12),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 6,
+                              alignment: WrapAlignment.spaceBetween,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                Text(
+                                  '每页最多 $_pageSize 张 · 第 ${safePage + 1} / $totalPages 页（共 ${visible.length} 张）',
+                                  style: TextStyle(fontSize: 12, color: p.textMuted),
+                                ),
+                                Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    StudioBtn(
+                                      key: const Key('library_page_first'),
+                                      p: p,
+                                      label: '首页',
+                                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                                      onTap: safePage > 0 ? () => setState(() => _pageIndex = 0) : null,
+                                    ),
+                                    const SizedBox(width: 5),
+                                    StudioBtn(
+                                      key: const Key('library_page_prev'),
+                                      p: p,
+                                      label: '上一页',
+                                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                                      onTap: safePage > 0 ? () => setState(() => _pageIndex = safePage - 1) : null,
+                                    ),
+                                    const SizedBox(width: 5),
+                                    StudioBtn(
+                                      key: const Key('library_page_next'),
+                                      p: p,
+                                      label: '下一页',
+                                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                                      onTap: safePage < totalPages - 1 ? () => setState(() => _pageIndex = safePage + 1) : null,
+                                    ),
+                                    const SizedBox(width: 5),
+                                    StudioBtn(
+                                      key: const Key('library_page_last'),
+                                      p: p,
+                                      label: '尾页',
+                                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                                      onTap: safePage < totalPages - 1 ? () => setState(() => _pageIndex = totalPages - 1) : null,
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ],
                         ],
                       ),
                     ),
@@ -885,7 +948,7 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                                     ],
                                   ),
                                 const SizedBox(height: 10),
-                                // ★ 卡牌生命周期管理行：归档 + 删除（运行中强制禁止；全部二次确认） ★
+                                // ★ 卡牌生命周期管理行：归档 + 重命名 + 删除（归档/删除运行中禁止且二次确认） ★
                                 Row(
                                   children: [
                                     Expanded(
@@ -899,7 +962,7 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                                             p: p,
                                             label: selIsArch ? '📦 已归档' : '📦 归档',
                                             variant: (selIsRunning || selIsArch) ? 'default' : 'gold',
-                                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
                                             onTap: (selIsRunning || selIsArch)
                                                 ? null
                                                 : () => _confirmStrategyAction(
@@ -918,14 +981,28 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
                                     const SizedBox(width: 8),
                                     Expanded(
                                       child: Tooltip(
-                                        message: selIsRunning ? '运行中的策略需先暂停才能删除' : '从运行中心永久删除这份策略',
+                                        message: '给这张策略卡修改一个方便辨认的名字',
+                                        child: StudioBtn(
+                                          key: const Key('strategy_rename_btn'),
+                                          p: p,
+                                          label: '✎ 重命名',
+                                          variant: 'cta',
+                                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+                                          onTap: () => _openRenameStrategyDialog(context, p, s, selected),
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Tooltip(
+                                        message: selIsRunning ? '运行中的策略需先暂停才能删除' : '从我的交易策略库永久删除这份策略',
                                         child: Opacity(
                                           opacity: selIsRunning ? 0.44 : 1.0,
                                           child: StudioBtn(
                                             p: p,
                                             label: '🗑 删除',
                                             variant: selIsRunning ? 'default' : 'coral',
-                                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
                                             onTap: selIsRunning
                                                 ? null
                                                 : () => _confirmStrategyAction(
@@ -1740,7 +1817,10 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
             ? (p.isDark ? const Color(0xFFD8B4FE) : p.violet)
             : (emerald ? p.emerald : p.textPrimary));
     return InkWell(
-      onTap: () => setState(() => _filter = key),
+      onTap: () => setState(() {
+        _filter = key;
+        _pageIndex = 0;
+      }),
       borderRadius: BorderRadius.circular(8),
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 8.5, vertical: 4.5),
@@ -1817,6 +1897,107 @@ class _StrategyLibraryPageState extends State<StrategyLibraryPage> {
         ],
       ),
     );
+  }
+
+  void _openRenameStrategyDialog(
+    BuildContext context,
+    StudioPalette p,
+    StudioStore s,
+    JsonMap card,
+  ) {
+    final id = '${card['id'] ?? ''}';
+    final oldName = '${card['name'] ?? ''}'.trim();
+    final ctrl = TextEditingController(text: oldName);
+    String? errMsg;
+    bool saving = false;
+
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setS) {
+          Future<void> submit() async {
+            final next = ctrl.text.trim();
+            if (next.isEmpty) {
+              setS(() => errMsg = '策略名称不能为空');
+              return;
+            }
+            if (next.length > 60) {
+              setS(() => errMsg = '策略名称最多 60 个字符');
+              return;
+            }
+            if (next == oldName) {
+              Navigator.pop(ctx);
+              return;
+            }
+            setS(() {
+              saving = true;
+              errMsg = null;
+            });
+            final ok = await s.renameStrategy(id, next);
+            if (!ctx.mounted) return;
+            if (ok) {
+              Navigator.pop(ctx);
+            } else {
+              setS(() {
+                saving = false;
+                errMsg = '保存失败，请检查名称后重试';
+              });
+            }
+          }
+
+          return AlertDialog(
+            backgroundColor: p.surface,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(14),
+              side: BorderSide(color: p.borderStrong),
+            ),
+            title: Text(
+              '重命名策略卡',
+              style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w800, color: p.textPrimary),
+            ),
+            content: SizedBox(
+              width: 400,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  TextField(
+                    key: const Key('strategy_rename_input'),
+                    controller: ctrl,
+                    autofocus: true,
+                    maxLength: 60,
+                    onSubmitted: (_) {
+                      if (!saving) submit();
+                    },
+                    style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: p.textPrimary),
+                    decoration: InputDecoration(
+                      hintText: '输入新的策略名称（1~60 字）',
+                      hintStyle: TextStyle(fontSize: 12.5, color: p.textMuted),
+                      filled: true,
+                      fillColor: p.input,
+                      errorText: errMsg,
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(9)),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: saving ? null : () => Navigator.pop(ctx),
+                child: const Text('取消'),
+              ),
+              FilledButton(
+                key: const Key('strategy_rename_confirm_btn'),
+                onPressed: saving ? null : submit,
+                child: Text(saving ? '保存中…' : '确认重命名'),
+              ),
+            ],
+          );
+        },
+      ),
+    ).whenComplete(ctrl.dispose);
   }
 
   void _confirmStrategyAction(

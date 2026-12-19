@@ -149,6 +149,70 @@ pub(super) async fn delete_strategy(
 }
 
 #[derive(Deserialize)]
+pub(super) struct RenameStrategyReq {
+    name: String,
+}
+
+pub(super) fn rename_strategy_in_db(
+    db: &mut Connection,
+    id: &str,
+    raw_name: &str,
+) -> Result<(StrategyCard, Vec<StrategyCard>), AppError> {
+    ensure_seeded(db)?;
+    let clean = raw_name.trim();
+    if clean.is_empty() {
+        return Err(AppError::bad("invalid_name", "策略名称不能为空"));
+    }
+    if clean.chars().count() > 60 {
+        return Err(AppError::bad("invalid_name", "策略名称最多 60 个字符"));
+    }
+    if clean.chars().any(char::is_control) {
+        return Err(AppError::bad(
+            "invalid_name",
+            "策略名称不能包含换行或控制字符",
+        ));
+    }
+    let raw: Option<String> = db
+        .query_row(
+            "SELECT body_json FROM strategy_cards WHERE id=?1",
+            params![id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|_| failure())?;
+    let raw = raw.ok_or_else(|| AppError::bad("not_found", "策略卡片不存在"))?;
+    let mut card: StrategyCard = serde_json::from_str(&raw).map_err(|_| failure())?;
+    card.name = clean.to_owned();
+    let updated = serde_json::to_string(&card).map_err(|_| failure())?;
+    db.execute(
+        "UPDATE strategy_cards SET body_json=?2 WHERE id=?1",
+        params![card.id, updated],
+    )
+    .map_err(|_| failure())?;
+    let cards = load_json_rows::<StrategyCard>(
+        db,
+        "SELECT body_json FROM strategy_cards ORDER BY created_at DESC, id ASC",
+    )?;
+    Ok((card, cards))
+}
+
+/// `POST /api/v2/strategies/{id}/rename`：重命名策略卡片并即时持久化至 SQLite。
+pub(super) async fn rename_strategy(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(req): Json<RenameStrategyReq>,
+) -> Result<Json<Value>, AppError> {
+    let (card, cards) = store_of(&state)
+        .run(move |db| rename_strategy_in_db(db, &id, &req.name))
+        .await?;
+    Ok(Json(json!({
+        "ok": true,
+        "strategy": card,
+        "strategies": cards
+    })))
+}
+
+#[derive(Deserialize)]
 pub(super) struct QuotaReq {
     quota: i64,
 }

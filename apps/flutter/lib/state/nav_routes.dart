@@ -62,7 +62,7 @@ const List<NavRouteSpec> studioNavRoutes = [
     navIndex: 8,
     routePath: '/community',
     hashPath: '#/community',
-    title: '社区共享策略',
+    title: '社区共享交易策略',
     stageGroup: '运行中心',
   ),
   NavRouteSpec(
