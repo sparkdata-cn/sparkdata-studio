@@ -224,9 +224,23 @@ class _JourneyAct4ConstitutionState extends State<JourneyAct4Constitution> {
     final blacklist = objects(c['blacklist']);
 
     void toggleSwitch(Map<String, dynamic> patch) {
-      final preview = <String, dynamic>{...c, ...patch};
+      final numPatch = <String, dynamic>{};
+      final ddRaw = double.tryParse(_ddCtrl.text.trim());
+      final slRaw = double.tryParse(_stopCtrl.text.trim());
+      final posRaw = double.tryParse(_posCapCtrl.text.trim());
+      if (ddRaw != null) numPatch['max_drawdown_limit_pct'] = -(ddRaw.abs().clamp(1.0, 60.0));
+      if (slRaw != null) numPatch['single_trade_stop_pct'] = -(slRaw.abs().clamp(1.0, 40.0));
+      if (posRaw != null) numPatch['single_position_cap_pct'] = posRaw.abs().clamp(5.0, 100.0);
+
+      final preview = <String, dynamic>{...c, ...numPatch, ...patch};
+      final savePayload = <String, dynamic>{...patch};
+      if (_numDirty) {
+        _numAutoSaveTimer?.cancel();
+        _numDirty = false;
+        savePayload.addAll(numPatch);
+      }
       setState(() => _activePresetId = _detectPresetFromConstitution(preview));
-      s.saveConstitution(patch, silentToast: true);
+      s.saveConstitution(savePayload, silentToast: true);
     }
 
     final switches = <({String key, String title, String sub, bool active, VoidCallback onTap})>[
