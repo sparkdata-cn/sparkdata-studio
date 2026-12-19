@@ -4,15 +4,15 @@
 
 [中文文档 (README.zh-CN.md)](./README.zh-CN.md) · [Community Recipes Guide](./docs/COMMUNITY_CARDS.md) · [QMT/Ptrade Checklist](./docs/qmt-ptrade-checklist.md) · [Contributing](./CONTRIBUTING.md) · [Security Policy](./SECURITY.md) · [SparkData Platform](https://spark-data.cn) · [API Reference](https://spark-data.cn/api-reference) · [Python SDK & Examples](https://github.com/sparkdata-cn/sparkdata-examples)
 
-## Workbench Preview (Warm Paper Light & Deep Space Dark)
+## Workbench Preview (Deep Space Dark Default · Warm Paper Light Optional)
 
-| Data Hub · 8 SparkData Modules & BYOD Mount | AI Strategy Workshop · Multi-Model & Lego DNA |
+| Overview · Paper Assets, Active Strategy Pulse & Stock Pool | Data Hub · 8 SparkData Modules & Local BYOD Mount |
 | :---: | :---: |
-| ![Data Hub (Light)](./docs/images/data-hub-light.png) | ![AI Strategy Lab (Dark)](./docs/images/ai-lab-dark.png) |
-| **Strategy Library · 5:7 Evidence-Sealed Cards** | **AI Strategy Workshop · Snake-Flow Verification Gates** |
-| ![Strategy Library (Light)](./docs/images/strategy-sss-light.png) | ![AI Strategy Arena (Dark)](./docs/images/ai-lab-arena-dark.png) |
-| **Overview · Market Regime & Unified Watchlist Pool** | **Deep Stock Research · Multi-Agent Objective Audit** |
-| ![Overview (Light)](./docs/images/overview-light.png) | ![Research Dept (Dark)](./docs/images/research-dark.png) |
+| ![Overview (Dark)](./docs/images/overview-dark.png) | ![Data Hub (Dark)](./docs/images/data-hub-dark.png) |
+| **Investment Research · AI Workstations & Objective Audit** | **Strategy Workshop · Red/Blue AI Desks & Multi-Mode Builder** |
+| ![Investment Research (Dark)](./docs/images/research-dark.png) | ![Strategy Workshop (Dark)](./docs/images/ai-lab-dark.png) |
+| **Strategy Workshop · 6-Gate Verification Flow & Report Card** | **Run Center · Strategy Library & Pre-Launch Data Preflight** |
+| ![Strategy Verification Gates (Dark)](./docs/images/ai-lab-arena-dark.png) | ![Run Center & Strategy Library (Dark)](./docs/images/strategy-library-dark.png) |
 
 ## Why SparkData Studio?
 
@@ -27,7 +27,7 @@ SparkData Studio combines a **single-binary Rust local engine** (`sparkdata-stud
 - **Evidence-Based 6-Tier Verification & Zero Silent Fallback**:
   - **Deterministic A-Share Matching (`ashare_rules` + `rust_decimal`)**: `Bar i-1` close signal -> `Bar i` open fill, T+1 settlement, 100-share board lots, full price-limit tiers (Main Board `10%`, ST/*ST `5%`, ChiNext `300/301` & STAR `688/689` `20%`, BSE `30%`), full ETF (`51/56/58/15/16`) stamp-duty exemption, and unified `244`-day annualization;
   - **60/20/20 Frozen Holdout & Server-Side Trial Ledger**: Long-sample backtests isolate Train (60%), Validation (20%), and Frozen Holdout OOS (20%), while SQLite tracks cumulative `strategy_trial_ledger` attempts per symbol/timeframe so repeated retries face honest Deflated Sharpe Ratio (DSR) penalties;
-  - **Zero Silent Degradation**: Missing Python runtimes, sandbox errors, or missing market data fail transparently with exact classification — synthetic demo bars cannot mint cards, and 30-day post-close shadow incubation advances strictly on real daily closes + real Python sandbox signals.
+  - **Zero Silent Degradation**: Missing Python runtimes, sandbox errors, or missing market data fail transparently with exact classification — synthetic demo bars cannot mint cards, and 30-day post-close paper incubation advances strictly on real daily closes + real Python sandbox signals.
 - **Broker CSV Behavioral Diagnosis -> Constitution Feedback Loop & Compliant L3 Scaffolds**:
   - Import offline broker delivery CSVs to diagnose 4 behavioral slippage sources (unplanned buys, chase slippage, premature exits, missed signals) and adopt 1-click **Constitution Revision Suggestions**;
   - **The Studio application itself never stores broker passwords, embeds live broker connections, or places live orders directly**. Exports auditable **QMT / miniQMT** and **Ptrade** scaffolds for users to review and run inside their own licensed broker terminals — locked by default to `REQUIRE_MANUAL_CONFIRM = True` (log-only), and compiled with `MAX_SINGLE_ORDER_YUAN` single-order notional caps, `MAX_DAILY_ORDERS` daily order-count caps, `BAN_ST` / `BLACKLIST_SYMBOLS` guards, `is_last_bar` debounce, and distinct `L1 / L2 (block new buys) / L3 (clear all)` circuit breakers.
