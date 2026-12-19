@@ -259,6 +259,18 @@ pub fn run_desktop(
     let webview_profile_dir = config.data_dir.join("webview_profile");
     let _ = fs::create_dir_all(&webview_profile_dir);
 
+    // 尊重用户上次保存的窗口模式偏好（首次默认全屏沉浸；若上次切为窗口化，冷启动直接窗口化打开）
+    let start_fullscreen = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .ok()
+        .map(|rt| {
+            rt.block_on(crate::studio_api::load_saved_window_fullscreen(
+                &config.data_runtime.store,
+            ))
+        })
+        .unwrap_or(true);
+
     let win_builder = WindowBuilder::new()
         .with_title(format!(
             "SparkData Studio v{} — 策略验真 · 量化闭环",
@@ -266,7 +278,11 @@ pub fn run_desktop(
         ))
         .with_inner_size(LogicalSize::new(1440.0, 920.0))
         .with_min_inner_size(LogicalSize::new(1120.0, 720.0))
-        .with_fullscreen(Some(Fullscreen::Borderless(None)))
+        .with_fullscreen(if start_fullscreen {
+            Some(Fullscreen::Borderless(None))
+        } else {
+            None
+        })
         .with_window_icon(build_brand_icon());
 
     let window = win_builder

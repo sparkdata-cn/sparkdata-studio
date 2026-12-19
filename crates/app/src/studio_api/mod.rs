@@ -750,6 +750,42 @@ fn load_unlocked_hub_modules(
     Ok(Some(codes))
 }
 
+fn load_user_disabled_hub_modules(db: &Connection) -> Result<Vec<String>, AppError> {
+    let val = get_kv(db, "user_disabled_hub_modules", json!([]))?;
+    let codes: Vec<String> = val
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str().map(str::to_owned))
+        .filter(|c| OFFICIAL_MODULE_CODES.contains(&c.as_str()))
+        .collect();
+    Ok(codes)
+}
+
+/// 根据最新实测已开通模块列表自动点亮所有未被用户显式手动停用的模块，
+/// 让 OAuth 登录、手动保存 API Key 或点击「一键测试」后立即可见完整账号权益。
+fn auto_enable_unlocked_modules_in_db(
+    db: &Connection,
+    unlocked_list: &[String],
+) -> Result<Vec<String>, AppError> {
+    let user_disabled = load_user_disabled_hub_modules(db)?;
+    let mut next_enabled: Vec<String> = OFFICIAL_MODULE_CODES
+        .iter()
+        .filter(|code| {
+            unlocked_list.iter().any(|u| u == **code) && !user_disabled.iter().any(|d| d == **code)
+        })
+        .map(|code| (*code).to_owned())
+        .collect();
+    if next_enabled.is_empty()
+        && unlocked_list.iter().any(|u| u == "basic")
+        && !user_disabled.iter().any(|d| d == "basic")
+    {
+        next_enabled.push("basic".into());
+    }
+    set_kv(db, "enabled_hub_modules", &json!(next_enabled))?;
+    Ok(next_enabled)
+}
+
 fn load_enabled_hub_modules(
     db: &Connection,
     market_configured: bool,
@@ -957,6 +993,10 @@ pub(crate) async fn reset_datasource_health_in_store(
         .run(move |db| {
             ensure_seeded(db)?;
             let _ = db.execute("DELETE FROM studio_kv WHERE key='unlocked_hub_modules'", []);
+            let _ = db.execute(
+                "DELETE FROM studio_kv WHERE key='user_disabled_hub_modules'",
+                [],
+            );
             set_kv(db, "enabled_hub_modules", &json!(["basic"]))?;
             let ts = now_iso();
             set_kv(
@@ -1548,6 +1588,19 @@ fn store_of(state: &AppState) -> std::sync::Arc<Store> {
     state.config.data_runtime.store.clone()
 }
 
+/// 读取持久化的窗体模式偏好（供原生桌面窗体冷启动直接按上次选择打开，默认全屏沉浸）。
+#[cfg(any(feature = "desktop-window", test))]
+pub(crate) async fn load_saved_window_fullscreen(store: &std::sync::Arc<Store>) -> bool {
+    store
+        .run(|db| {
+            let _ = ensure_seeded(db);
+            let prefs = get_kv(db, "preferences", json!({ "window_mode": "fullscreen" }))?;
+            Ok(prefs["window_mode"].as_str() != Some("windowed"))
+        })
+        .await
+        .unwrap_or(true)
+}
+
 async fn get_bootstrap(State(state): State<AppState>) -> Result<Json<Value>, AppError> {
     let (_, source) = crate::catalog_sync::cached_modules_snapshot();
     if source == "fallback_public_summary" {
@@ -1562,6 +1615,12 @@ async fn get_bootstrap(State(state): State<AppState>) -> Result<Json<Value>, App
     let webhook_view = state.webhook.public_view().await;
     if let Some(settings) = snap.get_mut("settings").and_then(Value::as_object_mut) {
         settings.insert("webhook".into(), webhook_view);
+    }
+    if let Some(obj) = snap.as_object_mut() {
+        obj.insert(
+            "native_window".into(),
+            json!(state.lifecycle.has_window_mode_hook()),
+        );
     }
     Ok(Json(snap))
 }
@@ -5979,6 +6038,70 @@ assert RiskGuard.clamp_weight(-13.0, 0.18, 0.25, '600036.SH') == 0.0\n",
         .await
         .unwrap_err();
         assert_eq!(err.code, "not_found");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn auto_enable_unlocked_modules_respects_user_disable_and_clears_on_key_reset() {
+        let (dir, state) = make_test_state();
+        let store = store_of(&state);
+        // 1) 刚切换新 Key / OAuth 登录后 reset，再探测到全部 8 个模块 → 必须自动全部点亮（8/8），零手动补点
+        reset_datasource_health_in_store(&store, true)
+            .await
+            .unwrap();
+        let all8: Vec<String> = OFFICIAL_MODULE_CODES
+            .iter()
+            .map(|c| (*c).to_owned())
+            .collect();
+        let enabled_after_unlock = store
+            .run({
+                let all8 = all8.clone();
+                move |db| {
+                    set_kv(db, "unlocked_hub_modules", &json!(all8))?;
+                    auto_enable_unlocked_modules_in_db(db, &all8)
+                }
+            })
+            .await
+            .unwrap();
+        assert_eq!(enabled_after_unlock.len(), 8);
+        assert_eq!(enabled_after_unlock, all8);
+
+        // 2) 用户显式手动关闭 intraday 后，再次探测全部 8 模块 → 尊重用户意愿保留 7/8，不把 intraday 强制复活
+        let enabled_after_disable = store
+            .run({
+                let all8 = all8.clone();
+                move |db| {
+                    set_kv(db, "user_disabled_hub_modules", &json!(["intraday"]))?;
+                    auto_enable_unlocked_modules_in_db(db, &all8)
+                }
+            })
+            .await
+            .unwrap();
+        assert_eq!(enabled_after_disable.len(), 7);
+        assert!(!enabled_after_disable.iter().any(|c| c == "intraday"));
+
+        // 3) 切换新凭据触发 reset_datasource_health_in_store → 自动清空 user_disabled_hub_modules，新账号再次全亮 8/8
+        reset_datasource_health_in_store(&store, true)
+            .await
+            .unwrap();
+        let enabled_after_reset = store
+            .run(move |db| {
+                set_kv(db, "unlocked_hub_modules", &json!(all8))?;
+                auto_enable_unlocked_modules_in_db(db, &all8)
+            })
+            .await
+            .unwrap();
+        assert_eq!(enabled_after_reset.len(), 8);
+
+        // 4) 窗口模式冷启动偏好读取验证（默认全屏；写入 windowed 后读出 false）
+        assert!(load_saved_window_fullscreen(&store).await);
+        let _ = post_system_window_mode(
+            State(state.clone()),
+            Json(WindowModeReq { fullscreen: false }),
+        )
+        .await
+        .unwrap();
+        assert!(!load_saved_window_fullscreen(&store).await);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

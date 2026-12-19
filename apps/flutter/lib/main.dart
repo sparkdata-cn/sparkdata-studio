@@ -61,6 +61,14 @@ class _SparkDataStudioAppState extends State<SparkDataStudioApp> {
           title: 'SparkData Studio — 策略验真 · 量化闭环',
           debugShowCheckedModeBanner: false,
           theme: buildStudioTheme(_store.isDark),
+          // 屏蔽 Windows RDP / 系统减动效开关对工作台核心运行态动效（呼吸神经云、运行中策略卡流光、高闪绿灯、蛇形光缆等）的误杀
+          builder: (context, child) {
+            final mq = MediaQuery.of(context);
+            return MediaQuery(
+              data: mq.copyWith(disableAnimations: false),
+              child: child ?? const SizedBox.shrink(),
+            );
+          },
           localizationsDelegates: const [
             GlobalMaterialLocalizations.delegate,
             GlobalWidgetsLocalizations.delegate,

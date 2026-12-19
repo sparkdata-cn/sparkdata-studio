@@ -115,6 +115,7 @@ class StudioStore extends ChangeNotifier {
   bool isDark = true; // 默认深空蓝：true = 深空暗夜深蓝；false = 暖纸浅色
   bool pnlIntl = false; // false = 红涨绿跌；true = 绿涨红跌
   bool isFullscreen = true; // 默认全屏沉浸启动，右上角可一键切窗口化
+  bool isNativeWindow = false; // true = 原生桌面窗体（Windows/macOS WebView），由后端原生窗体钩子直接控全屏/窗口化
   bool journeyActive = true; // 启动进入全屏庄重开场与消费旅程舞台
   bool journeyCompleted = false; // 是否已走完首次旅程（老用户启幕后默认「继续我的量化之旅」）
   bool journeyWalkingWizard = true; // true=按4步旅程顺序推进；false=主控台单页快改后一键返回
@@ -1044,25 +1045,33 @@ class StudioStore extends ChangeNotifier {
     await savePreferences();
   }
 
-  /// 全屏 / 窗口化一键切换（同时驱动浏览器 Fullscreen API 与原生桌面窗体钩子）。
+  /// 全屏 / 窗口化一键切换（原生桌面窗体仅走后端原生窗体钩子并自动落盘偏好，浏览器模式驱动 Fullscreen API 并落盘）。
   Future<void> toggleWindowMode() async {
     isFullscreen = !isFullscreen;
     notifyListeners();
-    if (isFullscreen) {
-      _sessionLease.requestBrowserFullscreen();
-    } else {
-      _sessionLease.exitBrowserFullscreen();
-    }
+    bool appliedNative = isNativeWindow;
     try {
-      await api.request('/api/v2/system/window-mode', method: 'POST', body: {
+      final res = await api.request('/api/v2/system/window-mode', method: 'POST', body: {
         'fullscreen': isFullscreen,
       });
+      if (res['applied_native'] == true) {
+        appliedNative = true;
+        isNativeWindow = true;
+      }
     } catch (_) {}
+    if (!appliedNative) {
+      if (isFullscreen) {
+        _sessionLease.requestBrowserFullscreen();
+      } else {
+        _sessionLease.exitBrowserFullscreen();
+      }
+      await savePreferences();
+    }
   }
 
-  /// 在用户点击启程手势时，如当前偏好全屏且浏览器尚未全屏，顺手拉起全屏沉浸体验。
+  /// 在用户点击启程手势时，如当前在浏览器模式且偏好全屏、尚未全屏，顺手拉起全屏沉浸体验。
   void enterFullscreenIfPreferred() {
-    if (isFullscreen && !_sessionLease.isBrowserFullscreen()) {
+    if (!isNativeWindow && isFullscreen && !_sessionLease.isBrowserFullscreen()) {
       _sessionLease.requestBrowserFullscreen();
     }
   }
@@ -1456,7 +1465,7 @@ class StudioStore extends ChangeNotifier {
       clientId,
       onWindowFocus: onAppWindowFocused,
       onFullscreenChange: (fs) {
-        if (isFullscreen != fs) {
+        if (!isNativeWindow && isFullscreen != fs) {
           isFullscreen = fs;
           notifyListeners();
         }
@@ -1502,6 +1511,9 @@ class StudioStore extends ChangeNotifier {
     final savedReport = Map<String, dynamic>.from(currentReport);
     final savedSyncedAt = researchSyncedAt;
 
+    if (data['native_window'] == true) {
+      isNativeWindow = true;
+    }
     if (data['auth'] is JsonMap) {
       authInfo = Map<String, dynamic>.from(data['auth'] as JsonMap);
     }
@@ -2097,7 +2109,19 @@ class StudioStore extends ChangeNotifier {
         failedHubModules = [];
         unawaited(refreshSymbolPoolQuotes(silent: true));
         await syncAllStatePreservingUi();
-        showToast('✓ 传输完成并转入静默待命（${syncObj['latency_ms'] ?? res['latency_ms']}ms · 采集 ${syncObj['live_rows'] ?? res['live_rows']} 条样本）');
+        final mods = objects(dataHub['modules']);
+        final totalCnt = mods.isEmpty ? 8 : mods.length;
+        final unlockedCnt = mods.where((m) => m['unlocked'] == true).length;
+        final enabledCnt = mods.where((m) => m['unlocked'] == true && m['enabled'] == true).length;
+        final totalOps = (dataHub['total_ops'] as num?)?.toInt() ?? 197;
+        final lat = syncObj['latency_ms'] ?? res['latency_ms'];
+        if (unlockedCnt >= totalCnt && totalCnt >= 8) {
+          showToast('✓ 连通测试通过：全部 $enabledCnt/$totalCnt 个数据模块（共 $totalOps 接口）已自动接通（${lat}ms）');
+        } else if (isMarketAuthenticated && unlockedCnt > 1) {
+          showToast('✓ 连通测试通过：已自动接通 $enabledCnt/$totalCnt 个已开通数据模块（${lat}ms）');
+        } else {
+          showToast('✓ 传输完成并转入静默待命（${lat}ms · 已通 $enabledCnt/$totalCnt 路 · 采集 ${syncObj['live_rows'] ?? res['live_rows']} 条样本）');
+        }
       }
     } catch (e) {
       dataHubState = 'fault';
@@ -3934,18 +3958,23 @@ class StudioStore extends ChangeNotifier {
       );
       await syncDataHub();
       await syncAllStatePreservingUi();
-      final unlockedCount = objects(dataHub['modules']).where((m) => m['unlocked'] == true).length;
-      final totalCount = objects(dataHub['modules']).length;
+      final mods = objects(dataHub['modules']);
+      final unlockedCount = mods.where((m) => m['unlocked'] == true).length;
+      final enabledCount = mods.where((m) => m['unlocked'] == true && m['enabled'] == true).length;
+      final totalCount = mods.isEmpty ? 8 : mods.length;
+      final totalOps = (dataHub['total_ops'] as num?)?.toInt() ?? 197;
       if (clearKey || trimmed.isEmpty) {
         if (isOAuthAuthenticated) {
-          showToast('已清除手动 API Key，当前已切回 SparkData 官网 OAuth 授权模式（已开通 $unlockedCount/$totalCount 个模块）');
+          showToast('已清除手动 API Key，当前已切回 SparkData 官网 OAuth 授权模式（已接通 $enabledCount/$totalCount 个模块）');
         } else if (isMarketAuthenticated) {
-          showToast('已清除手动 API Key，当前回退至环境变量 SPARKDATA_API_KEY（已开通 $unlockedCount/$totalCount 个模块）');
+          showToast('已清除手动 API Key，当前回退至环境变量 SPARKDATA_API_KEY（已接通 $enabledCount/$totalCount 个模块）');
         } else {
           showToast('已切回免 Key 公开预览模式（局部开通 1/8）');
         }
+      } else if (unlockedCount >= totalCount && totalCount >= 8) {
+        showToast('✓ SparkData 全维 API Key 已核验：全部 $enabledCount/$totalCount 个数据模块（共 $totalOps 接口）已自动接通（$secretStorageLabel）');
       } else {
-        showToast('✓ SparkData API Key 已核验保存（$secretStorageLabel · 已开通 $unlockedCount/$totalCount 个模块）');
+        showToast('✓ SparkData API Key 已核验：已自动接通 $enabledCount/$totalCount 个已开通模块（$secretStorageLabel）');
       }
     } catch (e) {
       showToast('$e');
@@ -4466,6 +4495,12 @@ class StudioStore extends ChangeNotifier {
         }
         if (res['data_hub'] is JsonMap) {
           dataHub = Map<String, dynamic>.from(res['data_hub'] as JsonMap);
+          final dsObj = dataHub['datasource_health'] is JsonMap
+              ? dataHub['datasource_health'] as JsonMap
+              : const <String, dynamic>{};
+          dataHubState = dsObj['status'] == 'red' ? 'fault' : 'idle';
+          dataHubError = dsObj['status'] == 'red' ? '${dsObj['detail'] ?? ''}' : '';
+          failedHubModules = const [];
         }
         marketConfigured = true;
         _bumpConfigRevision();

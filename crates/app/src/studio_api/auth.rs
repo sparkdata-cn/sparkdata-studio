@@ -101,14 +101,47 @@ pub(super) async fn get_oauth_poll(
             state.invalidate_shared_caches();
             let store = store_of(&state);
             let _ = reset_datasource_health_in_store(&store, true).await;
-            let data_hub = run_data_hub_sync_core(&state, 8).await.ok();
+            let data_hub = run_data_hub_sync_core(&state, 10).await.ok();
             let _ = refresh_symbol_pool_quotes_core(&state).await;
             let _ = state.lifecycle.trigger_window_focus();
+            let (unlocked_cnt, enabled_cnt, total_ops) = data_hub
+                .as_ref()
+                .map(|hub| {
+                    let mods = hub["modules"].as_array();
+                    let u = mods
+                        .into_iter()
+                        .flatten()
+                        .filter(|m| m["unlocked"].as_bool() == Some(true))
+                        .count();
+                    let e = mods
+                        .into_iter()
+                        .flatten()
+                        .filter(|m| {
+                            m["unlocked"].as_bool() == Some(true)
+                                && m["enabled"].as_bool() == Some(true)
+                        })
+                        .count();
+                    let ops = hub["total_ops"].as_u64().unwrap_or(197);
+                    (u, e, ops)
+                })
+                .unwrap_or((1, 1, 197));
+            let msg = if unlocked_cnt >= 8 {
+                format!(
+                    "SparkData 全维账号授权成功！已自动接通全部 {enabled_cnt}/8 个数据模块（共 {total_ops} 个接口）"
+                )
+            } else if unlocked_cnt > 1 {
+                format!(
+                    "SparkData 账号授权成功！已自动接通 {enabled_cnt}/8 个已开通数据模块，其余可按需接通"
+                )
+            } else {
+                "SparkData 免费账号授权成功，已自动接通全市场基础行情（1/8），其余深度模块可按需接通"
+                    .to_owned()
+            };
             Ok(Json(json!({
                 "status": "approved",
                 "auth": auth,
                 "data_hub": data_hub,
-                "message": "SparkData 账号授权成功，已自动同步全部已开通模块权限",
+                "message": msg,
             })))
         }
         DevicePollResult::Denied { message } => Ok(Json(json!({
@@ -191,7 +224,7 @@ pub(super) async fn post_refresh_entitlements(
     crate::data_gateway::clear_scope_cache(&state.config).await;
     state.invalidate_shared_caches();
 
-    let mut data_hub = run_data_hub_sync_core(&state, 8).await?;
+    let mut data_hub = run_data_hub_sync_core(&state, 10).await?;
     let mut target_unlocked = false;
     let mut auto_enabled = false;
 
@@ -212,6 +245,9 @@ pub(super) async fn post_refresh_entitlements(
             let updated_hub = store_of(&state)
                 .run(move |db| {
                     ensure_seeded(db)?;
+                    let mut disabled = load_user_disabled_hub_modules(db)?;
+                    disabled.retain(|c| c != &code_owned);
+                    set_kv(db, "user_disabled_hub_modules", &json!(disabled))?;
                     let mut list = load_enabled_hub_modules(db, market_cfg)?;
                     if !list.iter().any(|c| c == &code_owned) {
                         list.push(code_owned);

@@ -1540,6 +1540,104 @@ void main() {
     expect(labDesks[0].occupied, isTrue);
     expect(labDesks[1].occupied, isFalse);
   });
+
+  testWidgets('v0.21.1 regression: RDP disableAnimations bypass, native window mode, and 8/8 Data Hub auto-light', (tester) async {
+    tester.view.physicalSize = const Size(1440, 960);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final mockApi = _MockWindowAndHubApi();
+    final store = StudioStore(api: mockApi);
+    store.loading = false;
+    store.journeyActive = false;
+    store.journeyCompleted = true;
+    store.activeNav = 0;
+    store.isNativeWindow = true;
+    store.isFullscreen = true;
+    store.marketConfigured = true;
+    store.authInfo = {
+      'mode': 'oauth',
+      'authenticated': true,
+      'oauth_connected': true,
+    };
+    store.strategies = [
+      {
+        'id': 'run_1',
+        'name': '沪深300 超卖均值回踩',
+        'status': 'ACTIVE',
+        'tier': 'S',
+        'quota': 15,
+      },
+    ];
+    store.dataHub = {
+      'total_ops': 197,
+      'sync': {'tested': true, 'latency_ms': 42, 'state': 'idle', 'live_online': true},
+      'datasource_health': {
+        'status': 'green',
+        'tested': true,
+        'unlocked_count': 8,
+        'total_modules': 8,
+        'label': '全部权限已开通 (8/8)',
+      },
+      'modules': [
+        {'code': 'basic', 'name': '基础行情', 'ops': 27, 'unlocked': true, 'enabled': true},
+        {'code': 'financial', 'name': '财务与基本面', 'ops': 41, 'unlocked': true, 'enabled': true},
+        {'code': 'index_sector', 'name': '指数与板块', 'ops': 35, 'unlocked': true, 'enabled': true},
+        {'code': 'capital', 'name': '资金与交易', 'ops': 14, 'unlocked': true, 'enabled': true},
+        {'code': 'valuation', 'name': '估值与因子', 'ops': 12, 'unlocked': true, 'enabled': true},
+        {'code': 'fund', 'name': '基金与 ETF', 'ops': 50, 'unlocked': true, 'enabled': true},
+        {'code': 'research', 'name': '一致预期与评级', 'ops': 10, 'unlocked': true, 'enabled': true},
+        {'code': 'intraday', 'name': '日内分时行情', 'ops': 8, 'unlocked': true, 'enabled': true},
+      ],
+    };
+
+    // 1) 模拟 Windows RDP 注入系统级 disableAnimations=true，验证 SparkDataStudioApp 内强制恢复动效
+    await tester.pumpWidget(
+      MediaQuery(
+        data: const MediaQueryData(size: Size(1440, 960), disableAnimations: true),
+        child: SparkDataStudioApp(store: store),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 120));
+    final overviewCardElem = tester.element(find.byKey(const Key('overview_running_engine_card')));
+    expect(MediaQuery.maybeDisableAnimationsOf(overviewCardElem), isFalse);
+
+    // 2) 原生窗体下切换窗口化会调用 /api/v2/system/window-mode 并保持 isNativeWindow = true
+    await store.toggleWindowMode();
+    expect(store.isFullscreen, isFalse);
+    expect(mockApi.windowModeCalls, 1);
+    expect(mockApi.lastWindowFullscreen, isFalse);
+
+    // 3) 数据采集数据枢纽：8/8 全通时立即展示「✦ 全维权限已激活」与「全部 8/8 路实时畅通」
+    store.selectNav(1);
+    await tester.pump(const Duration(milliseconds: 120));
+    expect(find.textContaining('✦ 全维权限已激活'), findsOneWidget);
+    expect(find.textContaining('全部 8/8 路实时畅通'), findsOneWidget);
+
+    // 4) 若用户手动暂停某个已开通模块（unlocked=true, enabled=false），卡片显示「开启」而非「接通」
+    final pausedMods = List<JsonMap>.from(store.dataHub['modules'] as List);
+    pausedMods[7] = {...pausedMods[7], 'enabled': false};
+    store.dataHub = {...store.dataHub, 'modules': pausedMods};
+    store.notifyListeners();
+    await tester.pump(const Duration(milliseconds: 120));
+    expect(find.descendant(of: find.byKey(const Key('act3_connect_btn_intraday')), matching: find.text('开启')), findsOneWidget);
+  });
+}
+
+class _MockWindowAndHubApi extends Api {
+  int windowModeCalls = 0;
+  bool? lastWindowFullscreen;
+
+  @override
+  Future<JsonMap> request(String path, {String method = 'GET', Object? body}) async {
+    if (path == '/api/v2/system/window-mode' && method == 'POST') {
+      windowModeCalls += 1;
+      lastWindowFullscreen = body is JsonMap ? body['fullscreen'] == true : null;
+      return {'ok': true, 'fullscreen': lastWindowFullscreen ?? true, 'applied_native': true};
+    }
+    return {'ok': true};
+  }
 }
 
 class _MockLibraryRenameApi extends Api {

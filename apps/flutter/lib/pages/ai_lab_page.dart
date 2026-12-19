@@ -1086,7 +1086,7 @@ def generate_weights(universe_bars, params):
                                   alignment: Alignment.centerRight,
                                   child: InkWell(
                                     onTap: () => setState(() => _dnaMode = 'prompt'),
-                                    child: Text('切去「打字提要求」自己改 ›', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.brandAccent)),
+                                    child: Text('切去「给AI说要求」自己改 ›', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.brandAccent)),
                                   ),
                                 ),
                               ],
@@ -1908,7 +1908,7 @@ def generate_weights(universe_bars, params):
                               onSprintUpgrade: () {
                                 final nextTier = '${btTierReport['next_tier'] ?? ''}'.trim();
                                 if (nextTier == '👑 王冠 SSS') {
-                                  s.showToast('当前回测已达 SSS 传说上限！前往策略资产库启动满 30 交易日孵化即可加冕王冠 SSS');
+                                  s.showToast('当前回测已达 SSS 传说上限！前往运行中心启动满 30 交易日孵化即可加冕王冠 SSS');
                                   return;
                                 }
                                 final hint = '${btTierReport['upgrade_prompt_hint'] ?? ''}'.trim();

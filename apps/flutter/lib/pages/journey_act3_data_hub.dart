@@ -137,7 +137,9 @@ class _JourneyAct3DataHubState extends State<JourneyAct3DataHub> with SingleTick
     if (isFault) return 'failed';
     final unlocked = m['unlocked'] == true;
     final enabled = m['enabled'] == true;
-    return (unlocked && enabled) ? 'passed' : 'failed';
+    if (unlocked && enabled) return 'passed';
+    if (unlocked && !enabled) return 'paused';
+    return 'failed';
   }
 
   @override
@@ -704,6 +706,11 @@ class _JourneyAct3DataHubState extends State<JourneyAct3DataHub> with SingleTick
         borderColor = const Color(0x8838BDF8);
         bgColor = const Color(0x240EA5E9);
         textColor = const Color(0xFFE0F2FE);
+      case 'paused':
+        dotColor = const Color(0xFFF59E0B);
+        borderColor = const Color(0x6638BDF8);
+        bgColor = const Color(0x66111B2E);
+        textColor = const Color(0xFFCBD5E1);
       default:
         dotColor = const Color(0xFFD97706);
         borderColor = const Color(0x5AD97706);
@@ -833,7 +840,7 @@ class _JourneyAct3DataHubState extends State<JourneyAct3DataHub> with SingleTick
                     border: Border.all(color: const Color(0x8838BDF8)),
                   ),
                   child: Text(
-                    '接通',
+                    unlocked ? '开启' : '接通',
                     style: TextStyle(fontSize: compact ? 10.8 : 12.2, fontWeight: FontWeight.w800, color: const Color(0xFFBAE6FD)),
                   ),
                 ),
@@ -929,14 +936,21 @@ class _JourneyAct3DataHubState extends State<JourneyAct3DataHub> with SingleTick
       'testing' => const Color(0x8838BDF8),
       _ => const Color(0x5AD97706),
     };
-    final modeLabel = s.isMarketAuthenticated ? 'SparkData 已授权账号' : '免账号免费试用';
+    final isFullAccess = s.isMarketAuthenticated && isTested && passedCount >= 8;
+    final modeLabel = isFullAccess
+        ? '✦ 全维权限已激活'
+        : (s.isMarketAuthenticated
+            ? (isTested && passedCount > 1 ? 'SparkData 订阅账号' : 'SparkData 已授权账号')
+            : '免账号免费试用');
     final line2 = isTesting
         ? '正在逐路验证 8 条行情光缆…'
         : (!isTested
             ? '静默待测 · 点左上角「一键测试」验证'
             : (hubVisualState == 'failed'
                 ? '连接或权限异常 · 本机快照缓存保护中'
-                : '已通 $passedCount/8 路真实数据${latencyMs > 0 ? ' · 响应 ${latencyMs}ms' : ''}'));
+                : (isFullAccess
+                    ? '全部 8/8 路实时畅通${latencyMs > 0 ? ' · 响应 ${latencyMs}ms' : ''}'
+                    : '已通 $passedCount/8 路真实数据${latencyMs > 0 ? ' · 响应 ${latencyMs}ms' : ''}')));
     final byodCount = (s.byodStatus['symbol_count'] as num?)?.toInt() ?? objects(s.byodStatus['items']).length;
 
     return AnimatedContainer(
@@ -1277,6 +1291,17 @@ class _Act3GlassTubeAndChamberPainter extends CustomPainter {
           broken: false,
           muted: false,
         );
+      } else if (st == 'paused') {
+        // 已开通但用户手动暂停：柔和青灰静默玻璃管（非红灯故障）
+        _drawGlassTube(
+          canvas,
+          path,
+          const Color(0xFF64748B),
+          0.0,
+          flowing: false,
+          broken: false,
+          muted: true,
+        );
       } else if (st == 'failed') {
         _drawGlassTube(
           canvas,
@@ -1304,6 +1329,7 @@ class _Act3GlassTubeAndChamberPainter extends CustomPainter {
       final capColor = switch (st) {
         'passed' => const Color(0xFF34D399),
         'failed' => const Color(0xFFFB7185),
+        'paused' => const Color(0xFF64748B),
         'testing' => const Color(0xFF38BDF8),
         _ => const Color(0xFFD97706),
       };

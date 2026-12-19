@@ -78,6 +78,13 @@ impl LifecycleController {
         }
     }
 
+    pub fn has_window_mode_hook(&self) -> bool {
+        self.window_mode_hook
+            .lock()
+            .ok()
+            .is_some_and(|g| g.is_some())
+    }
+
     pub fn has_window_focus_hook(&self) -> bool {
         self.window_focus_hook
             .lock()
