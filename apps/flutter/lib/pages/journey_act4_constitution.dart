@@ -107,6 +107,8 @@ class _JourneyAct4ConstitutionState extends State<JourneyAct4Constitution> {
     required bool banLowLiq,
     required bool banLimitChase,
   }) {
+    _numAutoSaveTimer?.cancel();
+    _numDirty = false;
     setState(() {
       _ddCtrl.text = dd.toStringAsFixed(0);
       _stopCtrl.text = sl.toStringAsFixed(0);

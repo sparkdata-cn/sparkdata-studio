@@ -2404,7 +2404,7 @@ class StudioStore extends ChangeNotifier {
     }
     try {
       final res = await api.request(
-        '/api/v2/strategies/$id/rename',
+        '/api/v2/strategies/${Uri.encodeComponent(id)}/rename',
         method: 'POST',
         body: {'name': trimmed},
       );
