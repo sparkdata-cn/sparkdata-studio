@@ -1609,11 +1609,12 @@ void main() {
     expect(mockApi.windowModeCalls, 1);
     expect(mockApi.lastWindowFullscreen, isFalse);
 
-    // 3) 数据采集数据枢纽：8/8 全通时立即展示「✦ 全维权限已激活」与「全部 8/8 路实时畅通」
+    // 3) 数据采集数据枢纽：8/8 全通时立即展示「✦ 全维权限已激活」「全部 8/8 路实时畅通」与「通道就绪 · 按需采集」
     store.selectNav(1);
     await tester.pump(const Duration(milliseconds: 120));
     expect(find.textContaining('✦ 全维权限已激活'), findsOneWidget);
     expect(find.textContaining('全部 8/8 路实时畅通'), findsOneWidget);
+    expect(find.text('通道就绪 · 按需采集'), findsOneWidget);
 
     // 4) 若用户手动暂停某个已开通模块（unlocked=true, enabled=false），卡片显示「开启」而非「接通」
     final pausedMods = List<JsonMap>.from(store.dataHub['modules'] as List);

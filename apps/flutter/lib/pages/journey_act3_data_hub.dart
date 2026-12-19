@@ -1002,6 +1002,19 @@ class _JourneyAct3DataHubState extends State<JourneyAct3DataHub> with SingleTick
                   : (hubVisualState == 'passed' ? const Color(0xFFA7F3D0) : const Color(0xFFFDE68A)),
             ),
           ),
+          if (hubVisualState == 'passed') ...[
+            SizedBox(height: compact ? 1.5 : 2.5),
+            Text(
+              '通道就绪 · 按需采集',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: compact ? 10.6 : 11.6,
+                fontWeight: FontWeight.w600,
+                color: const Color(0xFF94A3B8),
+              ),
+            ),
+          ],
         ],
       ),
     );
