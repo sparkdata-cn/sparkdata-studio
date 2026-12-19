@@ -6,6 +6,7 @@ import 'package:sparkdata_studio/pages/journey_act2_manual_lab.dart';
 import 'package:sparkdata_studio/state/nav_routes.dart';
 import 'package:sparkdata_studio/state/studio_store.dart';
 import 'package:sparkdata_studio/theme/studio_theme.dart';
+import 'package:sparkdata_studio/widgets/ai_staff_status.dart';
 import 'package:sparkdata_studio/widgets/share_card_exporter.dart';
 import 'package:sparkdata_studio/widgets/strategy_lego_compiler.dart';
 import 'package:sparkdata_studio/widgets/studio_charts.dart';
@@ -1453,6 +1454,91 @@ void main() {
     await tester.tap(find.byKey(const Key('research_receipt_close_btn')));
     await tester.pump(const Duration(milliseconds: 150));
     expect(find.byKey(const Key('research_completed_receipt_bar')), findsNothing);
+  });
+
+  testWidgets('Act2 Kimi+GLM horizontal dock drag, Act4 risk preset active highlight, and workstation desk+chair cards across Research & Lab',
+      (tester) async {
+    tester.view.physicalSize = const Size(1440, 920);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final mockApi = _MockConstitutionApi();
+    final store = StudioStore(api: mockApi);
+    store.loading = false;
+    store.journeyActive = true;
+    store.journeyStage = 2;
+    store.collabMode = 'ai_full';
+    store.providers = [
+      {'id': 'deepseek', 'name': 'deepseek-reasoner', 'model_id': 'deepseek-reasoner', 'base_url': 'https://api.deepseek.com/v1', 'enabled': true, 'test_status': 'untested'},
+      {'id': 'qwen', 'name': 'qwen-max', 'model_id': 'qwen-max', 'base_url': 'https://dashscope.aliyuncs.com/compatible-mode/v1', 'enabled': true, 'test_status': 'passed'},
+      {'id': 'kimi', 'name': 'moonshot-v1-128k', 'model_id': 'moonshot-v1-128k', 'base_url': 'https://api.moonshot.cn/v1', 'enabled': true, 'test_status': 'untested'},
+      {'id': 'glm', 'name': 'glm-4-plus', 'model_id': 'glm-4-plus', 'base_url': 'https://open.bigmodel.cn/api/paas/v4', 'enabled': true, 'test_status': 'untested'},
+      {'id': 'extra1', 'name': 'gemini-2.5-pro', 'model_id': 'gemini-2.5-pro', 'base_url': 'https://generativelanguage.googleapis.com/v1beta/openai', 'enabled': true, 'test_status': 'untested'},
+      {'id': 'extra2', 'name': 'qwen2.5-coder:14b', 'model_id': 'qwen2.5-coder:14b', 'base_url': 'http://127.0.0.1:11434/v1', 'enabled': true, 'test_status': 'untested'},
+    ];
+    store.roleRoutes = {'orch_mode': 'dual', 'writer': 'qwen-max', 'reviewer': '', 'optimizer': ''};
+    store.researchExperts = [
+      {'id': 'e_tech', 'name': '走势看盘员', 'model': 'qwen-max', 'enabled': true, 'required_module': 'basic'},
+      {'id': 'e_fin', 'name': '财报体检排雷员', 'model': '', 'enabled': true, 'required_module': 'financial'},
+    ];
+
+    await tester.pumpWidget(SparkDataStudioApp(store: store));
+    await tester.pump(const Duration(milliseconds: 200));
+
+    // 1. 第 2 幕包含 Kimi 与 GLM 卡片，且顶部模型卡池带可见横向滚动条并支持鼠标横向拖拽
+    expect(find.byKey(const Key('act2_model_dock_scrollbar')), findsOneWidget);
+    expect(find.byKey(const Key('act2_model_dock_scrollview')), findsOneWidget);
+    expect(find.text('moonshot-v1-128k'), findsOneWidget);
+    expect(find.text('glm-4-plus'), findsOneWidget);
+    await tester.drag(find.byKey(const Key('act2_model_dock_scrollview')), const Offset(-420, 0));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('qwen2.5-coder:14b'), findsOneWidget);
+
+    // 2. 第 4 幕 3 个风险偏好预设点击后立即呈现明确高亮（选中带 check_circle 图标）
+    store.setJourneyStage(4);
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(
+      find.descendant(of: find.byKey(const Key('act4_preset_balanced')), matching: find.byIcon(Icons.check_circle_rounded)),
+      findsOneWidget,
+    );
+    await tester.tap(find.byKey(const Key('act4_preset_conservative')));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(
+      find.descendant(of: find.byKey(const Key('act4_preset_conservative')), matching: find.byIcon(Icons.check_circle_rounded)),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: find.byKey(const Key('act4_preset_balanced')), matching: find.byIcon(Icons.check_circle_rounded)),
+      findsNothing,
+    );
+    await tester.tap(find.byKey(const Key('act4_preset_aggressive')));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(
+      find.descendant(of: find.byKey(const Key('act4_preset_aggressive')), matching: find.byIcon(Icons.check_circle_rounded)),
+      findsOneWidget,
+    );
+
+    // 3. 投资研究与策略工坊均采用电脑桌椅工位图示，且清晰区分有 AI 员工入座 vs 空工位
+    store.roleRoutes = {'orch_mode': 'dual', 'writer': 'qwen-max', 'reviewer': '', 'optimizer': ''};
+    store.researchExperts = [
+      {'id': 'e_tech', 'name': '走势看盘员', 'model': 'qwen-max', 'enabled': true, 'required_module': 'basic'},
+      {'id': 'e_fin', 'name': '财报体检排雷员', 'model': '', 'enabled': true, 'required_module': 'financial'},
+    ];
+    store.journeyCompleted = true;
+    store.journeyActive = false;
+    store.selectNav(6);
+    await tester.pump(const Duration(milliseconds: 500));
+    final researchDesks = tester.widgetList<AiWorkstationDeskIcon>(find.byType(AiWorkstationDeskIcon)).toList();
+    expect(researchDesks.length, 2);
+    expect(researchDesks[0].occupied, isTrue);
+    expect(researchDesks[1].occupied, isFalse);
+
+    store.selectNav(2);
+    await tester.pump(const Duration(milliseconds: 500));
+    final labDesks = tester.widgetList<AiWorkstationDeskIcon>(find.byType(AiWorkstationDeskIcon)).toList();
+    expect(labDesks.length, 2);
+    expect(labDesks[0].occupied, isTrue);
+    expect(labDesks[1].occupied, isFalse);
   });
 }
 

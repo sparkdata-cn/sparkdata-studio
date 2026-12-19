@@ -2802,7 +2802,7 @@ def generate_weights(universe_bars, params):
                         final isPinging =
                             st != null && st.providerId.isNotEmpty && s.pingingProviderIds.contains(st.providerId);
                         return ConstrainedBox(
-                          constraints: const BoxConstraints(minWidth: 210, maxWidth: 280),
+                          constraints: const BoxConstraints(minWidth: 230, maxWidth: 300),
                           child: AiStationCard(
                             p: p,
                             roleName: slot.role,

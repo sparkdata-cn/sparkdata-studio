@@ -887,7 +887,7 @@ class StudioStore extends ChangeNotifier {
       if (label.isNotEmpty) set.add(label);
     }
     if (set.isEmpty) {
-      set.addAll(const ['deepseek-reasoner', 'qwen-max']);
+      set.addAll(const ['deepseek-reasoner', 'qwen-max', 'moonshot-v1-128k', 'glm-4-plus']);
     }
     return set.toList();
   }

@@ -340,10 +340,10 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
                   );
                 }
 
-                // <= 5 个工位且单卡可用宽度 >= 145px 时整行均分铺满，彻底消除右侧裁切；更多工位或超窄屏自动平稳横滚
+                // <= 5 个工位且单卡可用宽度 >= 165px 时整行均分铺满，彻底消除右侧裁切；更多工位或超窄屏自动平稳横滚
                 final canFitEvenly = experts.isNotEmpty &&
                     experts.length <= 5 &&
-                    (constraints.maxWidth - (experts.length - 1) * 8) / experts.length >= 145;
+                    (constraints.maxWidth - (experts.length - 1) * 8) / experts.length >= 165;
                 if (canFitEvenly) {
                   return Row(
                     children: [
@@ -392,7 +392,7 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
                               for (int i = 0; i < experts.length; i++) ...[
                                 if (i > 0) const SizedBox(width: 8),
                                 ConstrainedBox(
-                                  constraints: const BoxConstraints(minWidth: 162, maxWidth: 220),
+                                  constraints: const BoxConstraints(minWidth: 184, maxWidth: 236),
                                   child: buildCard(experts[i]),
                                 ),
                               ],

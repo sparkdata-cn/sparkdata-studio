@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import '../api.dart';
 import '../state/studio_store.dart';
@@ -36,6 +37,7 @@ class JourneyAct2AiDesk extends StatefulWidget {
 }
 
 class _JourneyAct2AiDeskState extends State<JourneyAct2AiDesk> {
+  final ScrollController _dockScrollCtrl = ScrollController();
   JsonMap? _draggingProvider;
   String? _justSnappedSlotKey;
   Timer? _snapFlashTimer;
@@ -52,6 +54,7 @@ class _JourneyAct2AiDeskState extends State<JourneyAct2AiDesk> {
   @override
   void dispose() {
     _snapFlashTimer?.cancel();
+    _dockScrollCtrl.dispose();
     super.dispose();
   }
 
@@ -257,20 +260,52 @@ class _JourneyAct2AiDeskState extends State<JourneyAct2AiDesk> {
                           ),
                           const SizedBox(height: 8),
                           SizedBox(
-                            height: 94,
-                            child: SingleChildScrollView(
-                              scrollDirection: Axis.horizontal,
-                              child: Row(
-                                children: [
-                                  for (int i = 0; i < providers.length; i++) ...[
-                                    if (i > 0) const SizedBox(width: 14),
-                                    _buildDraggableModelCard(s, providers[i]),
-                                  ],
-                                  for (int k = 0; k < addSlotsCount; k++) ...[
-                                    if (providers.isNotEmpty || k > 0) const SizedBox(width: 14),
-                                    _buildAddModelSlot(s, primary: k == 0),
-                                  ],
-                                ],
+                            height: 106,
+                            child: Listener(
+                              onPointerSignal: (event) {
+                                if (event is PointerScrollEvent && _dockScrollCtrl.hasClients) {
+                                  final delta = event.scrollDelta.dy != 0 ? event.scrollDelta.dy : event.scrollDelta.dx;
+                                  final target = (_dockScrollCtrl.offset + delta).clamp(
+                                    _dockScrollCtrl.position.minScrollExtent,
+                                    _dockScrollCtrl.position.maxScrollExtent,
+                                  );
+                                  _dockScrollCtrl.jumpTo(target);
+                                }
+                              },
+                              child: ScrollConfiguration(
+                                behavior: ScrollConfiguration.of(context).copyWith(
+                                  dragDevices: const {
+                                    PointerDeviceKind.touch,
+                                    PointerDeviceKind.mouse,
+                                    PointerDeviceKind.trackpad,
+                                  },
+                                ),
+                                child: Scrollbar(
+                                  key: const Key('act2_model_dock_scrollbar'),
+                                  controller: _dockScrollCtrl,
+                                  thumbVisibility: true,
+                                  interactive: true,
+                                  thickness: 5.5,
+                                  radius: const Radius.circular(99),
+                                  child: SingleChildScrollView(
+                                    key: const Key('act2_model_dock_scrollview'),
+                                    controller: _dockScrollCtrl,
+                                    scrollDirection: Axis.horizontal,
+                                    padding: const EdgeInsets.only(bottom: 11),
+                                    child: Row(
+                                      children: [
+                                        for (int i = 0; i < providers.length; i++) ...[
+                                          if (i > 0) const SizedBox(width: 14),
+                                          _buildDraggableModelCard(s, providers[i]),
+                                        ],
+                                        for (int k = 0; k < addSlotsCount; k++) ...[
+                                          if (providers.isNotEmpty || k > 0) const SizedBox(width: 14),
+                                          _buildAddModelSlot(s, primary: k == 0),
+                                        ],
+                                      ],
+                                    ),
+                                  ),
+                                ),
                               ),
                             ),
                           ),
@@ -472,6 +507,7 @@ class _JourneyAct2AiDeskState extends State<JourneyAct2AiDesk> {
 
     return Draggable<JsonMap>(
       data: pr,
+      affinity: Axis.vertical,
       dragAnchorStrategy: pointerDragAnchorStrategy,
       onDragStarted: () => setState(() => _draggingProvider = pr),
       onDragEnd: (_) {

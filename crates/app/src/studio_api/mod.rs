@@ -64,6 +64,7 @@ pub fn ensure_seeded(db: &mut Connection) -> Result<(), AppError> {
         migrate_v6_seed_tiers_if_needed(db)?;
         migrate_v7_builtin_examples_if_needed(db)?;
         migrate_v8_capital_1m_and_public_pool_if_needed(db)?;
+        migrate_v9_kimi_glm_providers_if_needed(db)?;
         return Ok(());
     }
 
@@ -199,6 +200,7 @@ pub fn ensure_seeded(db: &mut Connection) -> Result<(), AppError> {
         ("seeded_v6_tiers", json!(true).to_string()),
         ("seeded_v7_examples", json!(true).to_string()),
         ("seeded_v8_capital_1m_pool", json!(true).to_string()),
+        ("seeded_v9_kimi_glm_providers", json!(true).to_string()),
     ];
     for (k, v) in kv_defaults {
         db.execute(
@@ -354,6 +356,61 @@ fn migrate_v8_capital_1m_and_public_pool_if_needed(db: &mut Connection) -> Resul
         set_kv(db, "shadow_cash_yuan", &json!(1_000_000.0))?;
     }
     set_kv(db, "seeded_v8_capital_1m_pool", &json!(true))?;
+    Ok(())
+}
+
+/// 幂等平滑迁移旧本地库：为旧版仅有 DeepSeek/Qwen 的本地库补齐 Kimi（moonshot-v1-128k）与智谱 GLM（glm-4-plus）默认模型卡，
+/// 绝不覆盖用户既有模型配置，也不超过 8 张上限；若用户日后主动删除则永不复活。
+fn migrate_v9_kimi_glm_providers_if_needed(db: &mut Connection) -> Result<(), AppError> {
+    let done: Option<String> = db
+        .query_row(
+            "SELECT value_json FROM studio_kv WHERE key='seeded_v9_kimi_glm_providers'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|_| failure())?;
+    if done.is_some() {
+        return Ok(());
+    }
+    let existing: Vec<LlmProvider> = load_json_rows(
+        db,
+        "SELECT body_json FROM llm_providers ORDER BY sort_order ASC, id ASC",
+    )?;
+    let mut current_count = existing.len();
+    let mut next_order: i64 = db
+        .query_row(
+            "SELECT COALESCE(MAX(sort_order), 0) + 1 FROM llm_providers",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(existing.len() as i64 + 1);
+    for prov in default_llm_providers()
+        .into_iter()
+        .filter(|p| matches!(p.id.as_str(), "kimi" | "glm"))
+    {
+        if current_count >= MAX_LLM_PROVIDERS {
+            break;
+        }
+        let already = existing.iter().any(|e| {
+            e.id.eq_ignore_ascii_case(&prov.id)
+                || e.model_id.eq_ignore_ascii_case(&prov.model_id)
+                || e.base_url
+                    .trim_end_matches('/')
+                    .eq_ignore_ascii_case(prov.base_url.trim_end_matches('/'))
+        });
+        if !already {
+            let body = serde_json::to_string(&prov).map_err(|_| failure())?;
+            db.execute(
+                "INSERT OR IGNORE INTO llm_providers(id,body_json,sort_order) VALUES(?1,?2,?3)",
+                params![prov.id, body, next_order],
+            )
+            .map_err(|_| failure())?;
+            current_count += 1;
+            next_order += 1;
+        }
+    }
+    set_kv(db, "seeded_v9_kimi_glm_providers", &json!(true))?;
     Ok(())
 }
 
@@ -2618,7 +2675,7 @@ def generate_weights(universe_bars, params):
     async fn provider_crud_enforces_1_to_8_bounds_and_resets_defaults() {
         let dir = std::env::temp_dir().join(format!("sd_prov_bounds_{}", Uuid::new_v4().simple()));
         let store = Store::open(&dir).expect("open store");
-        // 默认 2 张卡（deepseek-reasoner / qwen-max），支持全部删除并自动清空已指派工位
+        // 默认 4 张卡（deepseek-reasoner / qwen-max / moonshot-v1-128k / glm-4-plus），支持全部删除并自动清空已指派工位
         let (list, routes, deleted) = store
             .run(|db| {
                 ensure_seeded(db)?;
@@ -2633,26 +2690,60 @@ def generate_weights(universe_bars, params):
                     }),
                 )?;
                 let _ = delete_provider_in_db(db, "deepseek")?;
+                let _ = delete_provider_in_db(db, "kimi")?;
+                let _ = delete_provider_in_db(db, "glm")?;
                 delete_provider_in_db(db, "qwen")
             })
             .await
-            .expect("delete both defaults");
+            .expect("delete all defaults");
         assert_eq!(deleted, "qwen-max");
         assert!(list.is_empty());
         assert_eq!(routes["writer"], "");
         assert_eq!(routes["reviewer"], "");
 
-        // 一键恢复默认应恢复 2 张内置模型卡
+        // 一键恢复默认应恢复 4 张内置模型卡（DeepSeek / Qwen / Kimi / GLM）
         let (restored, restored_routes) = store
             .run(reset_providers_in_db)
             .await
             .expect("reset providers");
-        assert_eq!(restored.len(), 2);
+        assert_eq!(restored.len(), 4);
         assert_eq!(restored[0].id, "deepseek");
         assert_eq!(restored[0].name, "deepseek-reasoner");
         assert_eq!(restored[1].id, "qwen");
         assert_eq!(restored[1].name, "qwen-max");
+        assert_eq!(restored[2].id, "kimi");
+        assert_eq!(restored[2].name, "moonshot-v1-128k");
+        assert_eq!(restored[3].id, "glm");
+        assert_eq!(restored[3].name, "glm-4-plus");
         assert!(restored_routes["writer"].as_str().is_some());
+
+        // 幂等验证：旧库删掉 kimi/glm 并抹去 v9 标记后，重新 ensure_seeded 自动补齐且删后永不复活
+        store
+            .run(|db| {
+                let _ = delete_provider_in_db(db, "kimi")?;
+                let _ = delete_provider_in_db(db, "glm")?;
+                db.execute(
+                    "DELETE FROM studio_kv WHERE key='seeded_v9_kimi_glm_providers'",
+                    [],
+                )
+                .map_err(|_| failure())?;
+                ensure_seeded(db)?;
+                let migrated = load_json_rows::<LlmProvider>(
+                    db,
+                    "SELECT body_json FROM llm_providers ORDER BY sort_order ASC, id ASC",
+                )?;
+                assert_eq!(migrated.len(), 4);
+                let _ = delete_provider_in_db(db, "kimi")?;
+                ensure_seeded(db)?;
+                let after_del = load_json_rows::<LlmProvider>(
+                    db,
+                    "SELECT body_json FROM llm_providers ORDER BY sort_order ASC, id ASC",
+                )?;
+                assert_eq!(after_del.len(), 3);
+                Ok(())
+            })
+            .await
+            .expect("v9 kimi/glm migration is idempotent");
     }
 
     #[tokio::test]

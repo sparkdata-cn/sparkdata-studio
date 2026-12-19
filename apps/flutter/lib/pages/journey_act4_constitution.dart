@@ -43,6 +43,7 @@ class _JourneyAct4ConstitutionState extends State<JourneyAct4Constitution> {
   bool _addingBlacklist = false;
   Timer? _numAutoSaveTimer;
   bool _numDirty = false;
+  String? _activePresetId;
 
   @override
   void initState() {
@@ -57,6 +58,34 @@ class _JourneyAct4ConstitutionState extends State<JourneyAct4Constitution> {
     _posCapCtrl = TextEditingController(
       text: ((c['single_position_cap_pct'] as num?)?.toDouble() ?? 25.0).toStringAsFixed(0),
     );
+    _activePresetId = _detectPresetFromConstitution(c);
+  }
+
+  String? _detectPresetFromConstitution(JsonMap c) {
+    final dd = ((c['max_drawdown_limit_pct'] as num?)?.toDouble() ?? -12.0).abs().round();
+    final sl = ((c['single_trade_stop_pct'] as num?)?.toDouble() ?? -6.0).abs().round();
+    final cap = ((c['single_position_cap_pct'] as num?)?.toDouble() ?? 25.0).abs().round();
+    final banSt = (c['ban_st'] ?? c['forbid_st']) != false;
+    final banSubNew = c['ban_new_ipo_days'] is num
+        ? (c['ban_new_ipo_days'] as num) > 0
+        : (c['forbid_sub_new_60d'] != false);
+    final banBse = (c['ban_bse'] ?? c['forbid_bse'] ?? c['forbid_beijing']) == true;
+    final banStar = (c['ban_star'] ?? c['forbid_star']) == true;
+    final banChinext = (c['ban_chinext'] ?? c['forbid_chinext']) == true;
+    final banPenny = (c['ban_penny_stock'] ?? c['forbid_penny_stock']) == true;
+    final banLowLiq = (c['ban_low_liquidity'] ?? c['forbid_low_liquidity']) == true;
+    final banLimitChase = (c['ban_limit_chase'] ?? c['forbid_limit_chase']) != false;
+
+    if (dd == 8 && sl == 5 && cap == 20 && banSt && banSubNew && banBse && banStar && banChinext && banPenny && banLowLiq && banLimitChase) {
+      return 'conservative';
+    }
+    if (dd == 12 && sl == 6 && cap == 25 && banSt && banSubNew && !banBse && !banStar && !banChinext && !banPenny && !banLowLiq && banLimitChase) {
+      return 'balanced';
+    }
+    if (dd == 18 && sl == 9 && cap == 35 && banSt && !banSubNew && !banBse && !banStar && !banChinext && !banPenny && !banLowLiq && !banLimitChase) {
+      return 'aggressive';
+    }
+    return null;
   }
 
   @override
@@ -74,6 +103,9 @@ class _JourneyAct4ConstitutionState extends State<JourneyAct4Constitution> {
 
   void _scheduleNumAutoSave() {
     _numDirty = true;
+    if (_activePresetId != null) {
+      setState(() => _activePresetId = null);
+    }
     _numAutoSaveTimer?.cancel();
     _numAutoSaveTimer = Timer(const Duration(milliseconds: 450), _flushNumAutoSave);
   }
@@ -110,6 +142,7 @@ class _JourneyAct4ConstitutionState extends State<JourneyAct4Constitution> {
     _numAutoSaveTimer?.cancel();
     _numDirty = false;
     setState(() {
+      _activePresetId = gearId;
       _ddCtrl.text = dd.toStringAsFixed(0);
       _stopCtrl.text = sl.toStringAsFixed(0);
       _posCapCtrl.text = cap.toStringAsFixed(0);
@@ -190,65 +223,68 @@ class _JourneyAct4ConstitutionState extends State<JourneyAct4Constitution> {
 
     final blacklist = objects(c['blacklist']);
 
+    void toggleSwitch(Map<String, dynamic> patch) {
+      final preview = <String, dynamic>{...c, ...patch};
+      setState(() => _activePresetId = _detectPresetFromConstitution(preview));
+      s.saveConstitution(patch, silentToast: true);
+    }
+
     final switches = <({String key, String title, String sub, bool active, VoidCallback onTap})>[
       (
         key: 'sw_st',
         title: '不买 ST 退市风险股',
         sub: '排除 *ST / ST 暴雷风险票',
         active: banSt,
-        onTap: () => s.saveConstitution({'ban_st': !banSt, 'forbid_st': !banSt}, silentToast: true),
+        onTap: () => toggleSwitch({'ban_st': !banSt, 'forbid_st': !banSt}),
       ),
       (
         key: 'sw_subnew',
         title: '不买上市不满 60 天新股',
         sub: '躲开次新股剧烈涨跌波动',
         active: banSubNew,
-        onTap: () => s.saveConstitution(
-          {'ban_new_ipo_days': !banSubNew ? 60 : 0, 'forbid_sub_new_60d': !banSubNew},
-          silentToast: true,
-        ),
+        onTap: () => toggleSwitch({'ban_new_ipo_days': !banSubNew ? 60 : 0, 'forbid_sub_new_60d': !banSubNew}),
       ),
       (
         key: 'sw_bse',
         title: '不买北交所股票',
         sub: '避开 ±30% 高波动板块',
         active: banBse,
-        onTap: () => s.saveConstitution({'ban_bse': !banBse, 'forbid_bse': !banBse}, silentToast: true),
+        onTap: () => toggleSwitch({'ban_bse': !banBse, 'forbid_bse': !banBse}),
       ),
       (
         key: 'sw_star',
         title: '不买科创板（688 开头）',
         sub: '没开科创权限一键屏蔽',
         active: banStar,
-        onTap: () => s.saveConstitution({'ban_star': !banStar}, silentToast: true),
+        onTap: () => toggleSwitch({'ban_star': !banStar}),
       ),
       (
         key: 'sw_chinext',
         title: '不买创业板（300 开头）',
         sub: '按自己交易权限过滤双创',
         active: banChinext,
-        onTap: () => s.saveConstitution({'ban_chinext': !banChinext}, silentToast: true),
+        onTap: () => toggleSwitch({'ban_chinext': !banChinext}),
       ),
       (
         key: 'sw_penny',
         title: '不买 2 元以下低价股',
         sub: '远离面值退市高危区间',
         active: banPenny,
-        onTap: () => s.saveConstitution({'ban_penny_stock': !banPenny}, silentToast: true),
+        onTap: () => toggleSwitch({'ban_penny_stock': !banPenny}),
       ),
       (
         key: 'sw_lowliq',
         title: '不买冷门小成交股',
         sub: '过滤日均成交低于 5000 万',
         active: banLowLiq,
-        onTap: () => s.saveConstitution({'ban_low_liquidity': !banLowLiq}, silentToast: true),
+        onTap: () => toggleSwitch({'ban_low_liquidity': !banLowLiq}),
       ),
       (
         key: 'sw_limit',
         title: '不追涨停 / 不接跌停',
         sub: '拒绝极端情绪盲目追杀',
         active: banLimitChase,
-        onTap: () => s.saveConstitution({'ban_limit_chase': !banLimitChase}, silentToast: true),
+        onTap: () => toggleSwitch({'ban_limit_chase': !banLimitChase}),
       ),
     ];
 
@@ -373,8 +409,13 @@ class _JourneyAct4ConstitutionState extends State<JourneyAct4Constitution> {
                                 spacing: 8,
                                 children: [
                                   _presetBtn(
-                                    '🛡 保守稳健',
-                                    () => _applyRiskPreset(
+                                    gearId: 'conservative',
+                                    label: '🛡 保守稳健',
+                                    active: _activePresetId == 'conservative',
+                                    grad: const [Color(0xFF059669), Color(0xFF0D9488)],
+                                    borderCol: const Color(0xCC6EE7B7),
+                                    glowCol: const Color(0x5510B981),
+                                    onTap: () => _applyRiskPreset(
                                       s,
                                       gearId: 'conservative',
                                       dd: 8,
@@ -391,8 +432,13 @@ class _JourneyAct4ConstitutionState extends State<JourneyAct4Constitution> {
                                     ),
                                   ),
                                   _presetBtn(
-                                    '⚖ 均衡标准（推荐）',
-                                    () => _applyRiskPreset(
+                                    gearId: 'balanced',
+                                    label: '⚖ 均衡标准（推荐）',
+                                    active: _activePresetId == 'balanced',
+                                    grad: const [Color(0xFF2563EB), Color(0xFF0284C7)],
+                                    borderCol: const Color(0xCC7DD3FC),
+                                    glowCol: const Color(0x5538BDF8),
+                                    onTap: () => _applyRiskPreset(
                                       s,
                                       gearId: 'balanced',
                                       dd: 12,
@@ -409,8 +455,13 @@ class _JourneyAct4ConstitutionState extends State<JourneyAct4Constitution> {
                                     ),
                                   ),
                                   _presetBtn(
-                                    '⚡ 积极进取',
-                                    () => _applyRiskPreset(
+                                    gearId: 'aggressive',
+                                    label: '⚡ 积极进取',
+                                    active: _activePresetId == 'aggressive',
+                                    grad: const [Color(0xFFD97706), Color(0xFFEA580C)],
+                                    borderCol: const Color(0xCCFCD34D),
+                                    glowCol: const Color(0x55F59E0B),
+                                    onTap: () => _applyRiskPreset(
                                       s,
                                       gearId: 'aggressive',
                                       dd: 18,
@@ -682,20 +733,56 @@ class _JourneyAct4ConstitutionState extends State<JourneyAct4Constitution> {
     );
   }
 
-  Widget _presetBtn(String label, VoidCallback onTap) {
+  Widget _presetBtn({
+    required String gearId,
+    required String label,
+    required bool active,
+    required List<Color> grad,
+    required Color borderCol,
+    required Color glowCol,
+    required VoidCallback onTap,
+  }) {
     return InkWell(
+      key: Key('act4_preset_$gearId'),
       onTap: onTap,
-      borderRadius: BorderRadius.circular(8),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7.5),
+      borderRadius: BorderRadius.circular(9),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 170),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
         decoration: BoxDecoration(
-          color: const Color(0x1AFFFFFF),
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: const Color(0x3694A3B8)),
+          gradient: active
+              ? LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: grad,
+                )
+              : null,
+          color: active ? null : const Color(0x16FFFFFF),
+          borderRadius: BorderRadius.circular(9),
+          border: Border.all(
+            color: active ? borderCol : const Color(0x3694A3B8),
+            width: active ? 1.4 : 1.0,
+          ),
+          boxShadow: active
+              ? [BoxShadow(color: glowCol, blurRadius: 12, offset: const Offset(0, 2))]
+              : null,
         ),
-        child: Text(
-          label,
-          style: const TextStyle(fontSize: 13.8, fontWeight: FontWeight.w700, color: Color(0xFFE2E8F0)),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (active) ...[
+              const Icon(Icons.check_circle_rounded, size: 15, color: Colors.white),
+              const SizedBox(width: 5),
+            ],
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 13.8,
+                fontWeight: active ? FontWeight.w900 : FontWeight.w700,
+                color: active ? Colors.white : const Color(0xFFCBD5E1),
+              ),
+            ),
+          ],
         ),
       ),
     );
