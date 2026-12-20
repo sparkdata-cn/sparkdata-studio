@@ -497,6 +497,7 @@ pub(super) fn advance_card_incubation_with_bars_tagged_at(
     )
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn advance_card_incubation_with_profile_at(
     card: &mut StrategyCard,
@@ -509,6 +510,35 @@ pub(super) fn advance_card_incubation_with_profile_at(
     profile: &MarketProfile,
     symbol_hint: &str,
     name_hint: &str,
+) -> (u32, bool, String) {
+    advance_card_incubation_with_profile_and_capital_at(
+        card,
+        bars,
+        signals,
+        data_source,
+        signal_engine,
+        wall_bj_date,
+        max_closed_date,
+        profile,
+        symbol_hint,
+        name_hint,
+        1_000_000.0,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn advance_card_incubation_with_profile_and_capital_at(
+    card: &mut StrategyCard,
+    bars: &[DailyBar],
+    signals: &[f64],
+    data_source: &str,
+    signal_engine: &str,
+    wall_bj_date: &str,
+    max_closed_date: &str,
+    profile: &MarketProfile,
+    symbol_hint: &str,
+    name_hint: &str,
+    account_capital_yuan: f64,
 ) -> (u32, bool, String) {
     if card.status != "ACTIVE" {
         return (0, false, "仅运行中（ACTIVE）策略可累计盘后真实孵化".into());
@@ -631,10 +661,15 @@ pub(super) fn advance_card_incubation_with_profile_at(
         desired_w
     };
 
-    // 按真实 MarketProfile 计提佣金（含最低 5 元按策略配额本金折算）、过户费、场内 ETF 免印花税与双边滑点
+    // 按真实 MarketProfile 计提佣金（含最低 5 元按用户配置本金与策略配额折算）、过户费、场内 ETF 免印花税与双边滑点
     let delta_w = w - prev_w;
     let turnover_cost = if delta_w.abs() > 1e-6 {
-        let alloc_cap = (1_000_000.0 * (card.quota.max(10) as f64 / 100.0)).max(50_000.0);
+        let base_cap = if account_capital_yuan.is_finite() && account_capital_yuan >= 10_000.0 {
+            account_capital_yuan
+        } else {
+            1_000_000.0
+        };
+        let alloc_cap = (base_cap * (card.quota.max(10) as f64 / 100.0)).max(5_000.0);
         let trade_notional = delta_w.abs() * alloc_cap;
         let comm_rate = (profile.commission_bps / 10_000.0).max(0.0);
         let comm_yuan = (trade_notional * comm_rate).max(profile.min_commission_yuan.max(0.0));
@@ -674,6 +709,7 @@ pub(super) fn advance_card_incubation_with_profile_at(
         nav: next_nav,
         data_source: data_source.to_owned(),
         signal_engine: signal_engine.to_owned(),
+        constituent_weights: std::collections::BTreeMap::new(),
     });
     if card.incubation_log.len() > 30 {
         let drain_n = card.incubation_log.len() - 30;
@@ -728,6 +764,356 @@ pub(super) fn advance_card_incubation_with_profile_at(
     (1, newly_crowned, msg)
 }
 
+/// 多标的组合 30 日真实盘后孵化推进引擎：
+/// - 保持全部反作弊红线（ACTIVE、禁 synthetic_demo、单自然日最多 1 步、全成分股禁未来 K 线、单步推进）；
+/// - 逐成分股按真实 A 股/ETF 板块规则检查 `suspended` 停牌、一字涨停（禁止加仓）与一字跌停（禁止减仓），
+///   被冻结成分股严格锁为上日持仓权重且不透支未释放现金；
+/// - 逐成分股按真实 `MarketProfile`（含用户配置本金折算最低 5 元佣金、过户费、场内 ETF 免印花税、双边滑点）核算净收益。
+#[allow(clippy::too_many_arguments)]
+pub(super) fn advance_portfolio_card_incubation_with_profile_at(
+    card: &mut StrategyCard,
+    aligned: &[(String, Vec<DailyBar>)],
+    weights_seq: &[std::collections::BTreeMap<String, f64>],
+    data_source: &str,
+    signal_engine: &str,
+    wall_bj_date: &str,
+    max_closed_date: &str,
+    profile: &MarketProfile,
+    account_capital_yuan: f64,
+) -> (u32, bool, String) {
+    if card.status != "ACTIVE" {
+        return (0, false, "仅运行中（ACTIVE）策略可累计盘后真实孵化".into());
+    }
+    if data_source == "synthetic_demo" {
+        let err = "离线合成演示行情严禁推进 30 日实证孵化".to_owned();
+        card.incubation_last_error = err.clone();
+        return (0, false, err);
+    }
+    let common_len = aligned.first().map(|(_, b)| b.len()).unwrap_or(0);
+    if aligned.is_empty() || common_len < 2 || aligned.iter().any(|(_, b)| b.len() != common_len) {
+        return (
+            0,
+            false,
+            "组合行情样本不足 2 个共同交易日，暂无法完成盘后结算".into(),
+        );
+    }
+    if !wall_bj_date.is_empty() && card.incubation_last_wall_date == wall_bj_date {
+        return (
+            0,
+            false,
+            format!(
+                "今日（{wall_bj_date}）已完成 1 次盘后孵化结算，单自然日最多推进 1 个真实收盘交易日"
+            ),
+        );
+    }
+
+    // 校验所有成分股 K 线均不含超前/未来日期，防止任意成分股污染基准时间轴
+    if !max_closed_date.is_empty() {
+        for (_, ubars) in aligned {
+            for b in ubars {
+                if let Some(ymd) = normalize_strict_bar_ymd(&b.date)
+                    && ymd > max_closed_date
+                {
+                    let err = format!(
+                        "检测到晚于当前已收盘基准日（{max_closed_date}）的超前/未来行情日期 {ymd}，已拦截孵化结算"
+                    );
+                    card.incubation_last_error = err.clone();
+                    return (0, false, err);
+                }
+            }
+        }
+    }
+
+    let base_bars = &aligned[0].1;
+    let mut valid_closed_indices: Vec<(usize, String)> = Vec::new();
+    for (i, b) in base_bars.iter().enumerate() {
+        let Some(ymd) = normalize_strict_bar_ymd(&b.date) else {
+            continue;
+        };
+        if i >= 1 {
+            valid_closed_indices.push((i, ymd.to_owned()));
+        }
+    }
+
+    let last_settled = card.incubation_last_date.clone();
+    let next_target: Option<(usize, String)> = if last_settled.is_empty() {
+        valid_closed_indices.last().cloned()
+    } else {
+        let last_ymd = normalize_strict_bar_ymd(&last_settled).unwrap_or(last_settled.as_str());
+        valid_closed_indices
+            .into_iter()
+            .rfind(|(_, ymd)| ymd.as_str() > last_ymd)
+    };
+
+    let Some((idx, settle_ymd)) = next_target else {
+        return (
+            0,
+            false,
+            format!(
+                "最近收盘日已是 {}，下一交易日收盘后可继续推进真实孵化",
+                if last_settled.is_empty() {
+                    base_bars.last().map(|b| b.date.as_str()).unwrap_or("今日")
+                } else {
+                    last_settled.as_str()
+                }
+            ),
+        );
+    };
+
+    let any_valid_px = aligned
+        .iter()
+        .any(|(_, ubars)| ubars[idx - 1].close > 0.0 && ubars[idx].close > 0.0);
+    if !any_valid_px {
+        let err = "组合最新收盘行情价格异常（<= 0），已跳过本次结算".to_owned();
+        card.incubation_last_error = err.clone();
+        return (0, false, err);
+    }
+
+    card.incubation_last_error.clear();
+    let mut peak_nav = card
+        .incubation_log
+        .iter()
+        .map(|pt| pt.nav)
+        .fold(1.0_f64, f64::max)
+        .max(card.incubation_nav.max(1.0));
+    let was_crown = card.crown_verified;
+    let was_proven = card.proven_30d;
+
+    let normalize_wmap = |raw: Option<&std::collections::BTreeMap<String, f64>>| {
+        let mut out: std::collections::BTreeMap<String, f64> = std::collections::BTreeMap::new();
+        let mut sum = 0.0_f64;
+        if let Some(m) = raw {
+            for (usym, _) in aligned {
+                let v = m.get(usym).copied().unwrap_or(0.0);
+                if v.is_finite() && v > 0.0 {
+                    out.insert(usym.clone(), v);
+                    sum += v;
+                }
+            }
+        }
+        if sum > 1.0 {
+            for val in out.values_mut() {
+                *val /= sum;
+            }
+        }
+        out
+    };
+
+    // 昨日收盘目标权重决定今日调仓与涨跌（严格无未来函数）
+    let desired_map = normalize_wmap(weights_seq.get(idx - 1));
+    let prev_map: std::collections::BTreeMap<String, f64> =
+        if let Some(last_pt) = card.incubation_log.last() {
+            if !last_pt.constituent_weights.is_empty() {
+                last_pt.constituent_weights.clone()
+            } else if idx >= 2 {
+                normalize_wmap(weights_seq.get(idx - 2))
+            } else {
+                std::collections::BTreeMap::new()
+            }
+        } else {
+            std::collections::BTreeMap::new()
+        };
+
+    struct ConstituentExec {
+        symbol: String,
+        prev_w: f64,
+        actual_w: f64,
+        raw_ret: f64,
+        frozen: bool,
+        exempt_stamp_duty: bool,
+    }
+
+    let mut execs: Vec<ConstituentExec> = Vec::with_capacity(aligned.len());
+    for (usym, ubars) in aligned {
+        let prev_w = prev_map.get(usym).copied().unwrap_or(0.0).clamp(0.0, 1.0);
+        let des_w = desired_map
+            .get(usym)
+            .copied()
+            .unwrap_or(0.0)
+            .clamp(0.0, 1.0);
+        let prev_c = ubars[idx - 1].close;
+        let cur_c = ubars[idx].close;
+        let sec_rule = crate::ashare_rules::classify_ashare_security(usym, "");
+        if prev_c <= 0.0 || cur_c <= 0.0 {
+            execs.push(ConstituentExec {
+                symbol: usym.clone(),
+                prev_w,
+                actual_w: prev_w,
+                raw_ret: 0.0,
+                frozen: true,
+                exempt_stamp_duty: sec_rule.exempt_stamp_duty,
+            });
+            continue;
+        }
+        let limit_pct = crate::ashare_rules::resolve_effective_limit_pct(&sec_rule, profile);
+        let is_suspended = ubars[idx].suspended;
+        let raw_ret = if is_suspended {
+            0.0
+        } else {
+            cur_c / prev_c - 1.0
+        };
+        let hit_limit_up = !is_suspended && raw_ret >= limit_pct - 0.002;
+        let hit_limit_down = !is_suspended && raw_ret <= -(limit_pct - 0.002);
+        let frozen = is_suspended
+            || (des_w > prev_w + 1e-6 && hit_limit_up)
+            || (des_w < prev_w - 1e-6 && hit_limit_down);
+        let actual_w = if frozen { prev_w } else { des_w };
+        execs.push(ConstituentExec {
+            symbol: usym.clone(),
+            prev_w,
+            actual_w,
+            raw_ret,
+            frozen,
+            exempt_stamp_duty: sec_rule.exempt_stamp_duty,
+        });
+    }
+
+    // 若存在停牌或一字跌停卖不出的成分股导致总权重超 1.0，按剩余可用现金等比缩放可买成分股的加仓增量（严守现金守恒）
+    let total_tentative: f64 = execs.iter().map(|e| e.actual_w).sum();
+    if total_tentative > 1.0 + 1e-9 {
+        let base_sum: f64 = execs
+            .iter()
+            .map(|e| {
+                if e.frozen || e.actual_w <= e.prev_w {
+                    e.actual_w
+                } else {
+                    e.prev_w
+                }
+            })
+            .sum();
+        let buy_delta_sum: f64 = execs
+            .iter()
+            .filter(|e| !e.frozen && e.actual_w > e.prev_w)
+            .map(|e| e.actual_w - e.prev_w)
+            .sum();
+        let avail_room = (1.0 - base_sum).max(0.0);
+        if buy_delta_sum > 1e-9 {
+            let scale = (avail_room / buy_delta_sum).clamp(0.0, 1.0);
+            for e in &mut execs {
+                if !e.frozen && e.actual_w > e.prev_w {
+                    e.actual_w = e.prev_w + (e.actual_w - e.prev_w) * scale;
+                }
+            }
+        }
+    }
+
+    let base_cap = if account_capital_yuan.is_finite() && account_capital_yuan >= 10_000.0 {
+        account_capital_yuan
+    } else {
+        1_000_000.0
+    };
+    let alloc_cap = (base_cap * (card.quota.max(10) as f64 / 100.0)).max(5_000.0);
+    let comm_rate = (profile.commission_bps / 10_000.0).max(0.0);
+    let transfer_rate = (profile.transfer_fee_bps / 10_000.0).max(0.0);
+    let stamp_rate = (profile.sell_stamp_duty_bps / 10_000.0).max(0.0);
+    let slip_rate = profile.default_slippage_bps.clamp(0.0, 50.0) / 10_000.0;
+
+    let mut gross_port_ret = 0.0_f64;
+    let mut total_turnover_cost = 0.0_f64;
+    let mut total_actual_w = 0.0_f64;
+    let mut exec_weights: std::collections::BTreeMap<String, f64> =
+        std::collections::BTreeMap::new();
+
+    for e in &execs {
+        let delta_w = e.actual_w - e.prev_w;
+        if delta_w.abs() > 1e-6 {
+            let trade_notional = delta_w.abs() * alloc_cap;
+            let comm_yuan = (trade_notional * comm_rate).max(profile.min_commission_yuan.max(0.0));
+            let transfer_yuan = trade_notional * transfer_rate;
+            let stamp_yuan = if delta_w < 0.0 && !e.exempt_stamp_duty {
+                trade_notional * stamp_rate
+            } else {
+                0.0
+            };
+            let slip_yuan = trade_notional * slip_rate;
+            total_turnover_cost += (comm_yuan + transfer_yuan + stamp_yuan + slip_yuan) / alloc_cap;
+        }
+        gross_port_ret += e.actual_w * e.raw_ret;
+        total_actual_w += e.actual_w;
+        if e.actual_w > 1e-6 {
+            exec_weights.insert(e.symbol.clone(), (e.actual_w * 10000.0).round() / 10000.0);
+        }
+    }
+
+    let strat_ret = gross_port_ret - total_turnover_cost.clamp(0.0, 0.10);
+    let next_nav =
+        ((card.incubation_nav * (1.0 + strat_ret)).max(0.01) * 10000.0).round() / 10000.0;
+    card.incubation_nav = next_nav;
+    if next_nav > peak_nav {
+        peak_nav = next_nav;
+    }
+    let dd = ((next_nav / peak_nav - 1.0) * 100.0 * 100.0).round() / 100.0;
+    if dd < card.incubation_max_dd {
+        card.incubation_max_dd = dd;
+    }
+    card.incubation_days = card.incubation_days.saturating_add(1);
+    card.incubation_last_date = settle_ymd.clone();
+    if !wall_bj_date.is_empty() {
+        card.incubation_last_wall_date = wall_bj_date.to_owned();
+    }
+    card.incubation_log.push(IncubationPoint {
+        date: settle_ymd,
+        close: (next_nav * 100.0 * 100.0).round() / 100.0,
+        target_weight: (total_actual_w.clamp(0.0, 1.0) * 100.0).round() / 100.0,
+        daily_ret_pct: (strat_ret * 100.0 * 100.0).round() / 100.0,
+        nav: next_nav,
+        data_source: data_source.to_owned(),
+        signal_engine: signal_engine.to_owned(),
+        constituent_weights: exec_weights,
+    });
+    if card.incubation_log.len() > 30 {
+        let drain_n = card.incubation_log.len() - 30;
+        card.incubation_log.drain(0..drain_n);
+    }
+
+    let all_30_official = is_official_incubation_source(data_source)
+        && card.incubation_log.len() >= 30
+        && card
+            .incubation_log
+            .iter()
+            .rev()
+            .take(30)
+            .all(|pt| is_official_incubation_source(&pt.data_source));
+
+    if card.incubation_days >= 30 && card.incubation_max_dd >= -12.0 && all_30_official {
+        if card.tier == "SSS" {
+            card.crown_verified = true;
+            card.proven_30d = true;
+        } else if card.tier == "SS" || card.tier == "S" {
+            card.proven_30d = true;
+        }
+    }
+    let newly_crowned = !was_crown && card.crown_verified;
+    let newly_proven = !was_proven && card.proven_30d && !newly_crowned;
+    let byod_suffix = if !is_official_incubation_source(data_source)
+        || card
+            .incubation_log
+            .iter()
+            .any(|pt| !is_official_incubation_source(&pt.data_source))
+    {
+        "（含本地 BYOD 自备行情记录，仅作本地净值跟踪，不计入官方 30 日实证与王冠加冕）"
+    } else {
+        ""
+    };
+    let msg = if newly_crowned {
+        format!(
+            "👑 恭喜！「{}」已完成 {} 个官方真实交易日盘后试炼且回撤守住红线，正式加冕王冠 SSS！",
+            card.name, card.incubation_days
+        )
+    } else if newly_proven {
+        format!(
+            "🏅 恭喜！「{}」已完成 {} 个官方真实交易日盘后试炼且回撤守住红线，正式获得 30 日实证徽章！",
+            card.name, card.incubation_days
+        )
+    } else {
+        format!(
+            "✓ 已完成 {} 组合盘后真实结算（累计 {}/30 交易日 · 孵化净值 {:.4}）{}",
+            card.incubation_last_date, card.incubation_days, card.incubation_nav, byod_suffix
+        )
+    };
+    (1, newly_crowned, msg)
+}
+
 /// 零替身真实盘后孵化结算：
 /// 严禁回退 `synthetic_bars_for_symbol` 或 `generate_native_signals("dividend_defense", ...)`！
 /// 缺少真实日线或沙箱异常/未来函数失败时，诚实写入 `card.incubation_last_error` 且 `advanced = 0`（绝不推进天数、绝不加冕）。
@@ -757,10 +1143,24 @@ pub(super) async fn incubate_single_card_live(
 
     let pit_modules = crate::ashare_rules::detect_strategy_pit_modules(&card.code);
     let has_market_auth = state.config.has_market_auth();
-    let profile = store_of(state)
-        .run(|db| active_profile(db))
+    let (profile, account_capital_yuan) = store_of(state)
+        .run(|db| {
+            let prof = active_profile(db)?;
+            let constitution = load_constitution_in_db(db).unwrap_or_default();
+            let cap =
+                if constitution.capital_yuan.is_finite() && constitution.capital_yuan >= 10_000.0 {
+                    constitution.capital_yuan
+                } else {
+                    get_kv(db, "shadow_initial_capital_yuan", json!(1_000_000.0))
+                        .ok()
+                        .and_then(|v| v.as_f64())
+                        .filter(|v| v.is_finite() && *v >= 10_000.0)
+                        .unwrap_or(1_000_000.0)
+                };
+            Ok((prof, cap))
+        })
         .await
-        .unwrap_or_else(|_| default_market_profiles().remove(0));
+        .unwrap_or_else(|_| (default_market_profiles().remove(0), 1_000_000.0));
 
     if is_portfolio {
         let (_, mut universe_syms) = studio_export::resolve_strategy_bound_symbols(card);
@@ -823,75 +1223,17 @@ pub(super) async fn incubate_single_card_live(
             card.incubation_last_error = err.clone();
             return (0, false, err, eff_ds);
         };
-        // 将多标的每日组合加权涨跌折算为等效基准日线序列与总仓位序列，确保 T-1 -> T 盘后收益精确一致
-        let mut synth_bars: Vec<DailyBar> = Vec::with_capacity(common_len);
-        let mut total_weights: Vec<f64> = Vec::with_capacity(common_len);
-        let mut nav_px = 100.0_f64;
-        for t in 0..common_len {
-            let wmap = weights_seq.get(t);
-            let sum_w: f64 = wmap
-                .map(|m| {
-                    m.values()
-                        .copied()
-                        .filter(|v| v.is_finite() && *v > 0.0)
-                        .sum::<f64>()
-                })
-                .unwrap_or(0.0)
-                .clamp(0.0, 1.0);
-            total_weights.push(sum_w);
-            if t > 0 {
-                let prev_map = weights_seq.get(t - 1);
-                let prev_sum: f64 = prev_map
-                    .map(|m| {
-                        m.values()
-                            .copied()
-                            .filter(|v| v.is_finite() && *v > 0.0)
-                            .sum::<f64>()
-                    })
-                    .unwrap_or(0.0)
-                    .clamp(0.0, 1.0);
-                if prev_sum > 1e-6
-                    && let Some(pm) = prev_map
-                {
-                    let mut port_r = 0.0_f64;
-                    for (usym, ubars) in &aligned {
-                        let w = pm.get(usym).copied().unwrap_or(0.0).max(0.0);
-                        let p0 = ubars[t - 1].close;
-                        let p1 = ubars[t].close;
-                        if p0 > 0.0 && p1 > 0.0 {
-                            port_r += (w / prev_sum) * (p1 / p0 - 1.0);
-                        }
-                    }
-                    nav_px = (nav_px * (1.0 + port_r)).max(1.0);
-                }
-            }
-            let base_b = &aligned[0].1[t];
-            synth_bars.push(DailyBar {
-                date: base_b.date.clone(),
-                open: nav_px,
-                high: nav_px,
-                low: nav_px,
-                close: nav_px,
-                volume: base_b.volume,
-                suspended: false,
-                pe_ttm: None,
-                pb: None,
-                roe_pit: None,
-                rev_yoy_pit: None,
-            });
-        }
         let (wall_bj, max_closed) = beijing_incubation_clock();
-        let (adv, crowned, msg) = advance_card_incubation_with_profile_at(
+        let (adv, crowned, msg) = advance_portfolio_card_incubation_with_profile_at(
             card,
-            &synth_bars,
-            &total_weights,
+            &aligned,
+            &weights_seq,
             eff_ds,
             &py.signal_engine,
             &wall_bj,
             &max_closed,
             &profile,
-            &sym,
-            "",
+            account_capital_yuan,
         );
         return (adv, crowned, msg, eff_ds);
     }
@@ -929,7 +1271,7 @@ pub(super) async fn incubate_single_card_live(
     };
 
     let (wall_bj, max_closed) = beijing_incubation_clock();
-    let (adv, crowned, msg) = advance_card_incubation_with_profile_at(
+    let (adv, crowned, msg) = advance_card_incubation_with_profile_and_capital_at(
         card,
         &bars,
         &signals,
@@ -940,6 +1282,7 @@ pub(super) async fn incubate_single_card_live(
         &profile,
         &sym,
         "",
+        account_capital_yuan,
     );
     (adv, crowned, msg, data_source)
 }

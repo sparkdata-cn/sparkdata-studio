@@ -460,10 +460,10 @@ REQUIRE_MANUAL_CONFIRM = True  # 硬锁定：置于策略函数之后，默认�
 BLACKLIST_SYMBOLS = {py_blacklist}
 _SD_STATE_PATH = str(_SdPath(_sd_tempfile.gettempdir()) / {py_state_filename})
 
-def _load_guard_state(path: str = _SD_STATE_PATH) -> dict:
+def _load_guard_state(path=None) -> dict:
     """从本机临时目录加载持久化的峰值净值与当日报单计数；只读/受限云端终端优雅降级为内存态。"""
     try:
-        p = _SdPath(path)
+        p = _SdPath(_SD_STATE_PATH if path is None else path)
         if p.is_file():
             data = _sd_json.loads(p.read_text(encoding="utf-8"))
             if isinstance(data, dict):
@@ -472,10 +472,10 @@ def _load_guard_state(path: str = _SD_STATE_PATH) -> dict:
         print("[SparkData Studio RiskGuard] 状态文件读取降级为内存态：", exc)
     return {{}}
 
-def _save_guard_state(state: dict, path: str = _SD_STATE_PATH) -> None:
+def _save_guard_state(state: dict, path=None) -> None:
     """持久化峰值净值与当日报单计数，防止终端重启重置 L1/L2/L3 熔断与日内笔数限额。"""
     try:
-        p = _SdPath(path)
+        p = _SdPath(_SD_STATE_PATH if path is None else path)
         p.write_text(_sd_json.dumps(state, ensure_ascii=False), encoding="utf-8")
     except Exception as exc:
         print("[SparkData Studio RiskGuard] 状态文件持久化跳过（保持内存风控有效）：", exc)
@@ -564,7 +564,8 @@ class RiskGuard:
             return 0.30
         if digits.startswith(("688", "689", "300", "301")):
             return 0.20
-        if cls.is_st_blocked(symbol, display_name):
+        tag = (raw + " " + str(display_name or "")).upper()
+        if ("ST" in tag) or ("退" in tag):
             return 0.05
         return 0.10
 
@@ -642,9 +643,9 @@ class RiskGuard:
     check_level = check_circuit_breaker
 
     @classmethod
-    def clamp_weight(cls, drawdown_pct: float, current_weight: float, raw_weight: float, symbol: str = "") -> float:
+    def clamp_weight(cls, drawdown_pct: float, current_weight: float, raw_weight: float, symbol: str = "", display_name: str = "") -> float:
         cur_w = max(0.0, float(current_weight))
-        if symbol and (symbol in cls.BLACKLIST_SYMBOLS or cls.is_board_blocked(symbol)):
+        if symbol and (symbol in cls.BLACKLIST_SYMBOLS or cls.is_board_blocked(symbol, display_name)):
             return 0.0
         level = cls.check_circuit_breaker(drawdown_pct)
         if level == "L3_CLEAR_ALL":
@@ -946,14 +947,23 @@ def handle_data(context, data):
 
     safe_weights = {{}}
     pos_states = {{}}
+    sec_names = {{}}
     for sym in target_syms:
+        sec_name = ""
+        if "get_security_info" in globals():
+            try:
+                info = get_security_info(sym)
+                sec_name = str(getattr(info, "display_name", "") or getattr(info, "stock_name", "") or "")
+            except Exception:
+                sec_name = ""
+        sec_names[sym] = sec_name
         last_close = bars_by_sym[sym][-1]["close"] if sym in bars_by_sym and bars_by_sym[sym] else 0.0
         cur_val, cur_shares, sellable_shares, last_px, cur_weight = _compute_ptrade_position_state(
             context, sym, last_close
         )
         pos_states[sym] = (cur_val, cur_shares, sellable_shares, last_px, cur_weight)
-        w = RiskGuard.clamp_weight(dd_pct, cur_weight, raw_weights.get(sym, 0.0), sym)
-        if w > cur_weight and RiskGuard.is_bar_buy_blocked(bars_by_sym.get(sym, []), sym):
+        w = RiskGuard.clamp_weight(dd_pct, cur_weight, raw_weights.get(sym, 0.0), sym, sec_name)
+        if w > cur_weight and RiskGuard.is_bar_buy_blocked(bars_by_sym.get(sym, []), sym, sec_name):
             w = cur_weight
         safe_weights[sym] = w
 
@@ -1256,7 +1266,16 @@ def handlebar(ContextInfo):
 
     safe_weights = {{}}
     pos_states = {{}}
+    sec_names = {{}}
     for sym in target_syms:
+        sec_name = ""
+        if callable(getattr(ContextInfo, "get_instrument_detail", None)):
+            try:
+                detail = ContextInfo.get_instrument_detail(sym) or {{}}
+                sec_name = str(detail.get("InstrumentName", "") if isinstance(detail, dict) else "")
+            except Exception:
+                sec_name = ""
+        sec_names[sym] = sec_name
         last_close = bars_by_sym[sym][-1]["close"] if sym in bars_by_sym and bars_by_sym[sym] else 0.0
         cur_nav, cur_shares, sellable_shares, last_px, cur_weight = _compute_qmt_position_state(
             ContextInfo, sym, last_close
@@ -1265,10 +1284,11 @@ def handlebar(ContextInfo):
         w = RiskGuard.evaluate(
             drawdown_pct=dd_pct,
             current_weight=cur_weight,
-            target_weight=raw_weights.get(sym, 0.0),
+            raw_weight=raw_weights.get(sym, 0.0),
             symbol=sym,
+            display_name=sec_name,
         )
-        if w > cur_weight and RiskGuard.is_bar_buy_blocked(bars_by_sym.get(sym, []), sym):
+        if w > cur_weight and RiskGuard.is_bar_buy_blocked(bars_by_sym.get(sym, []), sym, sec_name):
             w = cur_weight
         safe_weights[sym] = w
 
@@ -1689,12 +1709,21 @@ def handle_data(context, data):
 
     safe_weights = {{}}
     pos_states = {{}}
+    sec_names = {{}}
     for sym in g.all_symbols:
+        sec_name = ""
+        if "get_security_info" in globals():
+            try:
+                info = get_security_info(sym)
+                sec_name = str(getattr(info, "display_name", "") or getattr(info, "stock_name", "") or "")
+            except Exception:
+                sec_name = ""
+        sec_names[sym] = sec_name
         last_close = bars_by_sym[sym][-1]["close"] if sym in bars_by_sym and bars_by_sym[sym] else 0.0
         cur_val, cur_shares, sellable_shares, last_px, cur_weight = _compute_ptrade_position_state(context, sym, last_close)
         pos_states[sym] = (cur_val, cur_shares, sellable_shares, last_px, cur_weight)
-        w = RiskGuard.clamp_weight(dd_pct, cur_weight, combined_raw.get(sym, 0.0), sym)
-        if w > cur_weight and RiskGuard.is_bar_buy_blocked(bars_by_sym.get(sym, []), sym):
+        w = RiskGuard.clamp_weight(dd_pct, cur_weight, combined_raw.get(sym, 0.0), sym, sec_name)
+        if w > cur_weight and RiskGuard.is_bar_buy_blocked(bars_by_sym.get(sym, []), sym, sec_name):
             w = cur_weight
         safe_weights[sym] = w
 
@@ -1733,6 +1762,7 @@ def handle_data(context, data):
                     g._daily_order_cnt += 1
                     st["daily_order_day"] = trade_day
                     st["daily_order_cnt"] = g._daily_order_cnt
+                    st["peak_nav"] = max(float(st.get("peak_nav", 0.0) or 0.0), float(getattr(g, "peak_portfolio_value", 0.0) or 0.0))
                     _save_guard_state(st)
         for sym in g.all_symbols:
             if g._daily_order_cnt >= RiskGuard.MAX_DAILY_ORDERS:
@@ -1740,13 +1770,20 @@ def handle_data(context, data):
             cur_val, cur_shares, _, last_px, _ = pos_states[sym]
             if cur_val <= 0.0 or last_px <= 0.0:
                 continue
+            sec_name = sec_names.get(sym, "")
+            if not sec_name and "get_security_info" in globals():
+                try:
+                    info = get_security_info(sym)
+                    sec_name = str(getattr(info, "display_name", "") or getattr(info, "stock_name", "") or "")
+                except Exception:
+                    sec_name = ""
             target_shares = int((cur_val * safe_weights.get(sym, 0.0)) // (last_px * RiskGuard.LOT_SIZE)) * RiskGuard.LOT_SIZE
             delta_shares = target_shares - cur_shares
             if (
                 delta_shares >= RiskGuard.LOT_SIZE
                 and sym not in RiskGuard.BLACKLIST_SYMBOLS
-                and not RiskGuard.is_board_blocked(sym, "", last_px)
-                and not RiskGuard.is_bar_buy_blocked(bars_by_sym.get(sym, []), sym)
+                and not RiskGuard.is_board_blocked(sym, sec_name, last_px)
+                and not RiskGuard.is_bar_buy_blocked(bars_by_sym.get(sym, []), sym, sec_name)
             ):
                 buy_qty = RiskGuard.cap_buy_lots_by_notional(delta_shares, last_px)
                 if buy_qty >= RiskGuard.LOT_SIZE:
@@ -1754,6 +1791,7 @@ def handle_data(context, data):
                     g._daily_order_cnt += 1
                     st["daily_order_day"] = trade_day
                     st["daily_order_cnt"] = g._daily_order_cnt
+                    st["peak_nav"] = max(float(st.get("peak_nav", 0.0) or 0.0), float(getattr(g, "peak_portfolio_value", 0.0) or 0.0))
                     _save_guard_state(st)
 "#,
             cnt = fn_blocks.len(),
@@ -1895,12 +1933,21 @@ def handlebar(ContextInfo):
 
     safe_weights = {{}}
     pos_states = {{}}
+    sec_names = {{}}
     for sym in ContextInfo.all_symbols:
+        sec_name = ""
+        if callable(getattr(ContextInfo, "get_instrument_detail", None)):
+            try:
+                detail = ContextInfo.get_instrument_detail(sym) or {{}}
+                sec_name = str(detail.get("InstrumentName", "") if isinstance(detail, dict) else "")
+            except Exception:
+                sec_name = ""
+        sec_names[sym] = sec_name
         last_close = bars_by_sym[sym][-1]["close"] if sym in bars_by_sym and bars_by_sym[sym] else 0.0
         cur_nav, cur_shares, sellable_shares, last_px, cur_weight = _compute_qmt_position_state(ContextInfo, sym, last_close)
         pos_states[sym] = (cur_nav, cur_shares, sellable_shares, last_px, cur_weight)
-        w = RiskGuard.evaluate(dd_pct, cur_weight, combined_raw.get(sym, 0.0), sym)
-        if w > cur_weight and RiskGuard.is_bar_buy_blocked(bars_by_sym.get(sym, []), sym):
+        w = RiskGuard.evaluate(dd_pct, cur_weight, combined_raw.get(sym, 0.0), sym, sec_name)
+        if w > cur_weight and RiskGuard.is_bar_buy_blocked(bars_by_sym.get(sym, []), sym, sec_name):
             w = cur_weight
         safe_weights[sym] = w
 
@@ -1948,6 +1995,7 @@ def handlebar(ContextInfo):
                         ContextInfo._daily_order_cnt += 1
                     st["daily_order_day"] = trade_day
                     st["daily_order_cnt"] = ContextInfo._daily_order_cnt
+                    st["peak_nav"] = max(float(st.get("peak_nav", 0.0) or 0.0), float(getattr(ContextInfo, "peak_nav", 0.0) or 0.0))
                     _save_guard_state(st)
         for sym in ContextInfo.all_symbols:
             if ContextInfo._daily_order_cnt >= RiskGuard.MAX_DAILY_ORDERS:
@@ -1955,13 +2003,20 @@ def handlebar(ContextInfo):
             cur_nav, cur_shares, _, last_px, _ = pos_states[sym]
             if not ContextInfo.accid or cur_nav <= 0.0 or last_px <= 0.0:
                 continue
+            sec_name = sec_names.get(sym, "")
+            if not sec_name and callable(getattr(ContextInfo, "get_instrument_detail", None)):
+                try:
+                    detail = ContextInfo.get_instrument_detail(sym) or {{}}
+                    sec_name = str(detail.get("InstrumentName", "") if isinstance(detail, dict) else "")
+                except Exception:
+                    sec_name = ""
             target_shares = int((cur_nav * safe_weights.get(sym, 0.0)) // (last_px * RiskGuard.LOT_SIZE)) * RiskGuard.LOT_SIZE
             delta_shares = target_shares - cur_shares
             if (
                 delta_shares >= RiskGuard.LOT_SIZE
                 and sym not in RiskGuard.BLACKLIST_SYMBOLS
-                and not RiskGuard.is_board_blocked(sym, "", last_px)
-                and not RiskGuard.is_bar_buy_blocked(bars_by_sym.get(sym, []), sym)
+                and not RiskGuard.is_board_blocked(sym, sec_name, last_px)
+                and not RiskGuard.is_bar_buy_blocked(bars_by_sym.get(sym, []), sym, sec_name)
             ):
                 buy_qty = RiskGuard.cap_buy_lots_by_notional(delta_shares, last_px)
                 if buy_qty >= RiskGuard.LOT_SIZE:
@@ -1973,6 +2028,7 @@ def handlebar(ContextInfo):
                         ContextInfo._daily_order_cnt += 1
                     st["daily_order_day"] = trade_day
                     st["daily_order_cnt"] = ContextInfo._daily_order_cnt
+                    st["peak_nav"] = max(float(st.get("peak_nav", 0.0) or 0.0), float(getattr(ContextInfo, "peak_nav", 0.0) or 0.0))
                     _save_guard_state(st)
 "#,
             cnt = fn_blocks.len(),
@@ -2312,5 +2368,314 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn python_e2e_executes_single_and_unified_qmt_and_ptrade_callbacks() {
+        let Some(py_bin) = crate::studio_sandbox::detect_python_binary() else {
+            return;
+        };
+        let gear = &default_risk_gears()[1];
+        let mods = default_risk_modules();
+        let prof = &default_market_profiles()[0];
+        let constitution = TradingConstitution::default();
+
+        // 1) 单策略卡（主买 600519）
+        let mut card_ok = default_strategy_cards()[0].clone();
+        card_ok.id = "e2e_ok".into();
+        card_ok.status = "ACTIVE".into();
+        card_ok.quota = 40;
+        card_ok.target_symbol = "XSHG:600519".into();
+        card_ok.universe_symbols = vec!["XSHG:600519".into()];
+        card_ok.code =
+            "def generate_signals(bars, params):\n    return [0.6 for _ in bars]\n".into();
+
+        // 2) 另一张单策略卡，指向待测 *ST 标的 600111（联合脚本中必须被 BAN_ST 拦截）
+        let mut card_st = default_strategy_cards()[0].clone();
+        card_st.id = "e2e_st".into();
+        card_st.status = "ACTIVE".into();
+        card_st.quota = 40;
+        card_st.target_symbol = "XSHG:600111".into();
+        card_st.universe_symbols = vec!["XSHG:600111".into()];
+        card_st.code =
+            "def generate_signals(bars, params):\n    return [0.8 for _ in bars]\n".into();
+
+        let single_qmt = compile_export_template_with_constitution(
+            "qmt",
+            &card_ok,
+            gear,
+            &mods,
+            prof,
+            &constitution,
+        );
+        let single_ptrade = compile_export_template_with_constitution(
+            "ptrade",
+            &card_ok,
+            gear,
+            &mods,
+            prof,
+            &constitution,
+        );
+        let unified_qmt = compile_portfolio_export_template(
+            "qmt",
+            &[card_ok.clone(), card_st.clone()],
+            gear,
+            &mods,
+            prof,
+            &constitution,
+        )
+        .expect("compile unified qmt");
+        let unified_ptrade = compile_portfolio_export_template(
+            "ptrade",
+            &[card_ok, card_st],
+            gear,
+            &mods,
+            prof,
+            &constitution,
+        )
+        .expect("compile unified ptrade");
+
+        let run_py = |label: &str, script: &str, harness: &str| {
+            let probe = format!("{script}\n{harness}");
+            let out = std::process::Command::new(&py_bin)
+                .arg("-I")
+                .arg("-X")
+                .arg("utf8")
+                .arg("-c")
+                .arg(&probe)
+                .output()
+                .expect("run python e2e callback harness");
+            assert!(
+                out.status.success(),
+                "{label} failed Python E2E execution:\nstderr: {}\nstdout: {}",
+                String::from_utf8_lossy(&out.stderr),
+                String::from_utf8_lossy(&out.stdout)
+            );
+        };
+
+        let qmt_single_harness = r#"
+from types import SimpleNamespace
+_test_state = str(_SdPath(_sd_tempfile.gettempdir()) / "sd_e2e_single_qmt_state.json")
+_SD_STATE_PATH = _test_state
+_save_guard_state({"peak_nav": 1020000.0, "daily_order_day": "20261220", "daily_order_cnt": 0}, _test_state)
+REQUIRE_MANUAL_CONFIRM = False
+
+# 验证 resolve_limit_pct 中 ST 5% 涨跌停与 BAN_ST 解耦
+RiskGuard.BAN_ST = False
+assert RiskGuard.resolve_limit_pct("600111.SH", "*ST示例") == 0.05
+RiskGuard.BAN_ST = True
+
+class _MockDf:
+    def __init__(self, rows):
+        self._rows = rows
+    def __len__(self):
+        return len(self._rows)
+    @property
+    def iloc(self):
+        return self
+    def __getitem__(self, sl):
+        return _MockDf(self._rows[sl])
+    def iterrows(self):
+        for dt, row in self._rows:
+            yield dt, row
+
+def _make_df():
+    return _MockDf([
+        (f"2026-11-{i+1:02d}", {"open": 100.0, "high": 101.0, "low": 99.0, "close": 100.0 + i * 0.1, "volume": 2_000_000.0})
+        for i in range(12)
+    ])
+
+placed = []
+def get_trade_detail_data(acc, kind, dtype):
+    if dtype == "account":
+        return [SimpleNamespace(m_dBalance=1_000_000.0)]
+    return []
+def passorder(op, ot, acc, sym, pt, px, qty, sid, quick, ctx):
+    placed.append((op, sym, qty))
+
+ctx = SimpleNamespace(
+    is_last_bar=lambda: True,
+    barpos=10,
+    get_bar_timetag=lambda tag: "20261221",
+    get_market_data_ex=lambda fields, syms, period="1d", count=121, dividend_type="front": {s: _make_df() for s in syms},
+    get_instrument_detail=lambda s: {"InstrumentName": "贵州茅台"},
+)
+init(ctx)
+ctx.accid = "ACC_TEST"
+handlebar(ctx)
+assert any(op == 23 and sym == "600519.SH" and qty >= 100 for op, sym, qty in placed), f"expected buy order, got {placed}"
+st_after = _load_guard_state(_test_state)
+assert st_after.get("peak_nav") == 1020000.0, f"peak_nav lost: {st_after}"
+assert st_after.get("daily_order_cnt") == 1, f"daily_order_cnt wrong: {st_after}"
+_SdPath(_test_state).unlink(missing_ok=True)
+"#;
+        run_py("single_qmt", &single_qmt.content, qmt_single_harness);
+
+        let qmt_unified_harness = r#"
+from types import SimpleNamespace
+_test_state = str(_SdPath(_sd_tempfile.gettempdir()) / "sd_e2e_unified_qmt_state.json")
+_SD_STATE_PATH = _test_state
+_save_guard_state({"peak_nav": 1020000.0, "daily_order_day": "20261220", "daily_order_cnt": 0}, _test_state)
+REQUIRE_MANUAL_CONFIRM = False
+
+class _MockDf:
+    def __init__(self, rows):
+        self._rows = rows
+    def __len__(self):
+        return len(self._rows)
+    @property
+    def iloc(self):
+        return self
+    def __getitem__(self, sl):
+        return _MockDf(self._rows[sl])
+    def iterrows(self):
+        for dt, row in self._rows:
+            yield dt, row
+
+def _make_df():
+    return _MockDf([
+        (f"2026-11-{i+1:02d}", {"open": 100.0, "high": 101.0, "low": 99.0, "close": 100.0 + i * 0.1, "volume": 2_000_000.0})
+        for i in range(12)
+    ])
+
+placed = []
+def get_trade_detail_data(acc, kind, dtype):
+    if dtype == "account":
+        return [SimpleNamespace(m_dBalance=1_000_000.0)]
+    return []
+def passorder(op, ot, acc, sym, pt, px, qty, sid, quick, ctx):
+    placed.append((op, sym, qty))
+
+ctx = SimpleNamespace(
+    is_last_bar=lambda: True,
+    barpos=11,
+    get_bar_timetag=lambda tag: "20261221",
+    get_market_data_ex=lambda fields, syms, period="1d", count=121, dividend_type="front": {s: _make_df() for s in syms},
+    get_instrument_detail=lambda s: {"InstrumentName": "*ST风险股" if "600111" in s else "贵州茅台"},
+)
+init(ctx)
+ctx.accid = "ACC_TEST"
+handlebar(ctx)
+assert any(op == 23 and sym == "600519.SH" and qty >= 100 for op, sym, qty in placed), f"expected 600519 buy, got {placed}"
+assert not any("600111" in sym for _, sym, _ in placed), f"*ST stock bypassed BAN_ST: {placed}"
+st_after = _load_guard_state(_test_state)
+assert st_after.get("peak_nav") == 1020000.0, f"unified QMT peak_nav lost: {st_after}"
+assert st_after.get("daily_order_cnt") == 1, f"daily_order_cnt wrong: {st_after}"
+_SdPath(_test_state).unlink(missing_ok=True)
+"#;
+        run_py("unified_qmt", &unified_qmt.content, qmt_unified_harness);
+
+        let ptrade_single_harness = r#"
+from types import SimpleNamespace
+_test_state = str(_SdPath(_sd_tempfile.gettempdir()) / "sd_e2e_single_ptrade_state.json")
+_SD_STATE_PATH = _test_state
+_save_guard_state({"peak_nav": 1020000.0, "daily_order_day": "2026-12-20", "daily_order_cnt": 0}, _test_state)
+REQUIRE_MANUAL_CONFIRM = False
+
+g = SimpleNamespace()
+log = SimpleNamespace(info=lambda *a: None, warn=lambda *a: None)
+placed = []
+def order(sym, qty):
+    placed.append((sym, qty))
+def get_security_info(sym):
+    return SimpleNamespace(display_name="贵州茅台")
+
+class _Series:
+    def __init__(self, vals):
+        self._vals = vals
+        self.index = [f"2026-11-{i+1:02d}" for i in range(len(vals))]
+    def __len__(self):
+        return len(self._vals)
+    @property
+    def iloc(self):
+        return self._vals
+
+class _Panel(dict):
+    def __len__(self):
+        first = next(iter(self.values()))
+        return len(first)
+
+def get_history(count, unit, fields, syms, fq="pre"):
+    out = {}
+    for f in fields:
+        out[f] = _Panel({
+            s: _Series([2_000_000.0 if f == "volume" else (100.0 + i * 0.1) for i in range(12)])
+            for s in syms
+        })
+    return out
+
+ctx = SimpleNamespace(
+    current_dt="2026-12-21 15:00:00",
+    portfolio=SimpleNamespace(portfolio_value=1_000_000.0, positions={}),
+)
+initialize(ctx)
+handle_data(ctx, {})
+assert any(sym == "600519.SS" and qty >= 100 for sym, qty in placed), f"expected Ptrade buy, got {placed}"
+st_after = _load_guard_state(_test_state)
+assert st_after.get("peak_nav") == 1020000.0, f"Ptrade peak_nav lost: {st_after}"
+_SdPath(_test_state).unlink(missing_ok=True)
+"#;
+        run_py(
+            "single_ptrade",
+            &single_ptrade.content,
+            ptrade_single_harness,
+        );
+
+        let ptrade_unified_harness = r#"
+from types import SimpleNamespace
+_test_state = str(_SdPath(_sd_tempfile.gettempdir()) / "sd_e2e_unified_ptrade_state.json")
+_SD_STATE_PATH = _test_state
+_save_guard_state({"peak_nav": 1020000.0, "daily_order_day": "2026-12-20", "daily_order_cnt": 0}, _test_state)
+REQUIRE_MANUAL_CONFIRM = False
+
+g = SimpleNamespace()
+log = SimpleNamespace(info=lambda *a: None, warn=lambda *a: None)
+placed = []
+def order(sym, qty):
+    placed.append((sym, qty))
+def get_security_info(sym):
+    return SimpleNamespace(display_name="*ST风险股" if "600111" in sym else "贵州茅台")
+
+class _Series:
+    def __init__(self, vals):
+        self._vals = vals
+        self.index = [f"2026-11-{i+1:02d}" for i in range(len(vals))]
+    def __len__(self):
+        return len(self._vals)
+    @property
+    def iloc(self):
+        return self._vals
+
+class _Panel(dict):
+    def __len__(self):
+        first = next(iter(self.values()))
+        return len(first)
+
+def get_history(count, unit, fields, syms, fq="pre"):
+    out = {}
+    for f in fields:
+        out[f] = _Panel({
+            s: _Series([2_000_000.0 if f == "volume" else (100.0 + i * 0.1) for i in range(12)])
+            for s in syms
+        })
+    return out
+
+ctx = SimpleNamespace(
+    current_dt="2026-12-21 15:00:00",
+    portfolio=SimpleNamespace(portfolio_value=1_000_000.0, positions={}),
+)
+initialize(ctx)
+handle_data(ctx, {})
+assert any(sym == "600519.SS" and qty >= 100 for sym, qty in placed), f"expected unified Ptrade 600519 buy, got {placed}"
+assert not any("600111" in sym for sym, _ in placed), f"unified Ptrade *ST bypassed BAN_ST: {placed}"
+st_after = _load_guard_state(_test_state)
+assert st_after.get("peak_nav") == 1020000.0, f"unified Ptrade peak_nav lost: {st_after}"
+_SdPath(_test_state).unlink(missing_ok=True)
+"#;
+        run_py(
+            "unified_ptrade",
+            &unified_ptrade.content,
+            ptrade_unified_harness,
+        );
     }
 }

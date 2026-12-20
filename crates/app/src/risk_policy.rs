@@ -229,8 +229,15 @@ fn parse_diy_rule(rm: &RiskModule) -> Option<CompiledDiyRule> {
         return None;
     };
 
-    let action =
-        parse_action_from_text(explicit_action_part, &rm.action_label).unwrap_or(default_action);
+    let action = match condition {
+        // 静态上限类 DIY 规则永久锁定为封顶语义，防止自由 action_label（如“超限降仓/清仓”）在低仓位时无条件误触发
+        DiyCondition::SingleCapLte(pct) | DiyCondition::MaxExposureLte(pct) => {
+            DiyAction::CapPct(pct)
+        }
+        _ => {
+            parse_action_from_text(explicit_action_part, &rm.action_label).unwrap_or(default_action)
+        }
+    };
 
     Some(CompiledDiyRule {
         id: rm.id.clone(),
@@ -447,7 +454,10 @@ impl ActiveRiskPolicy {
                 DiyCondition::Hv20Gt(thr) => hv20.is_some_and(|v| v > thr),
                 DiyCondition::DrawdownLte(thr) => drawdown_pct <= thr,
                 DiyCondition::DayLossLte(thr) => day_return_pct <= thr,
-                DiyCondition::SingleCapLte(_) | DiyCondition::MaxExposureLte(_) => true,
+                DiyCondition::SingleCapLte(pct) => {
+                    apply_single_cap && w > (pct / 100.0).clamp(0.05, 1.0)
+                }
+                DiyCondition::MaxExposureLte(pct) => w > (pct / 100.0).clamp(0.05, 1.0),
             };
             if !triggered {
                 continue;
@@ -614,5 +624,80 @@ mod tests {
             policy.adjust_weight_ratio(0.8, 0.1, Some(0.15), -2.0, -3.5, false, false);
         assert!(blocked2);
         assert!((w_day_stop - 0.1).abs() < 1e-6);
+    }
+
+    #[test]
+    fn static_cap_diy_rules_never_misfire_under_cap_even_with_action_label_keywords() {
+        let gear = &default_risk_gears()[1];
+        let mut mods = default_risk_modules();
+        mods.push(RiskModule {
+            id: "rm_diy_exp_scale".into(),
+            name: "总仓封顶防线".into(),
+            category: "DIY 自建防线".into(),
+            condition_expr: "max_exposure <= 50%".into(),
+            action_label: "超限降仓".into(),
+            enabled: true,
+            locked: false,
+            is_diy: true,
+            summary: String::new(),
+        });
+        mods.push(RiskModule {
+            id: "rm_diy_single_clear".into(),
+            name: "单票封顶防线".into(),
+            category: "DIY 自建防线".into(),
+            condition_expr: "single_cap <= 30%".into(),
+            action_label: "超限清仓".into(),
+            enabled: true,
+            locked: false,
+            is_diy: true,
+            summary: String::new(),
+        });
+        let guards = json!([
+            {"id": "g1", "on": true},
+            {"id": "g2", "on": true},
+            {"id": "g3", "on": true},
+            {"id": "g4", "on": false},
+            {"id": "g5", "on": true},
+            {"id": "g6", "on": true},
+        ]);
+        let policy = ActiveRiskPolicy::compile(
+            gear,
+            &mods,
+            &guards,
+            &TradingConstitution::default(),
+            &default_market_profiles()[0],
+        );
+
+        // 低仓位（0.20 <= 0.30 <= 0.50）绝不能被自由文案“超限降仓/超限清仓”误缩仓或清零，且不应记录误命中
+        let (w_low, blocked_low, hits_low) =
+            policy.adjust_weight_ratio(0.20, 0.0, Some(0.15), 0.0, 0.0, false, false);
+        assert!(!blocked_low);
+        assert!(
+            (w_low - 0.20).abs() < 1e-6,
+            "expected untouched 0.20, got {w_low}"
+        );
+        assert!(hits_low.is_empty(), "expected 0 hits, got {hits_low:?}");
+
+        let (w_low_single, blocked_single, hits_single) =
+            policy.adjust_weight_ratio(0.20, 0.0, Some(0.15), 0.0, 0.0, false, true);
+        assert!(!blocked_single);
+        assert!(
+            (w_low_single - 0.20).abs() < 1e-6,
+            "expected untouched 0.20 with apply_single_cap, got {w_low_single}"
+        );
+        assert!(
+            hits_single.is_empty(),
+            "expected 0 hits under single cap, got {hits_single:?}"
+        );
+
+        // 超限时准确封顶至 50%（而非降仓 65% 或清零）
+        let (w_over, blocked_over, hits_over) =
+            policy.adjust_weight_ratio(0.80, 0.0, Some(0.15), 0.0, 0.0, false, false);
+        assert!(!blocked_over);
+        assert!(
+            (w_over - 0.50).abs() < 1e-6,
+            "expected exact 0.50 cap, got {w_over}"
+        );
+        assert!(hits_over.iter().any(|h| h.contains("封顶50%")));
     }
 }

@@ -116,6 +116,8 @@ pub struct IncubationPoint {
     pub data_source: String,
     #[serde(default)]
     pub signal_engine: String,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub constituent_weights: std::collections::BTreeMap<String, f64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

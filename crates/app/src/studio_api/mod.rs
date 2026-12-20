@@ -7508,4 +7508,202 @@ assert RiskGuard.clamp_weight(-13.0, 0.18, 0.25, '600036.SH') == 0.0\n",
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn portfolio_incubation_locks_suspended_and_limit_down_constituents_and_honors_etf_rules() {
+        let prof = default_market_profiles().remove(0);
+        let mut card = default_strategy_cards()[0].clone();
+        card.id = "port_inc_lock".into();
+        card.status = "ACTIVE".into();
+        card.quota = 100;
+        card.incubation_days = 0;
+        card.incubation_nav = 1.0;
+        card.incubation_max_dd = 0.0;
+        card.incubation_last_date.clear();
+        card.incubation_last_wall_date.clear();
+        card.incubation_log.clear();
+
+        let mk_bar = |d: &str, c: f64, suspended: bool| DailyBar {
+            date: d.into(),
+            open: c,
+            high: c,
+            low: c,
+            close: c,
+            volume: if suspended { 0.0 } else { 5_000_000.0 },
+            suspended,
+            pe_ttm: None,
+            pb: None,
+            roe_pit: None,
+            rev_yoy_pit: None,
+        };
+
+        // 3 个交易日：Day1 正常建仓；Day2 600519 停牌 + 000001 一字跌停(-10%) + 588000(20%科创ETF)涨+12%
+        let aligned = vec![
+            (
+                "XSHG:600519".to_owned(),
+                vec![
+                    mk_bar("2026-02-02", 100.0, false),
+                    mk_bar("2026-02-03", 100.0, false),
+                    mk_bar("2026-02-04", 100.0, true), // 停牌不可卖
+                ],
+            ),
+            (
+                "XSHE:000001".to_owned(),
+                vec![
+                    mk_bar("2026-02-02", 10.0, false),
+                    mk_bar("2026-02-03", 10.0, false),
+                    mk_bar("2026-02-04", 9.0, false), // -10% 跌停不可卖
+                ],
+            ),
+            (
+                "XSHG:588000".to_owned(),
+                vec![
+                    mk_bar("2026-02-02", 1.0, false),
+                    mk_bar("2026-02-03", 1.0, false),
+                    mk_bar("2026-02-04", 1.12, false), // +12% 仍在 20% ETF 涨停以内
+                ],
+            ),
+        ];
+
+        // idx=0 信号决定 Day1(2026-02-03) 建仓：600519=0.40, 000001=0.20, 588000=0.20（留 20% 现金）
+        // idx=1 信号决定 Day2(2026-02-04) 试图清仓 600519/000001 并全仓 1.0 买入 588000
+        let mut w0 = std::collections::BTreeMap::new();
+        w0.insert("XSHG:600519".into(), 0.40);
+        w0.insert("XSHE:000001".into(), 0.20);
+        w0.insert("XSHG:588000".into(), 0.20);
+        let mut w1 = std::collections::BTreeMap::new();
+        w1.insert("XSHG:588000".into(), 1.00);
+        let weights_seq = vec![w0, w1.clone(), w1];
+
+        // Step 1: 推进至 2026-02-03
+        let aligned_day1: Vec<(String, Vec<DailyBar>)> = aligned
+            .iter()
+            .map(|(s, b)| (s.clone(), b[..2].to_vec()))
+            .collect();
+        let (adv1, _, _) = library_community::advance_portfolio_card_incubation_with_profile_at(
+            &mut card,
+            &aligned_day1,
+            &weights_seq[..2],
+            "sparkdata_authenticated",
+            "python_sandbox",
+            "2026-02-03",
+            "2026-02-03",
+            &prof,
+            1_000_000.0,
+        );
+        assert_eq!(adv1, 1);
+        let cw1 = &card.incubation_log.last().unwrap().constituent_weights;
+        assert!((cw1["XSHG:600519"] - 0.40).abs() < 1e-4);
+        assert!((cw1["XSHE:000001"] - 0.20).abs() < 1e-4);
+        assert!((cw1["XSHG:588000"] - 0.20).abs() < 1e-4);
+
+        // Step 2: 推进至 2026-02-04 —— 停牌 600519 与跌停 000001 必须锁在原权重；588000(20% ETF) 可用剩余 20% 现金加到 0.40（严守现金守恒，绝不透支被锁仓位）
+        let (adv2, _, _) = library_community::advance_portfolio_card_incubation_with_profile_at(
+            &mut card,
+            &aligned,
+            &weights_seq,
+            "sparkdata_authenticated",
+            "python_sandbox",
+            "2026-02-04",
+            "2026-02-04",
+            &prof,
+            1_000_000.0,
+        );
+        assert_eq!(adv2, 1);
+        let cw2 = &card.incubation_log.last().unwrap().constituent_weights;
+        assert!(
+            (cw2["XSHG:600519"] - 0.40).abs() < 1e-4,
+            "suspended constituent must stay locked at 0.40, got {:?}",
+            cw2
+        );
+        assert!(
+            (cw2["XSHE:000001"] - 0.20).abs() < 1e-4,
+            "limit-down constituent must stay locked at 0.20, got {:?}",
+            cw2
+        );
+        assert!(
+            (cw2["XSHG:588000"] - 0.40).abs() < 1e-4,
+            "20% ETF should absorb remaining 0.20 cash without spending locked capital, got {:?}",
+            cw2
+        );
+    }
+
+    #[test]
+    fn incubation_five_yuan_min_commission_reflects_configured_account_capital() {
+        let prof = default_market_profiles().remove(0);
+        let mut small_card = default_strategy_cards()[0].clone();
+        small_card.status = "ACTIVE".into();
+        small_card.quota = 50;
+        small_card.incubation_days = 0;
+        small_card.incubation_nav = 1.0;
+        small_card.incubation_last_date.clear();
+        small_card.incubation_last_wall_date.clear();
+        small_card.incubation_log.clear();
+        let mut large_card = small_card.clone();
+
+        let bars = vec![
+            DailyBar {
+                date: "2026-02-02".into(),
+                open: 100.0,
+                high: 100.0,
+                low: 100.0,
+                close: 100.0,
+                volume: 5_000_000.0,
+                suspended: false,
+                pe_ttm: None,
+                pb: None,
+                roe_pit: None,
+                rev_yoy_pit: None,
+            },
+            DailyBar {
+                date: "2026-02-03".into(),
+                open: 100.0,
+                high: 100.0,
+                low: 100.0,
+                close: 100.0,
+                volume: 5_000_000.0,
+                suspended: false,
+                pe_ttm: None,
+                pb: None,
+                roe_pit: None,
+                rev_yoy_pit: None,
+            },
+        ];
+        // 小仓位建仓 0.20：2 万账户配额 1 万 -> 成交额 2000 元，最低 5 元佣金占比 25bps；100 万账户配额 50 万 -> 成交额 10 万，佣金仅 2.5bps
+        let signals = vec![0.20, 0.20];
+        let (a1, _, _) = library_community::advance_card_incubation_with_profile_and_capital_at(
+            &mut small_card,
+            &bars,
+            &signals,
+            "sparkdata_authenticated",
+            "python_sandbox",
+            "2026-02-03",
+            "2026-02-03",
+            &prof,
+            "XSHG:600519",
+            "贵州茅台",
+            20_000.0,
+        );
+        let (a2, _, _) = library_community::advance_card_incubation_with_profile_and_capital_at(
+            &mut large_card,
+            &bars,
+            &signals,
+            "sparkdata_authenticated",
+            "python_sandbox",
+            "2026-02-03",
+            "2026-02-03",
+            &prof,
+            "XSHG:600519",
+            "贵州茅台",
+            1_000_000.0,
+        );
+        assert_eq!(a1, 1);
+        assert_eq!(a2, 1);
+        assert!(
+            small_card.incubation_nav < large_card.incubation_nav,
+            "small capital nav ({}) should incur heavier 5-yuan min commission drag than large capital nav ({})",
+            small_card.incubation_nav,
+            large_card.incubation_nav
+        );
+    }
 }
