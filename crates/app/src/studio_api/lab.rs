@@ -129,6 +129,7 @@ pub(super) async fn post_backtest(
     let (
         profile,
         constitution,
+        risk_policy,
         sym_name,
         server_trial_count,
         library_curves,
@@ -142,6 +143,7 @@ pub(super) async fn post_backtest(
                 ensure_seeded(db)?;
                 let prof = active_profile(db)?;
                 let constitution = load_constitution_in_db(db)?;
+                let risk_policy = load_active_risk_policy_in_db(db)?;
                 let sym_name = lookup_symbol_name_in_db(db, &sym_q);
                 let trial_cnt = increment_trial_count_in_db(db, &scope_key)?;
                 let unlocked = load_unlocked_hub_modules(db, market_cfg)?;
@@ -165,6 +167,7 @@ pub(super) async fn post_backtest(
                 Ok((
                     prof,
                     constitution,
+                    risk_policy,
                     sym_name,
                     trial_cnt,
                     curves,
@@ -331,7 +334,10 @@ pub(super) async fn post_backtest(
             },
         );
 
-    let mut out = studio_backtest::run_backtest_with_constitution(
+    let has_fin_pit = bars_for_exec
+        .iter()
+        .any(|b| b.roe_pit.is_some() || b.rev_yoy_pit.is_some());
+    let mut out = studio_backtest::run_backtest_with_policy(
         studio_backtest::BacktestParams {
             symbol: &sym,
             symbol_name: &sym_name,
@@ -356,10 +362,13 @@ pub(super) async fn post_backtest(
             identical_code_in_library,
         },
         Some(&constitution),
+        Some(&risk_policy),
     );
     out.window_label = window_label;
     out.timeframe_label = tf_label;
     let mut val = serde_json::to_value(&out).map_err(|_| failure())?;
+    val["effective_portfolio_cap_pct"] = json!(risk_policy.single_cap_pct);
+    val["risk_policy_applied"] = risk_policy.to_audit_json(has_fin_pit, &[]);
     if let Some(up) = backtest_upgrade_prompt {
         val["upgrade_prompt"] = up;
     }
@@ -1926,52 +1935,68 @@ pub(super) async fn post_forge_card(
     let scope_key = build_trial_scope_key(std::slice::from_ref(&target_sym), "daily");
     let sym_chk = target_sym.clone();
     let code_for_kv = raw_code.clone();
-    let (profile, constitution, sym_name, server_trial_count, library_curves, identical_in_lib) =
-        store_of(&state)
-            .run(move |db| {
-                ensure_seeded(db)?;
-                let prof = active_profile(db)?;
-                let constitution = load_constitution_in_db(db)?;
-                let sym_name = lookup_symbol_name_in_db(db, &sym_chk);
-                let last_code = get_kv(db, &format!("last_bt_code:{scope_key}"), json!(""))?
-                    .as_str()
-                    .unwrap_or("")
-                    .to_owned();
-                let existing_tc = db
-                    .query_row(
-                        "SELECT trial_count FROM strategy_trial_ledger WHERE scope_key=?1",
-                        params![scope_key],
-                        |r| r.get::<_, i64>(0),
-                    )
-                    .unwrap_or(0);
-                let trial_cnt = if existing_tc >= 1 && last_code == code_for_kv {
-                    existing_tc as usize
-                } else {
-                    let next = increment_trial_count_in_db(db, &scope_key)?;
-                    let _ = set_kv(
-                        db,
-                        &format!("last_bt_code:{scope_key}"),
-                        &json!(code_for_kv),
-                    );
-                    next
-                };
-                let cards: Vec<StrategyCard> = load_json_rows(
+    let (
+        profile,
+        constitution,
+        risk_policy,
+        sym_name,
+        server_trial_count,
+        library_curves,
+        identical_in_lib,
+    ) = store_of(&state)
+        .run(move |db| {
+            ensure_seeded(db)?;
+            let prof = active_profile(db)?;
+            let constitution = load_constitution_in_db(db)?;
+            let risk_policy = load_active_risk_policy_in_db(db)?;
+            let sym_name = lookup_symbol_name_in_db(db, &sym_chk);
+            let last_code = get_kv(db, &format!("last_bt_code:{scope_key}"), json!(""))?
+                .as_str()
+                .unwrap_or("")
+                .to_owned();
+            let existing_tc = db
+                .query_row(
+                    "SELECT trial_count FROM strategy_trial_ledger WHERE scope_key=?1",
+                    params![scope_key],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap_or(0);
+            let trial_cnt = if existing_tc >= 1 && last_code == code_for_kv {
+                existing_tc as usize
+            } else {
+                let next = increment_trial_count_in_db(db, &scope_key)?;
+                let _ = set_kv(
                     db,
-                    "SELECT body_json FROM strategy_cards ORDER BY created_at DESC, id ASC",
-                )?;
-                let mut curves = Vec::new();
-                let mut identical = false;
-                for c in cards.into_iter().filter(|c| c.status == "ACTIVE") {
-                    if c.code.trim() == code_for_kv {
-                        identical = true;
-                    }
-                    if c.spark_points.len() >= 4 {
-                        curves.push(c.spark_points);
-                    }
+                    &format!("last_bt_code:{scope_key}"),
+                    &json!(code_for_kv),
+                );
+                next
+            };
+            let cards: Vec<StrategyCard> = load_json_rows(
+                db,
+                "SELECT body_json FROM strategy_cards ORDER BY created_at DESC, id ASC",
+            )?;
+            let mut curves = Vec::new();
+            let mut identical = false;
+            for c in cards.into_iter().filter(|c| c.status == "ACTIVE") {
+                if c.code.trim() == code_for_kv {
+                    identical = true;
                 }
-                Ok((prof, constitution, sym_name, trial_cnt, curves, identical))
-            })
-            .await?;
+                if c.spark_points.len() >= 4 {
+                    curves.push(c.spark_points);
+                }
+            }
+            Ok((
+                prof,
+                constitution,
+                risk_policy,
+                sym_name,
+                trial_cnt,
+                curves,
+                identical,
+            ))
+        })
+        .await?;
 
     if let Some(ban_msg) =
         crate::ashare_rules::check_constitution_entry_ban(&target_sym, &sym_name, &constitution)
@@ -2051,7 +2076,7 @@ pub(super) async fn post_forge_card(
         let py_exec =
             studio_sandbox::execute_python_portfolio_weights(&raw_code, &ujson, &extracted_params)
                 .await;
-        let po = studio_backtest::run_multi_asset_backtest_with_constitution(
+        let po = studio_backtest::run_multi_asset_backtest_with_policy(
             studio_backtest::PortfolioBacktestParams {
                 symbols: &aligned_syms,
                 symbol_names: &aligned_names,
@@ -2077,6 +2102,7 @@ pub(super) async fn post_forge_card(
                 library_curves: &library_curves,
             },
             Some(&constitution),
+            Some(&risk_policy),
         );
         VerifiedForgeMetrics {
             ast_audit: po.ast_audit,
@@ -2109,7 +2135,7 @@ pub(super) async fn post_forge_card(
         }
         let py_exec =
             studio_sandbox::execute_python_signals(&raw_code, &bars_json, &params_obj).await;
-        let bo = studio_backtest::run_backtest_with_constitution(
+        let bo = studio_backtest::run_backtest_with_policy(
             studio_backtest::BacktestParams {
                 symbol: &target_sym,
                 symbol_name: &sym_name,
@@ -2134,6 +2160,7 @@ pub(super) async fn post_forge_card(
                 identical_code_in_library: identical_in_lib,
             },
             Some(&constitution),
+            Some(&risk_policy),
         );
         VerifiedForgeMetrics {
             ast_audit: bo.ast_audit,
@@ -2343,10 +2370,11 @@ pub(super) async fn evaluate_strategy_in_sandbox_with_context(
 ) -> studio_backtest::BacktestOutcome {
     let sym_owned = sym.to_owned();
     let scope_key = build_trial_scope_key(std::slice::from_ref(&sym_owned), "daily");
-    let (constitution, sym_name, db_trial_cnt) = store_of(state)
+    let (constitution, risk_policy_opt, sym_name, db_trial_cnt) = store_of(state)
         .run(move |db| {
             ensure_seeded(db)?;
             let c = load_constitution_in_db(db)?;
+            let rp = load_active_risk_policy_in_db(db).ok();
             let nm = lookup_symbol_name_in_db(db, &sym_owned);
             let tc = db
                 .query_row(
@@ -2356,10 +2384,10 @@ pub(super) async fn evaluate_strategy_in_sandbox_with_context(
                 )
                 .unwrap_or(1)
                 .max(1) as usize;
-            Ok((c, nm, tc))
+            Ok((c, rp, nm, tc))
         })
         .await
-        .unwrap_or_else(|_| (TradingConstitution::default(), sym.to_owned(), 1));
+        .unwrap_or_else(|_| (TradingConstitution::default(), None, sym.to_owned(), 1));
 
     let bars_for_run = bars_opt
         .clone()
@@ -2402,7 +2430,7 @@ pub(super) async fn evaluate_strategy_in_sandbox_with_context(
         );
     let eff_trial = trial_count_override.unwrap_or(db_trial_cnt).max(1);
 
-    studio_backtest::run_backtest_with_constitution(
+    studio_backtest::run_backtest_with_policy(
         studio_backtest::BacktestParams {
             symbol: sym,
             symbol_name: &sym_name,
@@ -2427,6 +2455,7 @@ pub(super) async fn evaluate_strategy_in_sandbox_with_context(
             identical_code_in_library: false,
         },
         Some(&constitution),
+        risk_policy_opt.as_ref(),
     )
 }
 
@@ -2639,6 +2668,9 @@ pub(super) async fn post_lab_ablation(
 
     let enhanced_code =
         studio_backtest::build_ablation_enhanced_code(&req.code, &mod_code, 1.0_f64);
+    let has_fin_pit = enhanced_bars
+        .iter()
+        .any(|b| b.roe_pit.is_some() || b.rev_yoy_pit.is_some());
     let enhanced = evaluate_strategy_in_sandbox(
         &state,
         &sym,
@@ -2683,6 +2715,11 @@ pub(super) async fn post_lab_ablation(
 
     let mode_label = format!("✓ 实采「{mod_name}」PIT 切片注入（{pit_injected_bars} 根）");
 
+    let rp_audit = store_of(&state)
+        .run(load_active_risk_policy_in_db)
+        .await
+        .ok();
+
     Ok(Json(json!({
         "status": "ok",
         "can_compare": true,
@@ -2696,6 +2733,8 @@ pub(super) async fn post_lab_ablation(
         "module_data_label": mode_label,
         "pit_injected_bars": pit_injected_bars,
         "data_source": data_source,
+        "effective_portfolio_cap_pct": rp_audit.as_ref().map(|r| r.single_cap_pct).unwrap_or(25.0),
+        "risk_policy_applied": rp_audit.as_ref().map(|r| r.to_audit_json(has_fin_pit, &[])).unwrap_or(Value::Null),
         "baseline": {
             "cagr_pct": baseline.cagr_pct,
             "oos_sharpe": baseline.oos_sharpe,
@@ -2839,6 +2878,9 @@ pub(super) async fn post_handcraft_evaluate(
         &bars_for_eval,
         &constitution,
     );
+    let hc_fin_pit = bars_for_eval
+        .iter()
+        .any(|b| b.roe_pit.is_some() || b.rev_yoy_pit.is_some());
     let outcome = evaluate_strategy_in_sandbox_with_context(
         &state,
         &sym,
@@ -2984,6 +3026,10 @@ pub(super) async fn post_handcraft_evaluate(
         updated_strategies = Some(cards);
     }
 
+    let hc_rp = store_of(&state)
+        .run(load_active_risk_policy_in_db)
+        .await
+        .ok();
     let tier_report = outcome.tier_report.clone();
     let handcraft_upgrade_prompt = bar_upgrade_err.and_then(|e| e.upgrade_prompt);
     Ok(Json(json!({
@@ -2999,6 +3045,8 @@ pub(super) async fn post_handcraft_evaluate(
         "outcome": outcome,
         "strategies": updated_strategies,
         "upgrade_prompt": handcraft_upgrade_prompt,
+        "effective_portfolio_cap_pct": hc_rp.as_ref().map(|r| r.single_cap_pct).unwrap_or(25.0),
+        "risk_policy_applied": hc_rp.as_ref().map(|r| r.to_audit_json(hc_fin_pit, &[])).unwrap_or(Value::Null),
     })))
 }
 
@@ -3149,29 +3197,32 @@ pub(super) async fn post_portfolio_backtest(
     let slippage = req.slippage_bps.clamp(0.0, 50.0);
     let scope_key = build_trial_scope_key(&syms, "daily");
 
-    let (profile, constitution, server_trial_count, pool_items, library_curves) = store_of(&state)
-        .run(move |db| {
-            ensure_seeded(db)?;
-            let constitution = load_constitution_in_db(db)?;
-            let trial_cnt = increment_trial_count_in_db(db, &scope_key)?;
-            let cards: Vec<StrategyCard> = load_json_rows(
-                db,
-                "SELECT body_json FROM strategy_cards ORDER BY created_at DESC, id ASC",
-            )?;
-            let curves: Vec<Vec<f64>> = cards
-                .into_iter()
-                .filter(|c| c.status == "ACTIVE" && c.spark_points.len() >= 4)
-                .map(|c| c.spark_points)
-                .collect();
-            Ok((
-                active_profile(db)?,
-                constitution,
-                trial_cnt,
-                load_symbol_pool(db)?,
-                curves,
-            ))
-        })
-        .await?;
+    let (profile, constitution, risk_policy, server_trial_count, pool_items, library_curves) =
+        store_of(&state)
+            .run(move |db| {
+                ensure_seeded(db)?;
+                let constitution = load_constitution_in_db(db)?;
+                let risk_policy = load_active_risk_policy_in_db(db)?;
+                let trial_cnt = increment_trial_count_in_db(db, &scope_key)?;
+                let cards: Vec<StrategyCard> = load_json_rows(
+                    db,
+                    "SELECT body_json FROM strategy_cards ORDER BY created_at DESC, id ASC",
+                )?;
+                let curves: Vec<Vec<f64>> = cards
+                    .into_iter()
+                    .filter(|c| c.status == "ACTIVE" && c.spark_points.len() >= 4)
+                    .map(|c| c.spark_points)
+                    .collect();
+                Ok((
+                    active_profile(db)?,
+                    constitution,
+                    risk_policy,
+                    trial_cnt,
+                    load_symbol_pool(db)?,
+                    curves,
+                ))
+            })
+            .await?;
 
     // 并发拉取多标的日线并按公共交易日交集严格对齐（缺真实数据时透明标注并禁止铸卡）
     let fetch_futs = syms.iter().map(|sym| {
@@ -3290,7 +3341,11 @@ pub(super) async fn post_portfolio_backtest(
         studio_sandbox::execute_python_portfolio_weights(raw_code, &universe_json, &params_json)
             .await;
     let gates = default_custom_gates();
-    let outcome = studio_backtest::run_multi_asset_backtest_with_constitution(
+    let port_has_fin_pit = aligned_bars.iter().any(|(_, bs)| {
+        bs.iter()
+            .any(|b| b.roe_pit.is_some() || b.rev_yoy_pit.is_some())
+    });
+    let outcome = studio_backtest::run_multi_asset_backtest_with_policy(
         studio_backtest::PortfolioBacktestParams {
             symbols: &aligned_syms,
             symbol_names: &aligned_names,
@@ -3316,6 +3371,7 @@ pub(super) async fn post_portfolio_backtest(
             library_curves: &library_curves,
         },
         Some(&constitution),
+        Some(&risk_policy),
     );
 
     let sandbox_rejection = crate::ashare_rules::classify_sandbox_rejection(
@@ -3440,6 +3496,8 @@ pub(super) async fn post_portfolio_backtest(
         "minted_card": minted_card_val,
         "outcome": outcome,
         "strategies": updated_strategies,
+        "effective_portfolio_cap_pct": risk_policy.single_cap_pct,
+        "risk_policy_applied": risk_policy.to_audit_json(port_has_fin_pit, &[]),
     })))
 }
 

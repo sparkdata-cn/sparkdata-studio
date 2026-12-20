@@ -1630,6 +1630,15 @@ pub fn run_backtest_with_constitution(
     p: BacktestParams<'_>,
     constitution: Option<&crate::studio_models::TradingConstitution>,
 ) -> BacktestOutcome {
+    run_backtest_with_policy(p, constitution, None)
+}
+
+/// 完整内环确定性撮合回测引擎：叠加个人交易铁律与活跃风控策略（单笔止损、峰值熔断、高波降仓、`g1..g6` 硬守卫与白名单 DIY 防线）。
+pub fn run_backtest_with_policy(
+    p: BacktestParams<'_>,
+    constitution: Option<&crate::studio_models::TradingConstitution>,
+    risk_policy: Option<&crate::risk_policy::ActiveRiskPolicy>,
+) -> BacktestOutcome {
     let BacktestParams {
         symbol,
         symbol_name,
@@ -1702,15 +1711,13 @@ pub fn run_backtest_with_constitution(
     let mut suspension_skips = 0usize;
 
     let sec_rule = classify_ashare_security(symbol, symbol_name);
-    let limit_pct = if sec_rule.is_bse {
-        sec_rule.limit_pct
-    } else if sec_rule.is_growth {
-        (profile.growth_limit_pct / 100.0).max(0.01)
-    } else if sec_rule.is_st {
-        sec_rule.limit_pct
-    } else {
-        (profile.main_limit_pct / 100.0).max(0.01)
-    };
+    let limit_pct = crate::ashare_rules::resolve_effective_limit_pct(&sec_rule, profile);
+    let enforce_limit_susp = risk_policy
+        .map(|rp| rp.enforce_limit_suspension)
+        .unwrap_or(true);
+    let enforce_t1 = risk_policy
+        .map(|rp| rp.enforce_t_plus_one)
+        .unwrap_or(profile.t_plus_one);
     let lot = profile.lot_size.max(1);
     let slip = slippage_bps.clamp(0.0, 100.0) / 10_000.0;
     let comm_rate = dec(profile.commission_bps / 10_000.0);
@@ -1731,6 +1738,8 @@ pub fn run_backtest_with_constitution(
     let stride = (bars.len() / 60).max(1);
 
     let mut prev_day_close = bars[0].open.max(0.001);
+    let mut prev_day_equity = initial_cash;
+    let mut day_turnover_notional = Decimal::ZERO;
     for i in 0..bars.len() {
         let bar = &bars[i];
         // T+1 解锁与涨跌停参考昨收（跨交易日才切换昨收并解锁昨日买入，确保日内分钟线涨跌停与 T+1 准确）
@@ -1743,6 +1752,9 @@ pub fn run_backtest_with_constitution(
             if cur_day != prev_day {
                 bought_today = 0;
                 prev_day_close = bars[i - 1].close.max(0.001);
+                prev_day_equity =
+                    (cash + dec(bars[i - 1].close) * Decimal::from(shares)).max(Decimal::ONE);
+                day_turnover_notional = Decimal::ZERO;
             }
         }
         let exec_base = if bar.open > 0.0 { bar.open } else { bar.close };
@@ -1754,7 +1766,7 @@ pub fn run_backtest_with_constitution(
         let mut skipped_limit_today = false;
 
         // 严格消除同 Bar 收盘成交前视偏差：Bar i 仅执行 Bar i-1 收盘后生成的目标仓位，并按 Bar i 开盘价撮合
-        let target_w = if i > 0 {
+        let mut target_w = if i > 0 {
             signals[i - 1].clamp(0.0, 1.0)
         } else {
             0.0
@@ -1762,8 +1774,51 @@ pub fn run_backtest_with_constitution(
         let exec_base_dec = dec(exec_base);
         let px_dec = dec(bar.close);
         let total_equity_exec = cash + exec_base_dec * Decimal::from(shares);
+        let cur_weight_ratio = if total_equity_exec > Decimal::ZERO {
+            ((exec_base_dec * Decimal::from(shares)) / total_equity_exec)
+                .to_f64()
+                .unwrap_or(0.0)
+                .clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
 
-        if bar.suspended {
+        let mut policy_block_buy = false;
+        if let Some(rp) = risk_policy
+            && i > 0
+        {
+            let cur_nav_open = (total_equity_exec / initial_cash).to_f64().unwrap_or(1.0);
+            let live_dd_pct = ((cur_nav_open / peak_nav.max(1e-6)) - 1.0) * 100.0;
+            let day_ret_pct = ((total_equity_exec / prev_day_equity.max(Decimal::ONE))
+                .to_f64()
+                .unwrap_or(1.0)
+                - 1.0)
+                * 100.0;
+            let hv20 = crate::ashare_rules::compute_recent_hv20(&bars, i);
+            let in_earnings = crate::ashare_rules::is_earnings_announcement_window(&bars, i);
+            let (adj_w, blk, _) = rp.adjust_weight_ratio(
+                target_w,
+                cur_weight_ratio,
+                hv20,
+                live_dd_pct,
+                day_ret_pct,
+                in_earnings,
+                false,
+            );
+            target_w = adj_w;
+            policy_block_buy = blk;
+            // 单笔硬止损：浮亏触发铁律阈值时强制降仓为 0（严格走下方卖出腿，绝不穿透 T+1 与跌停板）
+            if shares > 0 && avg_cost > Decimal::ZERO {
+                let open_pnl_pct =
+                    ((exec_base_dec / avg_cost).to_f64().unwrap_or(1.0) - 1.0) * 100.0;
+                if open_pnl_pct <= rp.single_trade_stop_pct {
+                    target_w = 0.0;
+                    policy_block_buy = true;
+                }
+            }
+        }
+
+        if enforce_limit_susp && bar.suspended {
             suspension_skips += 1;
         } else if i > 0 {
             let desired_value = total_equity_exec * dec(target_w);
@@ -1771,7 +1826,7 @@ pub fn run_backtest_with_constitution(
             let diff = desired_value - current_value;
             let threshold = total_equity_exec * dec(0.06);
 
-            if diff > threshold && entry_ban_reason.is_none() {
+            if diff > threshold && !policy_block_buy && entry_ban_reason.is_none() {
                 let const_buy_block = constitution.and_then(|c| {
                     crate::ashare_rules::is_buy_blocked_by_constitution_on_bar(
                         symbol,
@@ -1784,16 +1839,28 @@ pub fn run_backtest_with_constitution(
                         c,
                     )
                 });
-                if day_chg >= limit_pct - 0.002 || const_buy_block.is_some() {
+                let hit_limit_up = enforce_limit_susp && day_chg >= limit_pct - 0.002;
+                if hit_limit_up || const_buy_block.is_some() {
                     limit_up_skips += 1;
                     skipped_limit_today = true;
                 } else {
                     let exec_px = dec(exec_base * (1.0 + slip));
+                    let mut buy_budget_val = diff;
+                    if let Some(rp) = risk_policy
+                        && rp.enforce_turnover_budget
+                    {
+                        let max_turn = total_equity_exec * dec(rp.max_daily_turnover_pct / 100.0);
+                        let rem_turn = (max_turn - day_turnover_notional).max(Decimal::ZERO);
+                        buy_budget_val = buy_budget_val.min(rem_turn);
+                    }
                     let max_affordable = (cash
                         / (exec_px * (Decimal::ONE + comm_rate + transfer_rate)))
                         .to_i64()
                         .unwrap_or(0);
-                    let want_shares = (diff / exec_px).to_i64().unwrap_or(0).min(max_affordable);
+                    let want_shares = (buy_budget_val / exec_px)
+                        .to_i64()
+                        .unwrap_or(0)
+                        .min(max_affordable);
                     let buy_shares = (want_shares / lot) * lot;
                     if buy_shares >= lot {
                         let notional = exec_px * Decimal::from(buy_shares);
@@ -1801,25 +1868,26 @@ pub fn run_backtest_with_constitution(
                         let fee = comm + notional * transfer_rate;
                         if cash >= notional + fee {
                             let new_total_shares = shares + buy_shares;
-                            avg_cost = (avg_cost * Decimal::from(shares) + notional)
+                            avg_cost = (avg_cost * Decimal::from(shares) + notional + fee)
                                 / Decimal::from(new_total_shares);
                             cash -= notional + fee;
                             shares = new_total_shares;
-                            if profile.t_plus_one {
+                            if enforce_t1 {
                                 bought_today += buy_shares;
                             }
+                            day_turnover_notional += notional;
                             total_fees += fee;
                             trades_count += 1;
                         }
                     }
                 }
             } else if -diff > threshold && shares > 0 {
-                let sellable = if profile.t_plus_one {
+                let sellable = if enforce_t1 {
                     (shares - bought_today).max(0)
                 } else {
                     shares
                 };
-                if day_chg <= -(limit_pct - 0.002) {
+                if enforce_limit_susp && day_chg <= -(limit_pct - 0.002) {
                     limit_up_skips += 1;
                     skipped_limit_today = true;
                 } else if sellable > 0 {
@@ -1836,10 +1904,12 @@ pub fn run_backtest_with_constitution(
                         let fee = comm + notional * (stamp_rate + transfer_rate);
                         cash += (notional - fee).max(Decimal::ZERO);
                         shares -= sell_shares;
+                        day_turnover_notional += notional;
                         total_fees += fee;
                         trades_count += 1;
                         total_sells += 1;
-                        if exec_px > avg_cost {
+                        let net_realized = (exec_px - avg_cost) * Decimal::from(sell_shares) - fee;
+                        if net_realized > Decimal::ZERO {
                             winning_sells += 1;
                         }
                         if shares == 0 {
@@ -2285,32 +2355,87 @@ pub fn generate_native_rotation_weights(
 
 pub type AlignedUniverse = (Vec<String>, Vec<String>, Vec<(String, Vec<DailyBar>)>);
 
-/// 将多只标的的日线严格按共同交易日交集对齐（确保横截面多标的轮动 0 错位、0 未来函数）。
+/// 将多只标的的日线按公共时间窗内的**交易日并集**对齐，并对单只标的停牌缺失日做严格因果前值填充（LOCF）且标 `suspended = true`。
+/// 彻底避免“一只标的停牌、其余正常标的整天被蒸发”的失真，同时保证扩展 PIT 字段绝不后向回填未来公告值。
 pub fn align_universe_bars(raw: Vec<(String, String, Vec<DailyBar>)>) -> AlignedUniverse {
     if raw.is_empty() {
         return (vec![], vec![], vec![]);
     }
-    let mut common_dates: std::collections::BTreeSet<String> =
-        raw[0].2.iter().map(|b| b.date.clone()).collect();
-    for (_, _, bars) in raw.iter().skip(1) {
-        let set: std::collections::BTreeSet<String> = bars.iter().map(|b| b.date.clone()).collect();
-        common_dates.retain(|d| set.contains(d));
+    let mut win_start: Option<String> = None;
+    let mut win_end: Option<String> = None;
+    for (_, _, bars) in &raw {
+        let first_d = bars.iter().map(|b| b.date.as_str()).min();
+        let last_d = bars.iter().map(|b| b.date.as_str()).max();
+        let (Some(fd), Some(ld)) = (first_d, last_d) else {
+            return (vec![], vec![], vec![]);
+        };
+        win_start = Some(match win_start {
+            Some(cur) if cur.as_str() >= fd => cur,
+            _ => fd.to_owned(),
+        });
+        win_end = Some(match win_end {
+            Some(cur) if cur.as_str() <= ld => cur,
+            _ => ld.to_owned(),
+        });
     }
-    let ordered_dates: Vec<String> = common_dates.into_iter().collect();
+    let (Some(start_dt), Some(end_dt)) = (win_start, win_end) else {
+        return (vec![], vec![], vec![]);
+    };
+    if start_dt > end_dt {
+        return (vec![], vec![], vec![]);
+    }
+
+    let mut union_dates: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for (_, _, bars) in &raw {
+        for b in bars {
+            if b.date >= start_dt && b.date <= end_dt {
+                union_dates.insert(b.date.clone());
+            }
+        }
+    }
+    let ordered_dates: Vec<String> = union_dates.into_iter().collect();
     let symbols: Vec<String> = raw.iter().map(|(s, _, _)| s.clone()).collect();
     let names: Vec<String> = raw.iter().map(|(_, n, _)| n.clone()).collect();
     let aligned: Vec<(String, Vec<DailyBar>)> = raw
         .into_iter()
         .map(|(sym, _, bars)| {
-            let map: std::collections::HashMap<String, DailyBar> =
-                bars.into_iter().map(|b| (b.date.clone(), b)).collect();
-            let series: Vec<DailyBar> = ordered_dates
-                .iter()
-                .filter_map(|d| map.get(d).cloned())
-                .collect();
+            let mut by_date: std::collections::BTreeMap<String, DailyBar> =
+                std::collections::BTreeMap::new();
+            for b in bars {
+                by_date.insert(b.date.clone(), b);
+            }
+            // 在 start_dt 之前或当天寻找最近已知收盘价作为 LOCF 初始状态（绝不后向窥视未来）
+            let mut last_known: Option<DailyBar> = by_date
+                .range(..=start_dt.clone())
+                .next_back()
+                .map(|(_, b)| b.clone());
+            let mut series: Vec<DailyBar> = Vec::with_capacity(ordered_dates.len());
+            for dt in &ordered_dates {
+                if let Some(real_bar) = by_date.get(dt) {
+                    last_known = Some(real_bar.clone());
+                    series.push(real_bar.clone());
+                } else if let Some(prev) = &last_known {
+                    series.push(DailyBar {
+                        date: dt.clone(),
+                        open: prev.close,
+                        high: prev.close,
+                        low: prev.close,
+                        close: prev.close,
+                        volume: 0.0,
+                        suspended: true,
+                        pe_ttm: prev.pe_ttm,
+                        pb: prev.pb,
+                        roe_pit: prev.roe_pit,
+                        rev_yoy_pit: prev.rev_yoy_pit,
+                    });
+                }
+            }
             (sym, series)
         })
         .collect();
+    if aligned.iter().any(|(_, s)| s.len() != ordered_dates.len()) {
+        return (vec![], vec![], vec![]);
+    }
     (symbols, names, aligned)
 }
 
@@ -2349,6 +2474,15 @@ pub fn run_multi_asset_backtest(p: PortfolioBacktestParams<'_>) -> PortfolioBack
 pub fn run_multi_asset_backtest_with_constitution(
     p: PortfolioBacktestParams<'_>,
     constitution: Option<&crate::studio_models::TradingConstitution>,
+) -> PortfolioBacktestOutcome {
+    run_multi_asset_backtest_with_policy(p, constitution, None)
+}
+
+/// 完整内环多标的横截面轮动撮合引擎：叠加个人交易铁律与活跃风控策略（单票上限、最多持仓、峰值熔断、单笔止损、高波降仓及 `g1..g6`）。
+pub fn run_multi_asset_backtest_with_policy(
+    p: PortfolioBacktestParams<'_>,
+    constitution: Option<&crate::studio_models::TradingConstitution>,
+    risk_policy: Option<&crate::risk_policy::ActiveRiskPolicy>,
 ) -> PortfolioBacktestOutcome {
     let n_days = p.aligned.first().map(|(_, b)| b.len()).unwrap_or(0);
     let n_syms = p.aligned.len();
@@ -2398,6 +2532,12 @@ pub fn run_multi_asset_backtest_with_constitution(
     let mut winning_sells = 0usize;
     let mut total_sells = 0usize;
 
+    let enforce_limit_susp = risk_policy
+        .map(|rp| rp.enforce_limit_suspension)
+        .unwrap_or(true);
+    let enforce_t1 = risk_policy
+        .map(|rp| rp.enforce_t_plus_one)
+        .unwrap_or(p.profile.t_plus_one);
     let lot = p.profile.lot_size.max(1);
     let slip = p.slippage_bps.clamp(0.0, 100.0) / 10_000.0;
     let comm_rate = dec(p.profile.commission_bps / 10_000.0);
@@ -2414,6 +2554,8 @@ pub fn run_multi_asset_backtest_with_constitution(
 
     let mut peak_nav = 1.0_f64;
     let mut max_dd = 0.0_f64;
+    let mut prev_day_equity = initial_cash;
+    let mut day_turnover_notional = Decimal::ZERO;
     let mut daily_navs = Vec::with_capacity(n_days);
     let mut daily_bench_bars = Vec::with_capacity(n_days);
     let mut curve = Vec::new();
@@ -2437,6 +2579,12 @@ pub fn run_multi_asset_backtest_with_constitution(
                 .unwrap_or(p.aligned[0].1[i - 1].date.as_str());
             if cur_day != prev_day {
                 bought_today.fill(0);
+                let mut peq = cash;
+                for (s_idx, (_, bars)) in p.aligned.iter().enumerate() {
+                    peq += dec(bars[i - 1].close) * Decimal::from(shares[s_idx]);
+                }
+                prev_day_equity = peq.max(Decimal::ONE);
+                day_turnover_notional = Decimal::ZERO;
             }
         }
 
@@ -2454,20 +2602,95 @@ pub fn run_multi_asset_backtest_with_constitution(
         if i > 0 && !sandbox_failed {
             let day_w = &weights[i - 1];
             let mut desired: Vec<f64> = Vec::with_capacity(n_syms);
-            let mut sum_w = 0.0;
-            for (s_idx, (sym, _)) in p.aligned.iter().enumerate() {
+            let mut buy_blocked: Vec<bool> = vec![false; n_syms];
+            let cur_nav_open = (total_equity_exec / initial_cash).to_f64().unwrap_or(1.0);
+            let live_dd_pct = ((cur_nav_open / peak_nav.max(1e-6)) - 1.0) * 100.0;
+            let day_ret_pct = ((total_equity_exec / prev_day_equity.max(Decimal::ONE))
+                .to_f64()
+                .unwrap_or(1.0)
+                - 1.0)
+                * 100.0;
+
+            for (s_idx, (sym, bars)) in p.aligned.iter().enumerate() {
                 let is_banned = p.banned_symbols.get(s_idx).copied().unwrap_or(false);
-                let w = if is_banned {
+                let raw_w = if is_banned {
                     0.0
                 } else {
                     day_w.get(sym).copied().unwrap_or(0.0).clamp(0.0, 1.0)
                 };
-                desired.push(w);
-                sum_w += w;
+                if let Some(rp) = risk_policy {
+                    let exec_base = if bars[i].open > 0.0 {
+                        bars[i].open
+                    } else {
+                        bars[i].close
+                    };
+                    let cur_w = if total_equity_exec > Decimal::ZERO {
+                        ((dec(exec_base) * Decimal::from(shares[s_idx])) / total_equity_exec)
+                            .to_f64()
+                            .unwrap_or(0.0)
+                            .clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    let hv20 = crate::ashare_rules::compute_recent_hv20(bars, i);
+                    let in_earnings = crate::ashare_rules::is_earnings_announcement_window(bars, i);
+                    let (mut adj_w, mut blk, _) = rp.adjust_weight_ratio(
+                        raw_w,
+                        cur_w,
+                        hv20,
+                        live_dd_pct,
+                        day_ret_pct,
+                        in_earnings,
+                        true,
+                    );
+                    if shares[s_idx] > 0 && avg_cost[s_idx] > Decimal::ZERO {
+                        let open_pnl_pct =
+                            ((dec(exec_base) / avg_cost[s_idx]).to_f64().unwrap_or(1.0) - 1.0)
+                                * 100.0;
+                        if open_pnl_pct <= rp.single_trade_stop_pct {
+                            adj_w = 0.0;
+                            blk = true;
+                        }
+                    }
+                    desired.push(adj_w);
+                    buy_blocked[s_idx] = blk;
+                } else {
+                    desired.push(raw_w);
+                }
             }
-            if sum_w > 1.0 {
-                for w in &mut desired {
-                    *w /= sum_w;
+
+            if let Some(rp) = risk_policy {
+                // 限制最多持仓只数（按目标权重从高到低截断）
+                let mut ranked: Vec<(usize, f64)> = desired
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, w)| **w > 0.0005)
+                    .map(|(idx, w)| (idx, *w))
+                    .collect();
+                if ranked.len() > rp.max_holdings {
+                    ranked.sort_by(|a, b| {
+                        b.1.partial_cmp(&a.1)
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                            .then_with(|| a.0.cmp(&b.0))
+                    });
+                    for (idx, _) in ranked.iter().skip(rp.max_holdings) {
+                        desired[*idx] = 0.0;
+                    }
+                }
+                let max_exp_ratio = (rp.max_exposure_pct / 100.0).clamp(0.10, 1.0);
+                let sum_w: f64 = desired.iter().sum();
+                if sum_w > max_exp_ratio && sum_w > 0.0 {
+                    let scale = max_exp_ratio / sum_w;
+                    for w in &mut desired {
+                        *w *= scale;
+                    }
+                }
+            } else {
+                let sum_w: f64 = desired.iter().sum();
+                if sum_w > 1.0 {
+                    for w in &mut desired {
+                        *w /= sum_w;
+                    }
                 }
             }
             for (s_idx, w) in desired.iter().enumerate() {
@@ -2478,10 +2701,10 @@ pub fn run_multi_asset_backtest_with_constitution(
             for s_idx in 0..n_syms {
                 let (_sym, bars) = &p.aligned[s_idx];
                 let bar = &bars[i];
-                if bar.suspended || shares[s_idx] <= 0 {
+                if (enforce_limit_susp && bar.suspended) || shares[s_idx] <= 0 {
                     continue;
                 }
-                let sellable = if p.profile.t_plus_one {
+                let sellable = if enforce_t1 {
                     (shares[s_idx] - bought_today[s_idx]).max(0)
                 } else {
                     shares[s_idx]
@@ -2497,16 +2720,8 @@ pub fn run_multi_asset_backtest_with_constitution(
                     0.0
                 };
                 let rule = &sec_rules[s_idx];
-                let lim = if rule.is_bse {
-                    rule.limit_pct
-                } else if rule.is_growth {
-                    (p.profile.growth_limit_pct / 100.0).max(0.01)
-                } else if rule.is_st {
-                    rule.limit_pct
-                } else {
-                    (p.profile.main_limit_pct / 100.0).max(0.01)
-                };
-                if day_chg <= -lim + 0.002 {
+                let lim = crate::ashare_rules::resolve_effective_limit_pct(rule, p.profile);
+                if enforce_limit_susp && day_chg <= -lim + 0.002 {
                     continue;
                 }
                 let px_dec = dec(exec_base);
@@ -2531,12 +2746,13 @@ pub fn run_multi_asset_backtest_with_constitution(
                         let comm = (gross * comm_rate).max(min_comm);
                         let fee = comm + gross * (stamp_rate + transfer_rate);
                         cash += (gross - fee).max(Decimal::ZERO);
+                        day_turnover_notional += gross;
                         total_fees += fee;
                         let realized =
                             (exec_px - avg_cost[s_idx]) * Decimal::from(sell_shares) - fee;
                         sym_pnl_yuan[s_idx] += realized.to_f64().unwrap_or(0.0);
                         total_sells += 1;
-                        if exec_px > avg_cost[s_idx] {
+                        if realized > Decimal::ZERO {
                             winning_sells += 1;
                         }
                         shares[s_idx] -= sell_shares;
@@ -2552,13 +2768,13 @@ pub fn run_multi_asset_backtest_with_constitution(
             // 2. 买入增仓腿
             for s_idx in 0..n_syms {
                 let is_banned = p.banned_symbols.get(s_idx).copied().unwrap_or(false);
-                if is_banned || p.entry_ban_reason.is_some() {
+                if is_banned || buy_blocked[s_idx] || p.entry_ban_reason.is_some() {
                     continue;
                 }
                 let (sym, bars) = &p.aligned[s_idx];
                 let sname = p.symbol_names.get(s_idx).map(|s| s.as_str()).unwrap_or("");
                 let bar = &bars[i];
-                if bar.suspended || desired[s_idx] <= 0.01 {
+                if (enforce_limit_susp && bar.suspended) || desired[s_idx] <= 0.01 {
                     continue;
                 }
                 let exec_base = if bar.open > 0.0 { bar.open } else { bar.close };
@@ -2569,27 +2785,26 @@ pub fn run_multi_asset_backtest_with_constitution(
                     0.0
                 };
                 let rule = &sec_rules[s_idx];
-                let lim = if rule.is_bse {
-                    rule.limit_pct
-                } else if rule.is_growth {
-                    (p.profile.growth_limit_pct / 100.0).max(0.01)
-                } else if rule.is_st {
-                    rule.limit_pct
-                } else {
-                    (p.profile.main_limit_pct / 100.0).max(0.01)
-                };
+                let lim = crate::ashare_rules::resolve_effective_limit_pct(rule, p.profile);
                 let const_buy_block = constitution.and_then(|c| {
                     crate::ashare_rules::is_buy_blocked_by_constitution_on_bar(
                         sym, sname, bars, i, exec_base, day_chg, lim, c,
                     )
                 });
-                if day_chg >= lim - 0.002 || const_buy_block.is_some() {
+                if (enforce_limit_susp && day_chg >= lim - 0.002) || const_buy_block.is_some() {
                     continue;
                 }
                 let px_dec = dec(exec_base);
                 let cur_val = px_dec * Decimal::from(shares[s_idx]);
                 let target_val = total_equity_exec * dec(desired[s_idx]);
-                let diff = target_val - cur_val;
+                let mut diff = target_val - cur_val;
+                if let Some(rp) = risk_policy
+                    && rp.enforce_turnover_budget
+                {
+                    let max_turn = total_equity_exec * dec(rp.max_daily_turnover_pct / 100.0);
+                    let rem_turn = (max_turn - day_turnover_notional).max(Decimal::ZERO);
+                    diff = diff.min(rem_turn);
+                }
                 if diff > total_equity_exec * dec(0.05) {
                     let exec_px = dec(exec_base * (1.0 + slip));
                     let budget = diff.min((cash - min_comm).max(Decimal::ZERO));
@@ -2602,12 +2817,13 @@ pub fn run_multi_asset_backtest_with_constitution(
                             if cash >= gross + fee {
                                 let old_val = avg_cost[s_idx] * Decimal::from(shares[s_idx]);
                                 shares[s_idx] += buy_shares;
-                                if p.profile.t_plus_one {
+                                if enforce_t1 {
                                     bought_today[s_idx] += buy_shares;
                                 }
                                 avg_cost[s_idx] =
                                     (old_val + gross + fee) / Decimal::from(shares[s_idx]);
                                 cash = (cash - gross - fee).max(Decimal::ZERO);
+                                day_turnover_notional += gross;
                                 total_fees += fee;
                                 trades_count += 1;
                                 sym_trades[s_idx] += 1;
@@ -3954,5 +4170,262 @@ mod tests {
         assert_eq!(out_banned.trades_count, 0);
         assert!(!out_banned.can_mint);
         assert_eq!(out_banned.gate_results[0].actual_label, "交易宪法禁买拦截");
+    }
+
+    #[test]
+    fn star_and_chinext_etf_use_20pct_limit_without_false_10pct_skip() {
+        let prof = default_market_profiles().remove(0);
+        let gates = default_custom_gates();
+        for (sym, name) in [
+            ("XSHG:588000", "科创50ETF"),
+            ("XSHE:159915", "创业板ETF"),
+            ("XSHE:159967", "创成长ETF"),
+        ] {
+            let mut bars: Vec<DailyBar> = (0..40)
+                .map(|i| DailyBar {
+                    date: format!("2026-03-{:02}", (i % 28) + 1),
+                    open: 1.0,
+                    high: 1.02,
+                    low: 0.99,
+                    close: 1.0,
+                    volume: 20_000_000.0,
+                    suspended: false,
+                    pe_ttm: None,
+                    pb: None,
+                    roe_pit: None,
+                    rev_yoy_pit: None,
+                })
+                .collect();
+            // 第 2 根开盘跳涨 +15%：20% 涨跌停 ETF 应正常成交，不得被误按 10% 拦掉
+            bars[2].open = 1.15;
+            bars[2].high = 1.16;
+            bars[2].close = 1.15;
+            let mut sigs = vec![0.0; 40];
+            sigs[1] = 0.8;
+            let out = run_backtest(BacktestParams {
+                symbol: sym,
+                symbol_name: name,
+                strategy_kind: "cross_asset_momentum",
+                code: "def generate_signals(bars, params):\n    return [0.0]*len(bars)\n",
+                lookback: 10,
+                stop_loss: 0.08,
+                slippage_bps: 0.0,
+                initial_capital: 100_000.0,
+                entry_ban_reason: None,
+                profile: &prof,
+                gates: &gates,
+                bars_input: Some(bars),
+                data_source: "sparkdata_authenticated",
+                signal_engine: "python_sandbox",
+                precomputed_signals: Some(sigs),
+                lookahead_clean: true,
+                sandbox_runtime_ms: 1,
+                sandbox_error: "",
+                trial_count: 1,
+                library_curves: &[],
+                identical_code_in_library: false,
+            });
+            assert_eq!(
+                out.limit_up_skips, 0,
+                "{sym} +15% must not be limit-skipped"
+            );
+            assert!(
+                out.trades_count >= 1,
+                "{sym} should execute buy on +15% day"
+            );
+        }
+    }
+
+    #[test]
+    fn align_universe_bars_uses_date_union_with_causal_locf_suspension() {
+        let mk = |d: &str, px: f64, roe: Option<f64>| DailyBar {
+            date: d.into(),
+            open: px,
+            high: px,
+            low: px,
+            close: px,
+            volume: 1_000_000.0,
+            suspended: false,
+            pe_ttm: Some(15.0),
+            pb: Some(2.0),
+            roe_pit: roe,
+            rev_yoy_pit: Some(10.0),
+        };
+        let a_bars = vec![
+            mk("2026-01-02", 10.0, Some(12.0)),
+            mk("2026-01-03", 10.5, Some(12.0)),
+            mk("2026-01-04", 11.0, Some(12.0)),
+            mk("2026-01-05", 11.5, Some(12.0)),
+            mk("2026-01-06", 12.0, Some(12.0)),
+        ];
+        // B 股在 01-03、01-04、01-05 停牌缺失 3 天，复牌 01-06 才公告新 ROE = 18.0
+        let b_bars = vec![
+            mk("2026-01-02", 20.0, Some(12.0)),
+            mk("2026-01-06", 22.0, Some(18.0)),
+        ];
+        let (_, _, aligned) = align_universe_bars(vec![
+            ("XSHG:600519".into(), "A".into(), a_bars),
+            ("XSHE:000858".into(), "B".into(), b_bars),
+        ]);
+        assert_eq!(aligned.len(), 2);
+        assert_eq!(
+            aligned[0].1.len(),
+            5,
+            "normal stock must keep all 5 trading days"
+        );
+        assert_eq!(
+            aligned[1].1.len(),
+            5,
+            "suspended stock must fill missing days"
+        );
+        for idx in 1..=3 {
+            let b = &aligned[1].1[idx];
+            assert!(b.suspended, "missing day {idx} must be marked suspended");
+            assert_eq!(b.volume, 0.0);
+            assert!((b.close - 20.0).abs() < 1e-9);
+            assert_eq!(
+                b.roe_pit,
+                Some(12.0),
+                "LOCF must never leak future 18.0 ROE"
+            );
+        }
+        assert!(!aligned[1].1[4].suspended);
+        assert_eq!(aligned[1].1[4].roe_pit, Some(18.0));
+    }
+
+    #[test]
+    fn net_realized_win_rate_deducts_fees_and_stop_loss_respects_limit_down() {
+        let prof = default_market_profiles().remove(0);
+        let gates = default_custom_gates();
+        // 1) 微利但扣买卖佣金+印花税后实亏 -> 胜率必须为 0.0%
+        let mut tiny_bars: Vec<DailyBar> = (0..40)
+            .map(|i| DailyBar {
+                date: format!("2026-04-{:02}", (i % 28) + 1),
+                open: 10.0,
+                high: 10.05,
+                low: 9.95,
+                close: 10.0,
+                volume: 10_000_000.0,
+                suspended: false,
+                pe_ttm: None,
+                pb: None,
+                roe_pit: None,
+                rev_yoy_pit: None,
+            })
+            .collect();
+        tiny_bars[5].open = 10.002;
+        tiny_bars[5].close = 10.002;
+        let mut sigs = vec![0.0; 40];
+        sigs[1] = 0.8; // Bar 2 买入 @ 10.0
+        sigs[2] = 0.8;
+        sigs[3] = 0.8;
+        sigs[4] = 0.0; // Bar 5 卖出 @ 10.002（扣费后必亏）
+        let out_fee = run_backtest(BacktestParams {
+            symbol: "XSHG:600519",
+            symbol_name: "贵州茅台",
+            strategy_kind: "cross_asset_momentum",
+            code: "def generate_signals(bars, params):\n    return [0.0]*len(bars)\n",
+            lookback: 10,
+            stop_loss: 0.08,
+            slippage_bps: 0.0,
+            initial_capital: 100_000.0,
+            entry_ban_reason: None,
+            profile: &prof,
+            gates: &gates,
+            bars_input: Some(tiny_bars),
+            data_source: "sparkdata_authenticated",
+            signal_engine: "python_sandbox",
+            precomputed_signals: Some(sigs),
+            lookahead_clean: true,
+            sandbox_runtime_ms: 1,
+            sandbox_error: "",
+            trial_count: 1,
+            library_curves: &[],
+            identical_code_in_library: false,
+        });
+        assert_eq!(out_fee.trades_count, 2);
+        assert_eq!(
+            out_fee.win_rate_pct, 0.0,
+            "fee-net losing sell must not be counted as a win"
+        );
+
+        // 2) 单笔硬止损遇到一字跌停封死（-10%）时，绝不穿透跌停板，必须顺延到次日可卖日
+        let mut crash_bars: Vec<DailyBar> = (0..40)
+            .map(|i| DailyBar {
+                date: format!("2026-05-{:02}", (i % 28) + 1),
+                open: 10.0,
+                high: 10.0,
+                low: 10.0,
+                close: 10.0,
+                volume: 10_000_000.0,
+                suspended: false,
+                pe_ttm: None,
+                pb: None,
+                roe_pit: None,
+                rev_yoy_pit: None,
+            })
+            .collect();
+        // Bar 2 买入 @ 10.0；Bar 3 一字跌停 @ 9.0（-10% <= -6% 止损线，但跌停封死卖不出）；Bar 4 开盘 @ 8.8（相对 9.0 为 -2.2%，可卖出）
+        crash_bars[3].open = 9.0;
+        crash_bars[3].close = 9.0;
+        for b in crash_bars.iter_mut().skip(4) {
+            b.open = 8.8;
+            b.close = 8.8;
+        }
+        let mut hold_sigs = vec![0.8; 40];
+        hold_sigs[0] = 0.0;
+        let constitution = crate::studio_models::TradingConstitution::default();
+        let gear = &crate::studio_models::default_risk_gears()[1];
+        let mods = crate::studio_models::default_risk_modules();
+        let guards = serde_json::json!([
+            {"id": "g1", "on": true},
+            {"id": "g2", "on": true},
+            {"id": "g3", "on": true},
+            {"id": "g4", "on": true},
+            {"id": "g5", "on": true},
+            {"id": "g6", "on": true},
+        ]);
+        let policy = crate::risk_policy::ActiveRiskPolicy::compile(
+            gear,
+            &mods,
+            &guards,
+            &constitution,
+            &prof,
+        );
+        let out_stop = run_backtest_with_policy(
+            BacktestParams {
+                symbol: "XSHG:600519",
+                symbol_name: "贵州茅台",
+                strategy_kind: "cross_asset_momentum",
+                code: "def generate_signals(bars, params):\n    return [0.0]*len(bars)\n",
+                lookback: 10,
+                stop_loss: 0.08,
+                slippage_bps: 0.0,
+                initial_capital: 100_000.0,
+                entry_ban_reason: None,
+                profile: &prof,
+                gates: &gates,
+                bars_input: Some(crash_bars),
+                data_source: "sparkdata_authenticated",
+                signal_engine: "python_sandbox",
+                precomputed_signals: Some(hold_sigs),
+                lookahead_clean: true,
+                sandbox_runtime_ms: 1,
+                sandbox_error: "",
+                trial_count: 1,
+                library_curves: &[],
+                identical_code_in_library: false,
+            },
+            Some(&constitution),
+            Some(&policy),
+        );
+        assert!(
+            out_stop.limit_up_skips >= 1,
+            "stop-loss on limit-down day must be skipped rather than breaching limit-down"
+        );
+        assert!(
+            out_stop.trades_count >= 2,
+            "stop-loss should execute on the next tradable bar after limit-down opens"
+        );
     }
 }

@@ -1,6 +1,9 @@
 //! 中国 A 股与场内基金统一市场规则引擎（单标的回测、多标的横截面轮动、影子盘账本与交易宪法共用）。
 
-use crate::{studio_models::TradingConstitution, studio_sandbox::AstAuditResult};
+use crate::{
+    studio_models::{MarketProfile, TradingConstitution},
+    studio_sandbox::AstAuditResult,
+};
 use serde::{Deserialize, Serialize};
 
 /// 中国 A 股日频年化交易日统一基数（全站 CAGR、年化波动率、夏普比率与 DSR 唯一日频常量）。
@@ -74,8 +77,31 @@ pub fn normalize_ashare_symbol(raw: &str) -> String {
     up
 }
 
+/// 已知实行 ±20% 涨跌停的深市创业板/双创核心场内 ETF 代码清单（与名称关键词双重兜底）。
+const GROWTH_20PCT_ETF_CODES: &[&str] = &[
+    "159915", "159949", "159952", "159967", "159971", "159977", "159775", "159781", "159782",
+    "159783", "159786", "159788", "159792", "159601", "159605", "159607",
+];
+
+/// 识别场内 ETF 是否属于 ±20% 涨跌停的双创/科创板/创业板 ETF。
+pub fn is_20pct_growth_etf(code: &str, name: &str) -> bool {
+    if code.starts_with("588") || code.starts_with("589") || GROWTH_20PCT_ETF_CODES.contains(&code)
+    {
+        return true;
+    }
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    trimmed.contains("科创")
+        || trimmed.contains("创业板")
+        || trimmed.contains("双创")
+        || trimmed.contains("创50")
+        || trimmed.contains("创成长")
+}
+
 /// 识别中国 A 股与场内基金的板块归属、ST 风险警示状态、涨跌停幅度及印花税豁免规则：
-/// - 场内 ETF/LOF（上交所 `51xxxx`/`56xxxx`/`58xxxx`、深交所 `15xxxx`/`16xxxx`）：`is_etf = true`（统一免征卖出印花税），其中 `588xxx` 科创 ETF 涨跌停 `20%`，其余默认 `10%`；
+/// - 场内 ETF/LOF（上交所 `51xxxx`/`56xxxx`/`58xxxx`、深交所 `15xxxx`/`16xxxx`）：`is_etf = true`（统一免征卖出印花税），其中科创/创业板/双创 ETF 涨跌停 `20%`，其余默认 `10%`；
 /// - 北交所（`XBSE:*` 或 `8xxxxx`/`43xxxx`/`83xxxx`/`87xxxx`/`92xxxx`）：`is_bse = true`，涨跌停 `30%`；
 /// - 创业板（`300xxx`/`301xxx`）与科创板（`688xxx`/`689xxx`）：`is_growth = true`，涨跌停 `20%`；
 /// - 风险警示 ST（名称含 `ST`）：`is_st = true`，沪深主板涨跌停 `5%`（双创 ST `20%`，北交所 `30%`）；
@@ -108,7 +134,11 @@ pub fn classify_ashare_security(symbol: &str, name: &str) -> SecurityRuleSpec {
     let is_st = !is_etf && name.to_uppercase().contains("ST");
 
     let (board, limit_pct) = if is_etf {
-        let lim = if code.starts_with("588") { 0.20 } else { 0.10 };
+        let lim = if is_20pct_growth_etf(&code, name) {
+            0.20
+        } else {
+            0.10
+        };
         ("etf".to_owned(), lim)
     } else if is_bse {
         ("bse".to_owned(), 0.30)
@@ -135,6 +165,105 @@ pub fn classify_ashare_security(symbol: &str, name: &str) -> SecurityRuleSpec {
         exempt_stamp_duty: is_etf,
         lot_size: 100,
     }
+}
+
+/// 单一事实源：结合标的板块规格与市场配置计算真实生效的涨跌停比例（供单标/多标回测、模拟盘与 30 日孵化统一调用）。
+pub fn resolve_effective_limit_pct(spec: &SecurityRuleSpec, profile: &MarketProfile) -> f64 {
+    if spec.is_bse {
+        spec.limit_pct
+    } else if spec.is_etf {
+        if spec.limit_pct >= 0.19 {
+            (profile.growth_limit_pct / 100.0).max(0.01)
+        } else {
+            (profile.main_limit_pct / 100.0).max(0.01)
+        }
+    } else if spec.is_growth {
+        (profile.growth_limit_pct / 100.0).max(0.01)
+    } else if spec.is_st {
+        spec.limit_pct
+    } else {
+        (profile.main_limit_pct / 100.0).max(0.01)
+    }
+}
+
+/// 静态探测策略源码依赖的 PIT 基本面/历史估值扩展模块（零代码执行，避免纯量价策略触发冗余请求）。
+pub fn detect_strategy_pit_modules(code: &str) -> Vec<String> {
+    let mut mods = Vec::new();
+    let lower = code.to_lowercase();
+    let needs_valuation = lower.contains("pe_ttm")
+        || lower.contains("\"pb\"")
+        || lower.contains("'pb'")
+        || lower.contains("pb_mrq");
+    let needs_financial = lower.contains("roe_pit") || lower.contains("rev_yoy_pit");
+    if needs_valuation {
+        mods.push("valuation".to_owned());
+    }
+    if needs_financial {
+        mods.push("financial".to_owned());
+    }
+    mods
+}
+
+/// 严格因果计算近 20 个已收盘交易日年化波动率 `hv20`（仅读取 `bars[..end_exclusive]`，绝无未来函数）。
+pub fn compute_recent_hv20(
+    bars: &[crate::studio_backtest::DailyBar],
+    end_exclusive: usize,
+) -> Option<f64> {
+    let end = end_exclusive.min(bars.len());
+    if end < 6 {
+        return None;
+    }
+    let start = end.saturating_sub(21);
+    let slice = &bars[start..end];
+    let mut rets = Vec::with_capacity(slice.len().saturating_sub(1));
+    for w in slice.windows(2) {
+        if w[0].close > 0.0 && w[1].close > 0.0 && !w[1].suspended {
+            let r = w[1].close / w[0].close - 1.0;
+            if r.is_finite() {
+                rets.push(r);
+            }
+        }
+    }
+    if rets.len() < 5 {
+        return None;
+    }
+    let mean = rets.iter().sum::<f64>() / rets.len() as f64;
+    let var = rets.iter().map(|r| (r - mean).powi(2)).sum::<f64>() / (rets.len() - 1) as f64;
+    let ann = var.max(0.0).sqrt() * ASHARE_TRADING_DAYS_PER_YEAR.sqrt();
+    if ann.is_finite() { Some(ann) } else { None }
+}
+
+/// 严格因果判定当日是否命中财报 PIT 公告静默窗口 `[t, t+1]`（仅检测 `roe_pit`/`rev_yoy_pit` 相对前一根已收盘日线发生公告跳变）。
+pub fn is_earnings_announcement_window(
+    bars: &[crate::studio_backtest::DailyBar],
+    idx: usize,
+) -> bool {
+    let changed_at = |k: usize| -> bool {
+        if k == 0 || k >= bars.len() {
+            return false;
+        }
+        let cur = &bars[k];
+        let prev = &bars[k - 1];
+        let roe_changed = match (prev.roe_pit, cur.roe_pit) {
+            (Some(a), Some(b)) => (a - b).abs() > 1e-6,
+            (None, Some(_)) => true,
+            _ => false,
+        };
+        let rev_changed = match (prev.rev_yoy_pit, cur.rev_yoy_pit) {
+            (Some(a), Some(b)) => (a - b).abs() > 1e-6,
+            (None, Some(_)) => true,
+            _ => false,
+        };
+        roe_changed || rev_changed
+    };
+    // idx 对应执行日开盘前已知的最新已收盘公告日为 idx - 1 与 idx - 2（确保无当日盘中未来信息泄露）
+    if idx >= 1 && changed_at(idx - 1) {
+        return true;
+    }
+    if idx >= 2 && changed_at(idx - 2) {
+        return true;
+    }
+    false
 }
 
 /// 核验标的是否命中个人交易宪法或风控防线的禁买拦截（黑名单 / ST 禁买过滤 / 北交所禁买）。
@@ -418,7 +547,9 @@ mod tests {
             ("XSHG:510300", "沪深300ETF", 0.10),
             ("XSHG:560050", "A500ETF", 0.10),
             ("XSHG:588000", "科创50ETF", 0.20),
-            ("XSHE:159915", "创业板ETF", 0.10),
+            ("XSHE:159915", "创业板ETF", 0.20),
+            ("XSHE:159967", "创成长ETF", 0.20),
+            ("XSHE:159123", "双创龙头ETF", 0.20),
             ("XSHE:161725", "白酒LOF", 0.10),
         ] {
             let spec = classify_ashare_security(sym, name);

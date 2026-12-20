@@ -18,6 +18,7 @@ mod error;
 mod market;
 mod market_auth;
 mod model_gateway;
+mod risk_policy;
 mod secret_vault;
 mod server;
 mod settings;

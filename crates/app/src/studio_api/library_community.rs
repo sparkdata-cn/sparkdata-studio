@@ -449,29 +449,12 @@ pub(super) fn advance_card_incubation_with_bars(
     )
 }
 
-pub(super) fn advance_card_incubation_with_bars_tagged(
-    card: &mut StrategyCard,
-    bars: &[DailyBar],
-    signals: &[f64],
-    data_source: &str,
-    signal_engine: &str,
-) -> (u32, bool, String) {
-    let (wall_bj_date, max_closed_date) = beijing_incubation_clock();
-    advance_card_incubation_with_bars_tagged_at(
-        card,
-        bars,
-        signals,
-        data_source,
-        signal_engine,
-        &wall_bj_date,
-        &max_closed_date,
-    )
-}
-
 /// 零刷分盘后真实孵化状态机：
 /// 1. 严禁未来日期：任何 `bar.date > max_closed_date` 的超前/未收盘 K 线一律剔除并拦截报错；
 /// 2. 单自然日单步锁：同一北京挂钟自然日（`wall_bj_date`）最多结算 1 次，且单次最多推进 1 个真实收盘交易日（严禁批量灌入多日 K 线一次跳满 30 天）；
-/// 3. 数据源分层验印：`local_byod` 自备 CSV/Parquet 仅作本机净值跟踪，严禁点亮官方 `proven_30d` 与 `👑 王冠 SSS`（加冕要求近 30 个结算日 100% 出自官方真实行情源）。
+/// 3. 真实 A 股/ETF 规则撮合：校验停牌与涨跌停不可调仓约束，并按真实佣金/最低 5 元/过户费/ETF 免印花税与双边滑点扣费；
+/// 4. 数据源分层验印：`local_byod` 自备 CSV/Parquet 仅作本机净值跟踪，严禁点亮官方 `proven_30d` 与 `👑 王冠 SSS`（加冕要求近 30 个结算日 100% 出自官方真实行情源）。
+#[cfg(test)]
 pub(super) fn advance_card_incubation_with_bars_tagged_at(
     card: &mut StrategyCard,
     bars: &[DailyBar],
@@ -480,6 +463,52 @@ pub(super) fn advance_card_incubation_with_bars_tagged_at(
     signal_engine: &str,
     wall_bj_date: &str,
     max_closed_date: &str,
+) -> (u32, bool, String) {
+    let default_prof = default_market_profiles()
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| MarketProfile {
+            id: "cn_a".into(),
+            name: "中国 A 股".into(),
+            t_plus_one: true,
+            lot_size: 100,
+            commission_bps: 2.5,
+            min_commission_yuan: 5.0,
+            sell_stamp_duty_bps: 5.0,
+            transfer_fee_bps: 0.1,
+            default_slippage_bps: 5.0,
+            main_limit_pct: 10.0,
+            growth_limit_pct: 20.0,
+            active: true,
+            summary: String::new(),
+        });
+    let sym_hint = infer_symbol_from_card(card);
+    advance_card_incubation_with_profile_at(
+        card,
+        bars,
+        signals,
+        data_source,
+        signal_engine,
+        wall_bj_date,
+        max_closed_date,
+        &default_prof,
+        &sym_hint,
+        "",
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn advance_card_incubation_with_profile_at(
+    card: &mut StrategyCard,
+    bars: &[DailyBar],
+    signals: &[f64],
+    data_source: &str,
+    signal_engine: &str,
+    wall_bj_date: &str,
+    max_closed_date: &str,
+    profile: &MarketProfile,
+    symbol_hint: &str,
+    name_hint: &str,
 ) -> (u32, bool, String) {
     if card.status != "ACTIVE" {
         return (0, false, "仅运行中（ACTIVE）策略可累计盘后真实孵化".into());
@@ -577,14 +606,50 @@ pub(super) fn advance_card_incubation_with_bars_tagged_at(
     let was_proven = card.proven_30d;
 
     // 昨日收盘生成的目标仓位决定今日真实涨跌收益（严格无未来函数）
-    let w = signals.get(idx - 1).copied().unwrap_or(0.0).clamp(0.0, 1.0);
-    let raw_ret = close / prev_close - 1.0;
+    let desired_w = signals.get(idx - 1).copied().unwrap_or(0.0).clamp(0.0, 1.0);
     let prev_w = card
         .incubation_log
         .last()
         .map(|p| p.target_weight)
-        .unwrap_or(0.0);
-    let turnover_cost = (w - prev_w).abs() * 0.0008;
+        .unwrap_or(0.0)
+        .clamp(0.0, 1.0);
+    let raw_ret = close / prev_close - 1.0;
+
+    // 按真实 A 股/ETF 板块规则核验停牌与一字涨跌停不可调仓约束
+    let sec_rule = crate::ashare_rules::classify_ashare_security(symbol_hint, name_hint);
+    let limit_pct = crate::ashare_rules::resolve_effective_limit_pct(&sec_rule, profile);
+    let cur_bar = &bars[idx];
+    let is_suspended = cur_bar.suspended;
+    let hit_limit_up = raw_ret >= limit_pct - 0.002;
+    let hit_limit_down = raw_ret <= -(limit_pct - 0.002);
+    let w = if is_suspended
+        || (desired_w > prev_w + 1e-6 && hit_limit_up)
+        || (desired_w < prev_w - 1e-6 && hit_limit_down)
+    {
+        prev_w
+    } else {
+        desired_w
+    };
+
+    // 按真实 MarketProfile 计提佣金（含最低 5 元按策略配额本金折算）、过户费、场内 ETF 免印花税与双边滑点
+    let delta_w = w - prev_w;
+    let turnover_cost = if delta_w.abs() > 1e-6 {
+        let alloc_cap = (1_000_000.0 * (card.quota.max(10) as f64 / 100.0)).max(50_000.0);
+        let trade_notional = delta_w.abs() * alloc_cap;
+        let comm_rate = (profile.commission_bps / 10_000.0).max(0.0);
+        let comm_yuan = (trade_notional * comm_rate).max(profile.min_commission_yuan.max(0.0));
+        let transfer_yuan = trade_notional * (profile.transfer_fee_bps / 10_000.0).max(0.0);
+        let stamp_yuan = if delta_w < 0.0 && !sec_rule.exempt_stamp_duty {
+            trade_notional * (profile.sell_stamp_duty_bps / 10_000.0).max(0.0)
+        } else {
+            0.0
+        };
+        let slip_yuan = trade_notional * (profile.default_slippage_bps.clamp(0.0, 50.0) / 10_000.0);
+        ((comm_yuan + transfer_yuan + stamp_yuan + slip_yuan) / alloc_cap).clamp(0.0, 0.05)
+    } else {
+        0.0
+    };
+
     let strat_ret = w * raw_ret - turnover_cost;
     let next_nav =
         ((card.incubation_nav * (1.0 + strat_ret)).max(0.01) * 10000.0).round() / 10000.0;
@@ -690,6 +755,13 @@ pub(super) async fn incubate_single_card_live(
         return (0, false, err, "none");
     }
 
+    let pit_modules = crate::ashare_rules::detect_strategy_pit_modules(&card.code);
+    let has_market_auth = state.config.has_market_auth();
+    let profile = store_of(state)
+        .run(|db| active_profile(db))
+        .await
+        .unwrap_or_else(|_| default_market_profiles().remove(0));
+
     if is_portfolio {
         let (_, mut universe_syms) = studio_export::resolve_strategy_bound_symbols(card);
         if universe_syms.is_empty() {
@@ -700,13 +772,18 @@ pub(super) async fn incubate_single_card_live(
         let mut any_byod = false;
         for usym in universe_syms.iter().take(8) {
             let (b_opt, ds) = fetch_symbol_daily_bars(state, usym, 180, 15).await;
-            let Some(b) = b_opt.filter(|v| v.len() >= 15 && ds != "synthetic_demo") else {
+            let Some(mut b) = b_opt.filter(|v| v.len() >= 15 && ds != "synthetic_demo") else {
                 let err = format!(
                     "组合标的 {usym} 未获取到真实收盘历史行情（数据源：{ds}），严禁使用离线合成行情推进 30 日孵化"
                 );
                 card.incubation_last_error = err.clone();
                 return (0, false, err, ds);
             };
+            if !pit_modules.is_empty() && has_market_auth {
+                let _ =
+                    enrich_bars_with_live_pit_factors_checked(state, usym, &mut b, &pit_modules)
+                        .await;
+            }
             any_byod |= ds == "local_byod";
             eff_ds = ds;
             raw_series.push((usym.clone(), usym.clone(), b));
@@ -803,24 +880,35 @@ pub(super) async fn incubate_single_card_live(
                 rev_yoy_pit: None,
             });
         }
-        let (adv, crowned, msg) = advance_card_incubation_with_bars_tagged(
+        let (wall_bj, max_closed) = beijing_incubation_clock();
+        let (adv, crowned, msg) = advance_card_incubation_with_profile_at(
             card,
             &synth_bars,
             &total_weights,
             eff_ds,
             &py.signal_engine,
+            &wall_bj,
+            &max_closed,
+            &profile,
+            &sym,
+            "",
         );
         return (adv, crowned, msg, eff_ds);
     }
 
     let (bars_opt, data_source) = fetch_symbol_daily_bars(state, &sym, 180, 15).await;
-    let Some(bars) = bars_opt.filter(|b| b.len() >= 15 && data_source != "synthetic_demo") else {
+    let Some(mut bars) = bars_opt.filter(|b| b.len() >= 15 && data_source != "synthetic_demo")
+    else {
         let err = format!(
             "未获取到 {sym} 真实收盘历史行情（数据源：{data_source}），严禁使用离线合成行情推进 30 日实证孵化"
         );
         card.incubation_last_error = err.clone();
         return (0, false, err, data_source);
     };
+    if !pit_modules.is_empty() && has_market_auth {
+        let _ =
+            enrich_bars_with_live_pit_factors_checked(state, &sym, &mut bars, &pit_modules).await;
+    }
 
     let bars_json = serde_json::to_value(&bars).unwrap_or(Value::Array(vec![]));
     let params_json = studio_export::extract_strategy_params_json(&card.code, false);
@@ -840,12 +928,18 @@ pub(super) async fn incubate_single_card_live(
         return (0, false, err, data_source);
     };
 
-    let (adv, crowned, msg) = advance_card_incubation_with_bars_tagged(
+    let (wall_bj, max_closed) = beijing_incubation_clock();
+    let (adv, crowned, msg) = advance_card_incubation_with_profile_at(
         card,
         &bars,
         &signals,
         data_source,
         &py.signal_engine,
+        &wall_bj,
+        &max_closed,
+        &profile,
+        &sym,
+        "",
     );
     (adv, crowned, msg, data_source)
 }
@@ -1001,14 +1095,21 @@ pub(super) async fn post_incubate_all(
 }
 
 /// 由本机 15:15 调度器调用的幂等盘后结算引擎（严禁同日重复结算，可选经本机 L1 Webhook 发送纯统计摘要）。
-pub(crate) async fn run_auto_post_close_settlement(
+/// 进程级串行互斥保护的盘后自动结算与模拟盘调仓闭环：
+/// 1. 推进全部 ACTIVE 策略 30 日孵化并同步联动执行模拟盘真信号调仓；
+/// 2. 15:15–15:45 窗口遇收盘日线延迟未到时暂不锁日，留给下轮自动重试；
+/// 3. Webhook 推送脱敏调仓参考清单（最多前 10 条 + 其余汇总，全量经合规清洗，绝不含实盘自动下单指令）。
+pub(crate) async fn run_auto_post_close_settlement_with_trigger(
     state: &AppState,
     bj_date: &str,
     force: bool,
+    trigger: &str,
 ) -> Result<Value, AppError> {
     if !force && state.is_api_frozen() {
         return Ok(json!({ "skipped": true, "reason": "api_frozen" }));
     }
+    let _exec_guard = shadow_execution_lock().lock().await;
+
     let bj_date_owned = bj_date.to_owned();
     let (enabled, last_settled_date, mut all_cards) = store_of(state)
         .run(move |db| {
@@ -1031,7 +1132,7 @@ pub(crate) async fn run_auto_post_close_settlement(
     if !force && !enabled {
         return Ok(json!({ "skipped": true, "reason": "scheduler_disabled" }));
     }
-    if !force && last_settled_date == bj_date_owned {
+    if !force && last_settled_date.as_str() >= bj_date_owned.as_str() {
         return Ok(json!({
             "skipped": true,
             "reason": "already_settled_today",
@@ -1041,6 +1142,7 @@ pub(crate) async fn run_auto_post_close_settlement(
 
     let mut settled_cards = 0usize;
     let mut total_days_advanced = 0u32;
+    let mut any_reached_target_date = false;
     let mut newly_crowned_names: Vec<String> = Vec::new();
     let mut updated_rows: Vec<(String, String)> = Vec::new();
 
@@ -1052,6 +1154,9 @@ pub(crate) async fn run_auto_post_close_settlement(
         let prev_err = card.incubation_last_error.clone();
         let (adv, crowned, _, _) = incubate_single_card_live(state, card).await;
         total_days_advanced += adv;
+        if card.incubation_last_date.as_str() >= bj_date_owned.as_str() {
+            any_reached_target_date = true;
+        }
         if crowned {
             newly_crowned_names.push(card.name.clone());
         }
@@ -1061,34 +1166,133 @@ pub(crate) async fn run_auto_post_close_settlement(
         }
     }
 
+    // 15:15–15:45 实时盘后窗口若行情尚未出当日收盘 Bar（无活跃策略抵达 bj_date），暂不锁死当日幂等日期，允许下分钟重试
+    let defer_lock_for_data_delay = !force
+        && trigger == "auto_post_close"
+        && settled_cards > 0
+        && !any_reached_target_date
+        && !crate::studio_scheduler::past_post_close_retry_cutoff(Utc::now(), &bj_date_owned);
+
+    if defer_lock_for_data_delay {
+        let rows_save = updated_rows;
+        let _ = store_of(state)
+            .run(move |db| {
+                for (cid, body) in rows_save {
+                    db.execute(
+                        "UPDATE strategy_cards SET body_json=?2 WHERE id=?1",
+                        params![cid, body],
+                    )
+                    .map_err(|_| failure())?;
+                }
+                Ok(())
+            })
+            .await;
+        return Ok(json!({
+            "skipped": true,
+            "deferred": true,
+            "reason": "awaiting_post_close_bars",
+            "date": bj_date_owned,
+            "settled_cards": settled_cards,
+        }));
+    }
+
+    // 先落盘策略孵化状态，再在同一进程串行互斥锁下联动执行本地模拟盘真信号调仓
+    let rows_save = updated_rows;
+    store_of(state)
+        .run(move |db| {
+            for (cid, body) in rows_save {
+                db.execute(
+                    "UPDATE strategy_cards SET body_json=?2 WHERE id=?1",
+                    params![cid, body],
+                )
+                .map_err(|_| failure())?;
+            }
+            Ok(())
+        })
+        .await?;
+
+    let rebalance_res = if settled_cards > 0 {
+        execute_shadow_rebalance_locked(state, trigger, true)
+            .await
+            .ok()
+    } else {
+        None
+    };
+    let rebalance_orders: Vec<ShadowOrder> = rebalance_res
+        .as_ref()
+        .and_then(|v| serde_json::from_value(v["executed_orders"].clone()).ok())
+        .unwrap_or_default();
+    let rebalance_count = rebalance_orders.len();
+
+    let trigger_label = if trigger == "catchup" {
+        "开机错峰补算"
+    } else {
+        "15:15 自动盘后结算"
+    };
     let message = if !newly_crowned_names.is_empty() {
         format!(
-            "15:15 自动盘后结算完成（{}）：{} 正式加冕王冠 SSS",
+            "{}完成（{}）：{} 正式加冕王冠 SSS；模拟盘联动完成 {} 笔调仓",
+            trigger_label,
             bj_date_owned,
-            newly_crowned_names.join("、")
+            newly_crowned_names.join("、"),
+            rebalance_count
         )
-    } else if total_days_advanced > 0 {
+    } else if total_days_advanced > 0 || rebalance_count > 0 {
         format!(
-            "15:15 自动盘后结算完成（{}）：已检查 {} 套运行中策略，共推进 {} 个真实交易日",
-            bj_date_owned, settled_cards, total_days_advanced
+            "{}完成（{}）：已检查 {} 套运行中策略，推进 {} 个真实交易日，模拟盘联动完成 {} 笔参考调仓",
+            trigger_label, bj_date_owned, settled_cards, total_days_advanced, rebalance_count
         )
     } else {
         format!(
-            "15:15 自动盘后巡检完成（{}）：{} 套运行中策略已同步至最新可用收盘日",
-            bj_date_owned, settled_cards
+            "{}巡检完成（{}）：{} 套运行中策略已同步至最新收盘日，当前维持现有模拟持仓",
+            trigger_label, bj_date_owned, settled_cards
         )
     };
 
-    // 若用户已在本机配置 L1 Webhook，且存在运行中策略，发送仅含本地统计摘要的通知（严禁包含实盘下单指令）
+    // 若用户已在本机配置 Webhook，且存在运行中策略，推送脱敏调仓参考清单（最多前 10 条 + 其余汇总，全量过中性研究合规清洗）
     let mut webhook_sent = false;
     if settled_cards > 0 && state.webhook.is_rule_delivery_ready().await {
-        let body = format!(
-            "{}\n说明：以上为 SparkData Studio 本机影子盘研究统计摘要，未连接任何券商实盘通道，不构成投资建议。",
-            message
+        let mut detail_lines: Vec<String> = Vec::new();
+        if rebalance_orders.is_empty() {
+            detail_lines
+                .push("• 本地模拟盘参考调仓：今日信号未触发整手换手，维持现有模拟持仓。".into());
+        } else {
+            detail_lines.push(format!(
+                "• 本地模拟盘参考调仓明细（共 {} 笔，仅展示前 {} 条）：",
+                rebalance_orders.len(),
+                rebalance_orders.len().min(10)
+            ));
+            for ord in rebalance_orders.iter().take(10) {
+                let side_zh = if ord.side.eq_ignore_ascii_case("SELL") {
+                    "卖出"
+                } else {
+                    "买入"
+                };
+                detail_lines.push(format!(
+                    "  - {} {}({}) {} 股 · 参考价 ¥{:.2}",
+                    side_zh, ord.name, ord.symbol, ord.shares, ord.price
+                ));
+            }
+            if rebalance_orders.len() > 10 {
+                detail_lines.push(format!(
+                    "  - …其余 {} 笔调仓明细请在本地「账本复盘」查看",
+                    rebalance_orders.len() - 10
+                ));
+            }
+        }
+        let raw_body = format!(
+            "{}\n{}\n说明：以上为 SparkData Studio 本机模拟盘研究记录，未连接券商实盘通道，请核对行情后自行决策，不构成投资建议。",
+            message,
+            detail_lines.join("\n")
         );
+        let safe_body = studio_llm::sanitize_neutral_research_text(&raw_body);
         webhook_sent = state
             .webhook
-            .send_event("15:15 盘后影子孵化日报", &body, "studio_post_close")
+            .send_event(
+                "15:15 盘后模拟调仓研究参考",
+                &safe_body,
+                "studio_post_close",
+            )
             .await
             .is_ok();
     }
@@ -1099,19 +1303,14 @@ pub(crate) async fn run_auto_post_close_settlement(
         "last_message": message,
         "last_advanced_days": total_days_advanced,
         "settled_cards": settled_cards,
+        "rebalance_executed_count": rebalance_count,
+        "trigger": trigger,
         "webhook_sent": webhook_sent,
     });
     let date_save = bj_date_owned.clone();
     let status_save = status_val.clone();
     store_of(state)
         .run(move |db| {
-            for (cid, body) in updated_rows {
-                db.execute(
-                    "UPDATE strategy_cards SET body_json=?2 WHERE id=?1",
-                    params![cid, body],
-                )
-                .map_err(|_| failure())?;
-            }
             set_kv(db, "auto_close_settled_date", &json!(date_save))?;
             set_kv(db, "auto_scheduler_status", &status_save)?;
             Ok(())
@@ -1121,8 +1320,10 @@ pub(crate) async fn run_auto_post_close_settlement(
     Ok(json!({
         "skipped": false,
         "date": bj_date_owned,
+        "trigger": trigger,
         "settled_cards": settled_cards,
         "total_days_advanced": total_days_advanced,
+        "rebalance_executed_count": rebalance_count,
         "newly_crowned": newly_crowned_names,
         "webhook_sent": webhook_sent,
         "message": status_val["last_message"]

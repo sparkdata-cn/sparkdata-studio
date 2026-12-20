@@ -3,6 +3,7 @@ use crate::{
     config::is_loopback_url,
     data_store::{Store, failure},
     error::AppError,
+    risk_policy::ActiveRiskPolicy,
     server::{AppState, ServerState},
     studio_backtest::{self, DailyBar},
     studio_community, studio_export, studio_llm,
@@ -16,7 +17,7 @@ use axum::{
     http::{Response, StatusCode, header},
     routing::{delete, get, post, put},
 };
-use chrono::{Datelike, Utc};
+use chrono::{Datelike, Duration as ChronoDuration, Utc};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -24,12 +25,45 @@ use std::collections::HashSet;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
+/// 业务展示与账本日历专用北京时间（UTC+8，严格保持空格分隔 `YYYY-MM-DD HH:MM:SS` 以兼容前端拆分；底层 OAuth/TTL/RFC3339 维持标准 UTC）。
 fn now_iso() -> String {
-    Utc::now().format("%Y-%m-%d %H:%M:%S").to_string()
+    (Utc::now() + ChronoDuration::hours(8))
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string()
 }
 
+/// 业务日历专用北京时间日期（UTC+8，`YYYY-MM-DD`）。
 fn now_date() -> String {
-    Utc::now().format("%Y-%m-%d").to_string()
+    (Utc::now() + ChronoDuration::hours(8))
+        .format("%Y-%m-%d")
+        .to_string()
+}
+
+/// 进程级模拟盘与盘后结算串行互斥锁（防 15:15 定时任务、错峰开机补算与手动调仓并发双下单竞态）。
+pub(super) fn shadow_execution_lock() -> &'static tokio::sync::Mutex<()> {
+    static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+/// 从 SQLite 实时加载并编译当前生效的统一内环风控执行策略（`ActiveRiskPolicy`）。
+pub(super) fn load_active_risk_policy_in_db(
+    db: &mut Connection,
+) -> Result<ActiveRiskPolicy, AppError> {
+    let gear = active_gear(db)?;
+    let mods: Vec<RiskModule> = load_json_rows(
+        db,
+        "SELECT body_json FROM risk_modules ORDER BY sort_order ASC, id ASC",
+    )?;
+    let hard_guards = get_kv(db, "risk_hard_guards", default_hard_guards())?;
+    let constitution = load_constitution_in_db(db)?;
+    let profile = active_profile(db)?;
+    Ok(ActiveRiskPolicy::compile(
+        &gear,
+        &mods,
+        &hard_guards,
+        &constitution,
+        &profile,
+    ))
 }
 
 fn normalize_symbol(raw: &str) -> String {
@@ -1333,6 +1367,12 @@ fn build_bootstrap_snapshot(
         .filter(|v| v.is_finite() && *v >= 0.0)
         .unwrap_or(default_cash);
     let total_equity = ((pos_mv + cash_buffer) * 100.0).round() / 100.0;
+    let saved_peak_equity = get_kv(db, "shadow_peak_equity_yuan", json!(initial_capital))?
+        .as_f64()
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .unwrap_or(initial_capital);
+    let peak_equity =
+        (saved_peak_equity.max(total_equity).max(initial_capital) * 100.0).round() / 100.0;
     let cost_equity = initial_capital.max(1.0);
     let shadow_total_return_pct =
         (((total_equity - cost_equity) / cost_equity) * 10000.0).round() / 100.0;
@@ -1348,10 +1388,30 @@ fn build_bootstrap_snapshot(
             (avg * 100.0).round() / 100.0
         }
     };
-    let drawdown_pct = active_strategies
+    let shadow_dd_pct =
+        ((((total_equity / peak_equity.max(1.0)) - 1.0) * 100.0).clamp(-99.0, 0.0) * 100.0).round()
+            / 100.0;
+    let inc_dd_pct = active_strategies
         .iter()
         .map(|s| s.incubation_max_dd)
-        .fold(0.0_f64, f64::min);
+        .fold(0.0_f64, f64::min)
+        .clamp(-99.0, 0.0);
+    let shadow_has_activity = !shadow_positions.is_empty()
+        || !shadow_orders.is_empty()
+        || (peak_equity - initial_capital).abs() > 0.01
+        || (total_equity - initial_capital).abs() > 0.01;
+    // overview.drawdown_pct 对齐冻结前端 highWater = totalEqNum / (1 + dd/100) 反算公式；risk.drawdown_pct 取更保守值从严预警
+    let overview_drawdown_pct = if shadow_has_activity {
+        shadow_dd_pct
+    } else {
+        inc_dd_pct
+    };
+    let risk_drawdown_pct = shadow_dd_pct.min(inc_dd_pct).clamp(-99.0, 0.0);
+    let strategy_ledgers = load_strategy_ledgers_in_db(db)?;
+    let last_rebalance_date = get_kv(db, "shadow_last_rebalance_date", json!(""))?
+        .as_str()
+        .unwrap_or("")
+        .to_owned();
 
     // 基于本机真实缓存行情与活跃策略孵化记录计算 90 日基准曲线、净值曲线、真实日期轴与市场体制（严禁硬编码假曲线与假日期）
     let bench_kv = get_kv(db, "overview_benchmark_bars", Value::Null)?;
@@ -1571,7 +1631,7 @@ fn build_bootstrap_snapshot(
             "shadow_equity": total_equity,
             "shadow_day_pnl_pct": shadow_day_pnl_pct,
             "shadow_total_return_pct": shadow_total_return_pct,
-            "drawdown_pct": drawdown_pct,
+            "drawdown_pct": overview_drawdown_pct,
             "shadow_acceptance_days": shadow_acceptance_days,
             "active_strategies": active_strategies.len(),
             "crown_count": crown_count,
@@ -1603,7 +1663,7 @@ fn build_bootstrap_snapshot(
             "hard_guards": hard_guards,
             "net_exposure_pct": net_exposure,
             "cash_buffer_pct": (100 - net_exposure).max(0),
-            "drawdown_pct": drawdown_pct,
+            "drawdown_pct": risk_drawdown_pct,
             "shadow_acceptance_days": shadow_acceptance_days
         },
         "execution": {
@@ -1614,6 +1674,9 @@ fn build_bootstrap_snapshot(
             "initial_capital_yuan": initial_capital,
             "cash_yuan": cash_buffer,
             "total_equity_yuan": total_equity,
+            "peak_equity_yuan": peak_equity,
+            "strategy_ledgers": strategy_ledgers,
+            "last_rebalance_date": last_rebalance_date,
             "shadow_acceptance_days": shadow_acceptance_days,
             "auto_scheduler": auto_scheduler
         },
@@ -1706,7 +1769,7 @@ use auth::*;
 use broker_reconcile::*;
 use constitution::*;
 use lab::*;
-pub(crate) use library_community::run_auto_post_close_settlement;
+pub(crate) use library_community::run_auto_post_close_settlement_with_trigger;
 use library_community::*;
 use providers_settings::*;
 use research_dept::*;
@@ -2044,6 +2107,14 @@ pub fn routes() -> Router<ServerState> {
         .route("/api/v2/risk/modules/{id}/toggle", post(toggle_risk_module))
         .route("/api/v2/risk/modules/{id}", delete(delete_risk_module))
         .route("/api/v2/execution/export", post(post_execution_export))
+        .route(
+            "/api/v2/execution/export-portfolio",
+            post(post_execution_export_portfolio),
+        )
+        .route(
+            "/api/v2/execution/strategy-ledgers",
+            get(get_strategy_ledgers),
+        )
         .route(
             "/api/v2/execution/shadow-rebalance",
             post(post_shadow_rebalance),
@@ -7084,6 +7155,357 @@ assert RiskGuard.clamp_weight(-13.0, 0.18, 0.25, '600036.SH') == 0.0\n",
         );
 
         server_handle.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn broker_csv_dual_mode_fifo_standalone_and_strict_shadow_window() {
+        // 1) 冷启动无影子盘订单：自动走 standalone_fifo，behavior_diagnosis 为 4 项中文列表，不把全部历史买单标为计划外
+        let csv_standalone = "成交日期,证券代码,证券名称,买卖标志,成交均价,成交数量,佣金,印花税\n\
+2026-10-08,600519,贵州茅台,证券买入,1500.00,100,37.50,0.00\n\
+2026-10-10,600519,贵州茅台,证券卖出,1350.00,100,33.75,67.50\n\
+2026-10-15,000858,五粮液,证券买入,140.00,200,7.00,0.00\n";
+        let rep_solo = reconcile_broker_csv(csv_standalone, &[]).unwrap();
+        assert_eq!(rep_solo["reconcile_mode"], "standalone_fifo");
+        assert_eq!(rep_solo["unmatched_broker_count"], 0);
+        assert_eq!(rep_solo["missed_shadow_count"], 0);
+        assert_eq!(rep_solo["fee_diff_yuan"], 0.0);
+        assert!(
+            rep_solo["behavior_diagnosis"].is_array()
+                && rep_solo["behavior_diagnosis"].as_array().unwrap().len() == 4,
+            "standalone_fifo must return 4-item List<JsonMap> for frozen frontend"
+        );
+        assert_eq!(rep_solo["fifo_summary"]["closed_trades"], 1);
+        assert_eq!(rep_solo["fifo_summary"]["deep_loss_trades"], 1);
+        assert_eq!(rep_solo["fifo_summary"]["open_lots_count"], 1);
+        assert!(
+            rep_solo["diagnosis"]
+                .as_str()
+                .unwrap()
+                .contains("冷启动独立 FIFO 体检模式")
+        );
+
+        // 2) 有影子盘订单：同窗口内双键输出 chase_slippage/early_exits；跨月订单绝不乱配
+        let shadow = vec![ShadowOrder {
+            id: "o1".into(),
+            created_at: "2026-11-10 15:20:00".into(),
+            symbol: "XSHG:600519".into(),
+            name: "贵州茅台".into(),
+            side: "BUY".into(),
+            shares: 100,
+            price: 1500.0,
+            fee: 37.5,
+            status: "FILLED".into(),
+            note: String::new(),
+        }];
+        let csv_cross_month = "成交日期,证券代码,证券名称,买卖标志,成交均价,成交数量,佣金,印花税\n\
+2026-08-01,600519,贵州茅台,证券买入,1480.00,100,37.00,0.00\n";
+        let rep_far = reconcile_broker_csv(csv_cross_month, &shadow).unwrap();
+        assert_eq!(
+            rep_far["reconcile_mode"], "standalone_fifo",
+            "orders months apart must never be cross-matched to shadow orders"
+        );
+
+        let csv_same_win = "成交日期,证券代码,证券名称,买卖标志,成交均价,成交数量,佣金,印花税\n\
+2026-11-11,600519,贵州茅台,证券买入,1506.00,100,37.65,0.00\n\
+2026-11-12,600519,贵州茅台,证券卖出,1510.00,100,37.75,75.50\n";
+        let rep_win = reconcile_broker_csv(csv_same_win, &shadow).unwrap();
+        assert_eq!(rep_win["reconcile_mode"], "shadow_reconcile");
+        assert_eq!(rep_win["matched_count"], 1);
+        assert!(rep_win["behavior_diagnosis"].is_object());
+        assert_eq!(rep_win["behavior_diagnosis"]["chase_slippage"], 1);
+        assert_eq!(rep_win["behavior_diagnosis"]["chase_slippage_count"], 1);
+        assert_eq!(rep_win["behavior_diagnosis"]["early_exits"], 1);
+        assert_eq!(rep_win["behavior_diagnosis"]["premature_exits"], 1);
+    }
+
+    #[test]
+    fn incubation_enforces_limit_suspension_and_etf_stamp_exemption() {
+        let mut card = default_strategy_cards()[0].clone();
+        card.status = "ACTIVE".into();
+        card.quota = 50;
+        card.incubation_days = 0;
+        card.incubation_nav = 1.0;
+        card.incubation_log.clear();
+        card.incubation_last_date.clear();
+        card.incubation_last_wall_date.clear();
+
+        let prof = default_market_profiles().remove(0);
+        let mk_bar = |d: &str, c: f64, susp: bool| DailyBar {
+            date: d.into(),
+            open: c,
+            high: c,
+            low: c,
+            close: c,
+            volume: if susp { 0.0 } else { 5_000_000.0 },
+            suspended: susp,
+            pe_ttm: None,
+            pb: None,
+            roe_pit: None,
+            rev_yoy_pit: None,
+        };
+        // 第 2 根停牌：目标仓位 1.0 无法加仓，权重维持 0.0
+        let bars_susp = vec![
+            mk_bar("2026-12-01", 10.0, false),
+            mk_bar("2026-12-02", 10.0, true),
+        ];
+        let (adv, _, _) = library_community::advance_card_incubation_with_profile_at(
+            &mut card,
+            &bars_susp,
+            &[1.0, 1.0],
+            "sparkdata_authenticated",
+            "python_sandbox",
+            "2026-12-02",
+            "2026-12-02",
+            &prof,
+            "XSHG:600519",
+            "贵州茅台",
+        );
+        assert_eq!(adv, 1);
+        assert_eq!(card.incubation_log.last().unwrap().target_weight, 0.0);
+
+        // 主板涨停（+10%）也无法加仓
+        let bars_lim = vec![
+            mk_bar("2026-12-02", 10.0, false),
+            mk_bar("2026-12-03", 11.0, false),
+        ];
+        let (adv2, _, _) = library_community::advance_card_incubation_with_profile_at(
+            &mut card,
+            &bars_lim,
+            &[1.0, 1.0],
+            "sparkdata_authenticated",
+            "python_sandbox",
+            "2026-12-03",
+            "2026-12-03",
+            &prof,
+            "XSHG:600519",
+            "贵州茅台",
+        );
+        assert_eq!(adv2, 1);
+        assert_eq!(card.incubation_log.last().unwrap().target_weight, 0.0);
+    }
+
+    #[tokio::test]
+    async fn shadow_peak_drawdown_l3_fuse_idempotency_sub_ledgers_and_portfolio_export() {
+        // 校验 now_iso() 严格为空格分隔北京时间格式（兼容冻结前端 .split(' ')）
+        let ts_check = now_iso();
+        assert_eq!(ts_check.len(), 19);
+        assert!(ts_check.contains(' ') && !ts_check.contains('T'));
+
+        let (dir, state) = make_test_state();
+        let store = store_of(&state).clone();
+
+        // 写入 65 根真实 BYOD 日线（满足 60 日新股保护期），末日正常平盘 100.0
+        let mut csv_lines = vec!["date,open,high,low,close,volume".to_owned()];
+        for i in 0..65 {
+            let month = 1 + (i / 28);
+            let day = 1 + (i % 28);
+            csv_lines.push(format!(
+                "2026-{month:02}-{day:02},100.0,101.0,99.0,100.0,20000000"
+            ));
+        }
+        let imp1: ImportByodCsvReq = serde_json::from_value(json!({
+            "symbol": "XSHG:600519",
+            "name": "贵州茅台",
+            "csv_text": csv_lines.join("\n")
+        }))
+        .unwrap();
+        let _ = post_import_byod_csv(State(state.clone()), Json(imp1))
+            .await
+            .unwrap();
+
+        // 启用 BYOD、设置 1 张引用 pe_ttm 的活跃策略卡、且预设账户历史峰值 130 万、当前现金 105 万 + 持仓 500 股(市值 5 万) = 总资产 110 万（真实峰值回撤 -15.38% <= -12% 触发 L3）
+        store
+            .run(|db| {
+                ensure_seeded(db)?;
+                db.execute("DELETE FROM strategy_cards", [])
+                    .map_err(|_| failure())?;
+                let mut c1 = default_strategy_cards()[0].clone();
+                c1.id = "card_l3_test".into();
+                c1.name = "估值趋势卡".into();
+                c1.status = "ACTIVE".into();
+                c1.quota = 50;
+                c1.target_symbol = "XSHG:600519".into();
+                c1.code = "def generate_signals(bars, params):\n    pe = bars[-1].get('pe_ttm')\n    return [0.8 if pe is None or pe > 0 else 0.0 for _ in bars]\n".into();
+                let raw = serde_json::to_string(&c1).map_err(|_| failure())?;
+                db.execute(
+                    "INSERT INTO strategy_cards(id,body_json,created_at) VALUES(?1,?2,?3)",
+                    params![c1.id, raw, now_iso()],
+                )
+                .map_err(|_| failure())?;
+                let pos = ShadowPosition {
+                    symbol: "XSHG:600519".into(),
+                    name: "贵州茅台".into(),
+                    shares: 500,
+                    avg_cost: 100.0,
+                    last_price: 100.0,
+                    weight_pct: 5.0,
+                    strategy_tag: c1.name.clone(),
+                    updated_at: "2026-01-10 15:20:00".into(),
+                };
+                db.execute(
+                    "INSERT OR REPLACE INTO shadow_positions(symbol,body_json) VALUES(?1,?2)",
+                    params![pos.symbol, serde_json::to_string(&pos).unwrap()],
+                )
+                .map_err(|_| failure())?;
+                set_kv(db, "shadow_initial_capital_yuan", &json!(1_000_000.0))?;
+                set_kv(db, "shadow_cash_yuan", &json!(1_050_000.0))?;
+                set_kv(db, "shadow_peak_equity_yuan", &json!(1_300_000.0))?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        // 执行调仓：即便总资产 110 万 > 初始本金 100 万，相对峰值 130 万已回撤 -15.38%，必须触发 L3_CLEAR 清仓
+        let Json(reb) = post_shadow_rebalance(State(state.clone())).await.unwrap();
+        assert_eq!(reb["circuit_breaker_level"], "L3_CLEAR");
+        assert_eq!(reb["peak_equity_yuan"], 1_300_000.0);
+        assert_eq!(reb["positions"].as_array().unwrap().len(), 0);
+        assert!(reb["executed_count"].as_u64().unwrap() >= 1);
+        // 策略依赖 pe_ttm 且无云端鉴权 -> 安全跳过并记录诚实提示
+        let notes = reb["risk_policy_applied"]["trigger_notes"]
+            .as_array()
+            .unwrap();
+        assert!(
+            notes
+                .iter()
+                .any(|v| v.as_str().unwrap_or("").contains("高阶 PIT"))
+        );
+
+        // 同日同配置重复调用 -> 幂等防刷跳过
+        let Json(reb_dup) = post_shadow_rebalance(State(state.clone())).await.unwrap();
+        assert_eq!(reb_dup["idempotent_skipped"], true);
+        assert_eq!(reb_dup["executed_count"], 0);
+
+        // 校验 bootstrap 中 overview.drawdown_pct 与冻结前端 highWater 反算公式严格一致
+        let boot = store
+            .run(|db| build_bootstrap_snapshot(db, None, false, "test"))
+            .await
+            .unwrap();
+        let eq = boot["execution"]["total_equity_yuan"].as_f64().unwrap();
+        let peak = boot["execution"]["peak_equity_yuan"].as_f64().unwrap();
+        let ov_dd = boot["overview"]["drawdown_pct"].as_f64().unwrap();
+        let calc_hw = eq / (1.0 + ov_dd / 100.0);
+        assert!(
+            (calc_hw - peak).abs() < 200.0,
+            "frozen UI highWater ({calc_hw}) must match peak_equity_yuan ({peak})"
+        );
+
+        // 校验策略级子账本接口返回完整归因
+        let Json(ledgers) = get_strategy_ledgers(State(state.clone())).await.unwrap();
+        assert_eq!(ledgers["strategy_ledgers"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            ledgers["strategy_ledgers"][0]["strategy_id"],
+            "card_l3_test"
+        );
+
+        // 校验多策略联合导出 HTTP 接口
+        let Json(port_exp) = post_execution_export_portfolio(
+            State(state.clone()),
+            Json(PortfolioExportReq {
+                target: "qmt".into(),
+                strategy_ids: vec![],
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(
+            port_exp["content"]
+                .as_str()
+                .unwrap()
+                .contains("_SD_PORTFOLIO_FNS")
+        );
+        assert!(!port_exp["warnings"].as_array().unwrap().is_empty());
+
+        // 重置账本后峰值/子账本/指纹全部归位，再调仓不被旧指纹误拦
+        let Json(rst) = post_shadow_reset(State(state.clone())).await.unwrap();
+        assert_eq!(rst["peak_equity_yuan"], 1_000_000.0);
+        assert_eq!(rst["strategy_ledgers"].as_array().unwrap().len(), 0);
+        let Json(reb_after_rst) = post_shadow_rebalance(State(state.clone())).await.unwrap();
+        assert_eq!(reb_after_rst["idempotent_skipped"], false);
+
+        // 验证卖出腿跌停封死不可卖保护：把最后一日收盘改成 -10% 跌停板、设持仓 500 股并设策略目标 0 仓，必须锁仓不卖
+        let mut csv_ld = vec!["date,open,high,low,close,volume".to_owned()];
+        for i in 0..64 {
+            let month = 1 + (i / 28);
+            let day = 1 + (i % 28);
+            csv_ld.push(format!(
+                "2026-{month:02}-{day:02},100.0,101.0,99.0,100.0,20000000"
+            ));
+        }
+        csv_ld.push("2026-03-09,90.0,90.0,90.0,90.0,20000000".into());
+        let imp2: ImportByodCsvReq = serde_json::from_value(json!({
+            "symbol": "XSHG:600519",
+            "name": "贵州茅台",
+            "csv_text": csv_ld.join("\n")
+        }))
+        .unwrap();
+        let _ = post_import_byod_csv(State(state.clone()), Json(imp2))
+            .await
+            .unwrap();
+        store
+            .run(|db| {
+                set_kv(db, "shadow_last_rebalance_fingerprint", &json!(""))?;
+                set_kv(db, "shadow_peak_equity_yuan", &json!(1_000_000.0))?;
+                let mut c1 = default_strategy_cards()[0].clone();
+                c1.id = "card_l3_test".into();
+                c1.name = "估值趋势卡".into();
+                c1.status = "ACTIVE".into();
+                c1.quota = 50;
+                c1.target_symbol = "XSHG:600519".into();
+                c1.code =
+                    "def generate_signals(bars, params):\n    return [0.0 for _ in bars]\n".into();
+                db.execute(
+                    "UPDATE strategy_cards SET body_json=?2 WHERE id=?1",
+                    params![c1.id, serde_json::to_string(&c1).unwrap()],
+                )
+                .map_err(|_| failure())?;
+                let pos = ShadowPosition {
+                    symbol: "XSHG:600519".into(),
+                    name: "贵州茅台".into(),
+                    shares: 500,
+                    avg_cost: 100.0,
+                    last_price: 100.0,
+                    weight_pct: 5.0,
+                    strategy_tag: c1.name.clone(),
+                    updated_at: "2026-01-10 15:20:00".into(),
+                };
+                db.execute(
+                    "INSERT OR REPLACE INTO shadow_positions(symbol,body_json) VALUES(?1,?2)",
+                    params![pos.symbol, serde_json::to_string(&pos).unwrap()],
+                )
+                .map_err(|_| failure())?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let Json(reb_ld) = post_shadow_rebalance(State(state.clone())).await.unwrap();
+        assert_eq!(reb_ld["positions"].as_array().unwrap().len(), 1);
+        assert!(
+            reb_ld["t1_locked_notes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v.as_str().unwrap_or("").contains("跌停封死"))
+        );
+
+        // 验证 15:15 盘后自动结算联动模拟盘调仓 + 超过 12 张策略卡联合导出报错 400
+        let settled =
+            run_auto_post_close_settlement_with_trigger(&state, "2026-02-17", true, "catchup")
+                .await
+                .unwrap();
+        assert_eq!(settled["skipped"], false);
+        assert_eq!(settled["trigger"], "catchup");
+        let too_many = post_execution_export_portfolio(
+            State(state.clone()),
+            Json(PortfolioExportReq {
+                target: "qmt".into(),
+                strategy_ids: (0..13).map(|i| format!("id_{i}")).collect(),
+            }),
+        )
+        .await;
+        assert!(too_many.is_err());
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
