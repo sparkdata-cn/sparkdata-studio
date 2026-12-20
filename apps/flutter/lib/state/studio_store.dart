@@ -171,6 +171,8 @@ class StudioStore extends ChangeNotifier {
   bool researchInPool = true;
   List<JsonMap> providers = [];
   JsonMap roleRoutes = {};
+  JsonMap workshopPersonas = {};
+  JsonMap personaCatalog = {};
   List<JsonMap> marketProfiles = [];
   List<JsonMap> communityCards = [];
   JsonMap communityMeta = {};
@@ -1600,6 +1602,12 @@ class StudioStore extends ChangeNotifier {
     }
     providers = objects(set['providers']);
     roleRoutes = set['role_routes'] is JsonMap ? Map<String, dynamic>.from(set['role_routes']) : {};
+    workshopPersonas = set['workshop_personas'] is JsonMap
+        ? Map<String, dynamic>.from(set['workshop_personas'])
+        : _defaultWorkshopPersonasMap();
+    personaCatalog = set['persona_catalog'] is JsonMap
+        ? Map<String, dynamic>.from(set['persona_catalog'])
+        : _defaultPersonaCatalogMap();
     marketProfiles = objects(set['market_profiles']);
     if (set['webhook'] is JsonMap) {
       webhookConfig = Map<String, dynamic>.from(set['webhook'] as JsonMap);
@@ -3483,7 +3491,14 @@ class StudioStore extends ChangeNotifier {
           'debate_mode': '${res['debate_mode'] ?? currentReport['debate_mode'] ?? ''}',
           'price_basis_label': '${currentReport['price_basis_label'] ?? ''}',
         };
-        showToast(res['debate_mode'] == 'live_llm'
+        final isLiveAiMode = const {
+          'live_llm',
+          'multi_station_llm',
+          'heterogeneous_dual_llm',
+          'dual_live_llm',
+          'single_live_llm',
+        }.contains('${res['debate_mode'] ?? ''}'.toLowerCase());
+        showToast(isLiveAiMode
             ? '✦ 已同步最新数据并完成 AI 深度研究（${res['latency_ms']}ms）'
             : '✓ 已同步最新数据并更新研究报告（${res['latency_ms']}ms）');
       }
@@ -3569,6 +3584,248 @@ class StudioStore extends ChangeNotifier {
       showToast('已移除自定义投研成员');
     } catch (e) {
       showToast('$e');
+    }
+  }
+
+  // ==================== AI 工位人格与专属交代（与顶部模型卡彻底解耦） ====================
+
+  static JsonMap _defaultWorkshopPersonasMap() => <String, dynamic>{
+        'writer': {
+          'slot': 'writer',
+          'persona_preset': 'balanced',
+          'persona_label': '稳健平衡',
+          'custom_instruction': '',
+          'has_custom_persona': false,
+        },
+        'reviewer': {
+          'slot': 'reviewer',
+          'persona_preset': 'strict_risk',
+          'persona_label': '铁面风控官',
+          'custom_instruction': '',
+          'has_custom_persona': false,
+        },
+        'optimizer': {
+          'slot': 'optimizer',
+          'persona_preset': 'prune_params',
+          'persona_label': '极简压参派',
+          'custom_instruction': '',
+          'has_custom_persona': false,
+        },
+      };
+
+  static JsonMap _defaultPersonaCatalogMap() => <String, dynamic>{
+        'max_instruction_chars': 400,
+        'privacy_notice': '专属交代仅存于本机 SQLite，不会随 .sdcard.json 策略卡导出',
+        'workshop': {
+          'writer': {
+            'slot': 'writer',
+            'name': '1号工位：策略编辑员',
+            'department': '策略工坊',
+            'default_preset': 'balanced',
+            'kernel_summary':
+                '系统锁定规则：仅输出严格 JSON 与合法 Python 函数 generate_signals(bars, params)；白名单仅允许 math/statistics，严禁联网、读写文件或使用未来数据；自动遵守你的个人《交易铁律》。',
+            'placeholder': '例如：尽量优先做大盘宽基或高流动性 ETF，单次调仓信号不要太频繁。',
+            'presets': [
+              {'id': 'balanced', 'label': '稳健平衡', 'desc': '兼顾趋势顺势与回撤控制，信号清晰不过度交易'},
+              {'id': 'trend', 'label': '顺势趋势派', 'desc': '侧重均线多头与突破延续，跌破关键支撑果断减仓'},
+              {'id': 'mean_revert', 'label': '低吸回踩派', 'desc': '侧重偏离均值后的缩量回踩与超跌修复，严防抄底深套'},
+              {'id': 'minimal', 'label': '极简少参派', 'desc': '严格限制核心参数不超过 3 个，优先泛化能力防过拟合'},
+            ],
+          },
+          'reviewer': {
+            'slot': 'reviewer',
+            'name': '2号工位：策略审查员',
+            'department': '策略工坊',
+            'default_preset': 'strict_risk',
+            'kernel_summary':
+                '系统锁定规则：以独立红队视角按严格 JSON 输出审查结论；严查未来函数、AST 沙箱安全、A 股 T+1/涨跌停规则与个人《交易铁律》违规。',
+            'placeholder': '例如：只要策略没有明确的跌破止损或震荡市防打脸保护，就直接一审打回。',
+            'presets': [
+              {'id': 'strict_risk', 'label': '铁面风控官', 'desc': '优先严查最大回撤失控、未设止损与违背个人交易铁律'},
+              {'id': 'anti_overfit', 'label': '防过拟合鹰眼', 'desc': '严查未来函数偷看明收盘价、参数堆砌与硬编码魔术数'},
+              {'id': 'execution', 'label': '实战交易员', 'desc': '严查 A 股 T+1、涨跌停买不进卖不出、高换手滑点磨损'},
+            ],
+          },
+          'optimizer': {
+            'slot': 'optimizer',
+            'name': '3号工位：优化精简员',
+            'department': '策略工坊',
+            'default_preset': 'prune_params',
+            'kernel_summary':
+                '系统锁定规则：在保持核心信号与安全白名单前提下压缩冗余参数、稳健曲线；精简代码须再次通过本地 AST 审计方生效。',
+            'placeholder': '例如：参数越少越好，优先砍掉花哨滤网，把年换手率压下来。',
+            'presets': [
+              {'id': 'prune_params', 'label': '极简压参派', 'desc': '砍掉冗余阈值与嵌套条件，将核心参数收敛到 4 个以内'},
+              {'id': 'smooth_dd', 'label': '降回撤稳曲线派', 'desc': '在尽量少改原意的前提下收紧防守与仓位平滑回撤'},
+              {'id': 'low_turnover', 'label': '低换手省手续费派', 'desc': '增加持仓缓冲带与信号防抖，减少来回打脸与交易损耗'},
+            ],
+          },
+        },
+        'research': {
+          'department': '投资研究部',
+          'default_preset': 'default_role',
+          'kernel_summary':
+              '系统锁定规则：仅基于本机实采中国 A 股与场内 ETF 数据做客观研究，严禁编造未提供的行情或财报数字；坚持中性客观表述，严禁荐股、目标价、收益承诺或跨市场举例。',
+          'placeholder': '例如：帮我重点盯着经营现金流和资产负债率，不要只看表面净利润增速。',
+          'presets': [
+            {'id': 'default_role', 'label': '按岗位默认职责（推荐）', 'desc': '沿用该工位自身专业基准职责，客观均衡拆解实采事实'},
+            {'id': 'value_moat', 'label': '价值护城河派', 'desc': '侧重长期盈利稳定性、现金流含金量与估值安全边际'},
+            {'id': 'forensic_audit', 'label': '财报排雷鹰眼', 'desc': '优先放大应收/存货/商誉/质押/现金流背离等负面风险线索'},
+            {'id': 'momentum_flow', 'label': '趋势与资金派', 'desc': '侧重均线结构、量价配合、主力资金与筹码换手节奏'},
+            {'id': 'contrarian', 'label': '逆向安全边际派', 'desc': '重点审视超跌位置、历史估值低分位与高波动回撤风险'},
+          ],
+        },
+      };
+
+  JsonMap get _effectiveCatalog =>
+      personaCatalog.isNotEmpty ? personaCatalog : _defaultPersonaCatalogMap();
+
+  int get personaMaxInstructionChars =>
+      (_effectiveCatalog['max_instruction_chars'] as num?)?.toInt() ?? 400;
+
+  String get personaPrivacyNotice =>
+      '${_effectiveCatalog['privacy_notice'] ?? '专属交代仅存于本机 SQLite，不会随 .sdcard.json 策略卡导出'}';
+
+  String get personaConstitutionDigest {
+    final dd = (constitution['max_drawdown_limit_pct'] as num?)?.toDouble() ?? -12.0;
+    final sl = (constitution['single_trade_stop_pct'] as num?)?.toDouble() ?? -6.0;
+    final cap = (constitution['single_position_cap_pct'] as num?)?.toDouble() ?? 25.0;
+    final maxHold = (constitution['max_holdings'] as num?)?.toInt() ?? 5;
+    final bl = objects(constitution['blacklist']).length;
+    final bans = <String>[
+      if (constitution['ban_st'] == true) '禁ST',
+      if (constitution['ban_limit_chase'] == true) '禁追涨停',
+      if (constitution['ban_star'] == true) '禁科创',
+      if (constitution['ban_chinext'] == true) '禁创业',
+      if (constitution['ban_bse'] == true) '禁北交',
+    ];
+    final banText = bans.isEmpty ? '按默认规则' : bans.join(' / ');
+    return '最大回撤红线 ${dd.toStringAsFixed(0)}% · 单笔止损 ${sl.toStringAsFixed(0)}% · 单票上限 ${cap.toStringAsFixed(0)}% · 最多持仓 $maxHold 只 · 避雷($banText) · 个人拉黑 $bl 只';
+  }
+
+  JsonMap workshopPersonaFor(String slot) {
+    final raw = workshopPersonas[slot];
+    if (raw is JsonMap) return Map<String, dynamic>.from(raw);
+    final defaults = _defaultWorkshopPersonasMap();
+    return Map<String, dynamic>.from((defaults[slot] as JsonMap?) ?? defaults['writer'] as JsonMap);
+  }
+
+  bool workshopSlotHasCustomPersona(String slot) {
+    final cfg = workshopPersonaFor(slot);
+    if (cfg['has_custom_persona'] is bool) return cfg['has_custom_persona'] == true;
+    final def = switch (slot) {
+      'reviewer' => 'strict_risk',
+      'optimizer' => 'prune_params',
+      _ => 'balanced',
+    };
+    return '${cfg['persona_preset'] ?? def}' != def || '${cfg['custom_instruction'] ?? ''}'.trim().isNotEmpty;
+  }
+
+  bool researchExpertHasCustomPersona(JsonMap exp) {
+    if (exp['has_custom_persona'] is bool) return exp['has_custom_persona'] == true;
+    final preset = '${exp['persona_preset'] ?? 'default_role'}'.trim();
+    final instr = '${exp['custom_instruction'] ?? ''}'.trim();
+    return (preset.isNotEmpty && preset != 'default_role') || instr.isNotEmpty;
+  }
+
+  JsonMap workshopCatalogFor(String slot) {
+    final ws = _effectiveCatalog['workshop'];
+    if (ws is JsonMap && ws[slot] is JsonMap) {
+      return Map<String, dynamic>.from(ws[slot] as JsonMap);
+    }
+    final fallbackWs = _defaultPersonaCatalogMap()['workshop'] as JsonMap;
+    return Map<String, dynamic>.from((fallbackWs[slot] as JsonMap?) ?? fallbackWs['writer'] as JsonMap);
+  }
+
+  JsonMap researchCatalog() {
+    final rs = _effectiveCatalog['research'];
+    if (rs is JsonMap) return Map<String, dynamic>.from(rs);
+    return Map<String, dynamic>.from(_defaultPersonaCatalogMap()['research'] as JsonMap);
+  }
+
+  Future<String?> saveWorkshopStationPersona(
+    String slot, {
+    required String personaPreset,
+    required String customInstruction,
+  }) async {
+    try {
+      final res = await api.request(
+        '/api/v2/settings/workshop-personas/${Uri.encodeComponent(slot)}',
+        method: 'POST',
+        body: {
+          'persona_preset': personaPreset,
+          'custom_instruction': customInstruction,
+        },
+      );
+      if (res['workshop_personas'] is JsonMap) {
+        workshopPersonas = Map<String, dynamic>.from(res['workshop_personas'] as JsonMap);
+      }
+      notifyListeners();
+      showToast('策略工坊岗位性格与交代已保存（换模型不丢失）');
+      return null;
+    } catch (e) {
+      return '$e';
+    }
+  }
+
+  Future<String?> resetWorkshopStationPersona(String slot) async {
+    try {
+      final res = await api.request(
+        '/api/v2/settings/workshop-personas/${Uri.encodeComponent(slot)}',
+        method: 'POST',
+        body: {'reset_default': true},
+      );
+      if (res['workshop_personas'] is JsonMap) {
+        workshopPersonas = Map<String, dynamic>.from(res['workshop_personas'] as JsonMap);
+      }
+      notifyListeners();
+      showToast('已恢复该工位默认风格与职责');
+      return null;
+    } catch (e) {
+      return '$e';
+    }
+  }
+
+  Future<String?> saveResearchExpertPersona(
+    String id, {
+    required String personaPreset,
+    required String customInstruction,
+  }) async {
+    try {
+      final res = await api.request(
+        '/api/v2/settings/research-experts/${Uri.encodeComponent(id)}',
+        method: 'POST',
+        body: {
+          'persona_preset': personaPreset,
+          'custom_instruction': customInstruction,
+        },
+      );
+      if (res['experts'] is List && (res['experts'] as List).isNotEmpty) {
+        researchExperts = objects(res['experts']);
+      }
+      notifyListeners();
+      showToast('投研工位性格与交代已保存（换模型不丢失）');
+      return null;
+    } catch (e) {
+      return '$e';
+    }
+  }
+
+  Future<String?> resetResearchExpertPersona(String id) async {
+    try {
+      final res = await api.request(
+        '/api/v2/settings/research-experts/${Uri.encodeComponent(id)}',
+        method: 'POST',
+        body: {'reset_default': true},
+      );
+      if (res['experts'] is List && (res['experts'] as List).isNotEmpty) {
+        researchExperts = objects(res['experts']);
+      }
+      notifyListeners();
+      showToast('已恢复该投研工位默认风格（所绑模型保持不变）');
+      return null;
+    } catch (e) {
+      return '$e';
     }
   }
 

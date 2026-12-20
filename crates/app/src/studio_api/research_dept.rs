@@ -243,6 +243,9 @@ pub(super) fn load_research_history_detail_in_db(
     {
         crate::studio_models::populate_baseline_6_sections(&mut report);
     }
+    if report.get("station_briefs").is_none() || !report["station_briefs"].is_array() {
+        report["station_briefs"] = json!([]);
+    }
     report["report_id"] = json!(report_id);
     report["synced_at"] = json!(synced_at);
     report["is_historical"] = json!(true);
@@ -339,6 +342,9 @@ pub(super) async fn get_research_report(
                 .is_none_or(Vec::is_empty)
             {
                 crate::studio_models::populate_baseline_6_sections(&mut report);
+            }
+            if report.get("station_briefs").is_none() || !report["station_briefs"].is_array() {
+                report["station_briefs"] = json!([]);
             }
             let hub = build_data_hub_payload(db, market_cfg)?;
             let experts: Vec<ResearchExpert> = load_json_rows(
@@ -1286,6 +1292,541 @@ fn merge_llm_sections_with_baseline(
         .collect()
 }
 
+#[derive(Clone, Debug)]
+pub(super) struct ActiveResearchStation {
+    pub expert_id: String,
+    pub expert_name: String,
+    pub role_desc: String,
+    pub required_module: String,
+    pub module_name: String,
+    pub persona_preset: String,
+    pub persona_label: String,
+    pub custom_instruction: String,
+    pub provider_group_key: String,
+    pub is_local: bool,
+    pub llm: studio_llm::ResolvedLlm,
+    pub data_slice: String,
+}
+
+pub(super) fn research_stage_a_timeout_secs(model_id: &str) -> u64 {
+    if studio_llm::is_thinking_model(model_id) {
+        40
+    } else {
+        20
+    }
+}
+
+fn normalize_station_stance(raw: Option<&str>) -> &'static str {
+    match raw.unwrap_or("").trim().to_ascii_lowercase().as_str() {
+        "bullish_bias" | "bullish" | "positive" => "bullish_bias",
+        "risk_alert" | "bearish" | "warning" | "cautious" => "risk_alert",
+        _ => "neutral",
+    }
+}
+
+fn sanitize_string_array(val: &Value, max_items: usize) -> Vec<String> {
+    val.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(|s| studio_llm::sanitize_neutral_research_text(s.trim()))
+        .filter(|s| !s.is_empty())
+        .take(max_items)
+        .collect()
+}
+
+/// 构造单个工位分诊成功时的标准化 `station_brief`（全部文本字段 100% 过中性合规清洗）。
+pub(super) fn build_ok_station_brief(
+    st: &ActiveResearchStation,
+    val: &Value,
+    latency_ms: i64,
+) -> Value {
+    let stance = normalize_station_stance(val["stance"].as_str());
+    let raw_headline = val["headline"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("已完成本工位客观数据分诊");
+    let headline: String = studio_llm::sanitize_neutral_research_text(raw_headline)
+        .chars()
+        .take(40)
+        .collect();
+    let key_points = sanitize_string_array(&val["key_points"], 4);
+    let risk_flags = sanitize_string_array(&val["risk_flags"], 3);
+    let watch_level = studio_llm::sanitize_neutral_research_text(
+        val["watch_level"].as_str().unwrap_or("").trim(),
+    );
+    json!({
+        "expert_id": st.expert_id,
+        "expert_name": st.expert_name,
+        "required_module": st.required_module,
+        "module_name": st.module_name,
+        "persona_preset": st.persona_preset,
+        "persona_label": st.persona_label,
+        "model_name": st.llm.model_id,
+        "provider_name": st.llm.display_name,
+        "stance": stance,
+        "headline": headline,
+        "key_points": key_points,
+        "risk_flags": risk_flags,
+        "watch_level": watch_level,
+        "latency_ms": latency_ms.max(1),
+        "status": "ok",
+    })
+}
+
+pub(super) fn build_failed_station_brief(
+    st: &ActiveResearchStation,
+    reason: &str,
+    latency_ms: i64,
+) -> Value {
+    let clean_reason = studio_llm::sanitize_neutral_research_text(reason.trim());
+    json!({
+        "expert_id": st.expert_id,
+        "expert_name": st.expert_name,
+        "required_module": st.required_module,
+        "module_name": st.module_name,
+        "persona_preset": st.persona_preset,
+        "persona_label": st.persona_label,
+        "model_name": st.llm.model_id,
+        "provider_name": st.llm.display_name,
+        "stance": "neutral",
+        "headline": format!("本工位分诊暂未返回：{clean_reason}").chars().take(60).collect::<String>(),
+        "key_points": [],
+        "risk_flags": [],
+        "watch_level": "",
+        "latency_ms": latency_ms.max(1),
+        "status": "failed",
+    })
+}
+
+/// 按工位所属数据模块提取精准数据切片，避免单工位被无关数据淹没。
+#[allow(clippy::too_many_arguments)]
+fn build_station_data_slice(
+    required_module: &str,
+    sym: &str,
+    name: &str,
+    price_basis_label: &str,
+    industry_text: &str,
+    company_profile: &str,
+    metrics: &Value,
+    live_fin_rows: &[Value],
+    val_summary_opt: Option<&Value>,
+    cap_summary_opt: Option<&Value>,
+    live_consensus_text: Option<&str>,
+    paid_evidence: &[String],
+) -> String {
+    let anchor = format!(
+        "标的：{name}（{sym}）｜口径：{price_basis_label}｜最新价 {}（{}）｜行业：{}",
+        metrics["price_text"].as_str().unwrap_or("—"),
+        metrics["chg_text"].as_str().unwrap_or("0.00%"),
+        if industry_text.is_empty() {
+            "A股标的"
+        } else {
+            industry_text
+        }
+    );
+    match required_module {
+        "financial" => {
+            if live_fin_rows.is_empty() {
+                format!(
+                    "{anchor}\n财报切片：已启用模块但暂无多期财报返回，严禁编造财务数字。\n公司概况：{company_profile}"
+                )
+            } else {
+                let rows: Vec<String> = live_fin_rows
+                    .iter()
+                    .take(6)
+                    .map(|r| {
+                        format!(
+                            "报告期 {}：营收同比 {}，归母净利同比 {}，ROE {}，现金流/净利比 {}",
+                            r["period"].as_str().unwrap_or("—"),
+                            r["rev"].as_str().unwrap_or("—"),
+                            r["net"].as_str().unwrap_or("—"),
+                            r["roe"].as_str().unwrap_or("—"),
+                            r["ocf"].as_str().unwrap_or("—"),
+                        )
+                    })
+                    .collect();
+                format!(
+                    "{anchor}\n公司概况：{company_profile}\n实采 PIT 财务切片：\n- {}",
+                    rows.join("\n- ")
+                )
+            }
+        }
+        "valuation" => {
+            let detail = val_summary_opt
+                .map(|v| v.to_string())
+                .unwrap_or_else(|| "暂无历史估值切片返回，严禁编造估值分位".into());
+            format!(
+                "{anchor}\n实采历史估值与分位切片：{detail}\n距 60D/250D 高点回撤：{:+.2}% / {:+.2}%",
+                metrics["dd_from_high60_pct"].as_f64().unwrap_or(0.0),
+                metrics["dd_from_high250_pct"].as_f64().unwrap_or(0.0),
+            )
+        }
+        "capital" => {
+            let detail = cap_summary_opt
+                .map(|v| v.to_string())
+                .unwrap_or_else(|| "暂无主力资金分档切片返回，严禁编造资金流数字".into());
+            format!(
+                "{anchor}\n实采主力分档资金与两融切片：{detail}\n5/20 均量比：{:.2}x｜近 20 日阳线占比：{:.1}%",
+                metrics["vol_ratio_5_20"].as_f64().unwrap_or(1.0),
+                metrics["up_days_20_ratio_pct"].as_f64().unwrap_or(50.0),
+            )
+        }
+        "research" => {
+            let cons =
+                live_consensus_text.unwrap_or("暂无一致预期统计记录返回，严禁编造机构预测数字");
+            format!("{anchor}\n实采一致预期客观统计（零评级零目标价）：{cons}")
+        }
+        _ => {
+            let extra = if required_module != "basic" && !paid_evidence.is_empty() {
+                format!("\n已实采扩展证据：{}", paid_evidence.join("；"))
+            } else {
+                String::new()
+            };
+            format!(
+                "{anchor}\n主体简介：{company_profile}\n量价与波动实采事实：MA20={:.2}，MA60={:.2}，5D={:+.2}%，20D={:+.2}%，60D={:+.2}%，120D={:+.2}%，250D={:+.2}%，5/20均量比={:.2}x，近20日阳线占比={:.1}%，距60D/250D高点回撤={:+.2}%/{:+.2}%，HV20={:.1}%，近60日区间={}{extra}",
+                metrics["ma20"].as_f64().unwrap_or(0.0),
+                metrics["ma60"].as_f64().unwrap_or(0.0),
+                metrics["ret_5d_pct"].as_f64().unwrap_or(0.0),
+                metrics["mom20_pct"].as_f64().unwrap_or(0.0),
+                metrics["ret_60d_pct"].as_f64().unwrap_or(0.0),
+                metrics["ret_120d_pct"].as_f64().unwrap_or(0.0),
+                metrics["ret_250d_pct"].as_f64().unwrap_or(0.0),
+                metrics["vol_ratio_5_20"].as_f64().unwrap_or(1.0),
+                metrics["up_days_20_ratio_pct"].as_f64().unwrap_or(50.0),
+                metrics["dd_from_high60_pct"].as_f64().unwrap_or(0.0),
+                metrics["dd_from_high250_pct"].as_f64().unwrap_or(0.0),
+                metrics["hv20_pct"].as_f64().unwrap_or(18.0),
+                metrics["zone_tag"].as_str().unwrap_or("—"),
+            )
+        }
+    }
+}
+
+/// 阶段 A：多工位双级并发信号量分诊执行器（全局 <= 6，同远程 Provider <= 2，本机 Ollama <= 1；遇 HTTP 429 自动退避 500ms 重试 1 次）。
+pub(super) async fn run_stage_a_concurrent_triage(
+    client: reqwest::Client,
+    stations: Vec<ActiveResearchStation>,
+    constitution_summary: String,
+    symbol: String,
+    symbol_name: String,
+    on_station_done: Option<std::sync::Arc<dyn Fn(usize, usize) + Send + Sync>>,
+) -> Vec<(ActiveResearchStation, Value)> {
+    let total = stations.len();
+    let global_sem = std::sync::Arc::new(tokio::sync::Semaphore::new(6));
+    let mut provider_sems: std::collections::HashMap<
+        String,
+        std::sync::Arc<tokio::sync::Semaphore>,
+    > = std::collections::HashMap::new();
+    for st in &stations {
+        provider_sems
+            .entry(st.provider_group_key.clone())
+            .or_insert_with(|| {
+                let permits = if st.is_local { 1 } else { 2 };
+                std::sync::Arc::new(tokio::sync::Semaphore::new(permits))
+            });
+    }
+    let done_counter = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut handles = Vec::with_capacity(total);
+
+    for (idx, st) in stations.into_iter().enumerate() {
+        let client_c = client.clone();
+        let g_sem = global_sem.clone();
+        let p_sem = provider_sems
+            .get(&st.provider_group_key)
+            .cloned()
+            .unwrap_or_else(|| std::sync::Arc::new(tokio::sync::Semaphore::new(2)));
+        let cons_c = constitution_summary.clone();
+        let sym_c = symbol.clone();
+        let name_c = symbol_name.clone();
+        let done_c = done_counter.clone();
+        let cb_c = on_station_done.clone();
+
+        handles.push(tokio::spawn(async move {
+            // 先获取 Provider 级许可，再获取全局并发许可：防本机 Ollama 排队占死全局并发槽且全局无死锁
+            let _p_permit = p_sem.acquire_owned().await.ok();
+            let _g_permit = g_sem.acquire_owned().await.ok();
+
+            let t0 = Instant::now();
+            let preset_spec = studio_persona::research_preset_spec(&st.persona_preset);
+            let kernel = format!(
+                "你是 SparkData Studio 投资研究部的「{}」（职责：{}）。严格遵守中国 A 股与场内 ETF 中性客观研究红线：严禁荐股、买入/卖出/增持/减持评级、目标价、稳赚承诺或港美股举例；必须且只能引用下方给定的真实采集数字，严禁编造任何未提供的数据。\
+仅输出紧凑严格 JSON 对象，不要多余解释：\
+{{\"stance\":\"bullish_bias|neutral|risk_alert\",\"headline\":\"一句话核心发现(<=28字)\",\"key_points\":[\"引用具体实采数字的客观依据1\",\"依据2\"],\"risk_flags\":[\"发现的具体风险点（无风险可为空数组）\"],\"watch_level\":\"关键观察阈值或财务红线\"}}",
+                st.expert_name, st.role_desc
+            );
+            let sys_prompt = studio_persona::compile_station_system_prompt(
+                &kernel,
+                Some(&cons_c),
+                preset_spec.methodology,
+                Some(&st.module_name),
+                &st.custom_instruction,
+            );
+            let user_prompt = format!(
+                "请基于以下实采数据切片，以「{}」身份对 {name_c}（{sym_c}）出具独立客观分诊意见：\n{}",
+                st.expert_name, st.data_slice
+            );
+            let timeout = Some(research_stage_a_timeout_secs(&st.llm.model_id));
+
+            let mut call_res = studio_llm::complete_json_with_timeout(
+                &client_c,
+                &st.llm,
+                &sys_prompt,
+                &user_prompt,
+                450,
+                timeout,
+            )
+            .await;
+            // 遇瞬态 HTTP 429 自动退避 500ms 重试 1 次
+            if let Err(ref err) = call_res
+                && err.code == "llm_http_429"
+            {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                call_res = studio_llm::complete_json_with_timeout(
+                    &client_c,
+                    &st.llm,
+                    &sys_prompt,
+                    &user_prompt,
+                    450,
+                    timeout,
+                )
+                .await;
+            }
+
+            let elapsed = t0.elapsed().as_millis() as i64;
+            let brief = match call_res {
+                Ok(val) => build_ok_station_brief(&st, &val, elapsed),
+                Err(err) => build_failed_station_brief(&st, &err.message, elapsed),
+            };
+            let finished = done_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            if let Some(ref cb) = cb_c {
+                cb(finished, total);
+            }
+            (idx, st, brief)
+        }));
+    }
+
+    let mut ordered: Vec<(usize, ActiveResearchStation, Value)> = Vec::with_capacity(total);
+    for h in handles {
+        if let Ok(item) = h.await {
+            ordered.push(item);
+        }
+    }
+    ordered.sort_by_key(|(idx, _, _)| *idx);
+    ordered.into_iter().map(|(_, st, b)| (st, b)).collect()
+}
+
+/// 将模型返回的 `bulls`/`bears` 与真实工位署名对齐并经中性合规清洗。
+fn normalize_research_debate_items(
+    arr: &[Value],
+    station_lookup: &[(String, String)],
+    fallback_expert: &str,
+    fallback_model: &str,
+) -> Vec<Value> {
+    arr.iter()
+        .take(5)
+        .map(|item| {
+            let mod_name = item["module_name"].as_str().unwrap_or("基础行情");
+            let expert = item["expert"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(fallback_expert);
+            let matched_model = station_lookup
+                .iter()
+                .find(|(en, _)| en == expert || expert.contains(en.as_str()))
+                .map(|(_, mn)| mn.as_str())
+                .or_else(|| {
+                    item["model_name"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                })
+                .unwrap_or(fallback_model);
+            let title = studio_llm::sanitize_neutral_research_text(
+                item["title"].as_str().unwrap_or("客观观察点"),
+            );
+            let body =
+                studio_llm::sanitize_neutral_research_text(item["body"].as_str().unwrap_or(""));
+            json!({
+                "title": if title.contains('[') { title } else { format!("{title} [{mod_name}]") },
+                "body": body,
+                "module_name": mod_name,
+                "expert": expert,
+                "model_name": matched_model,
+            })
+        })
+        .collect()
+}
+
+/// 从已成功返回的综合 JSON（单工位直出或阶段 B 首席汇总）回填 6 章节与核心摘要字段。
+fn apply_synthesis_json_to_report(
+    report: &mut Value,
+    val: &Value,
+    station_lookup: &[(String, String)],
+    fallback_expert: &str,
+    fallback_model: &str,
+    llm_sections_opt: &mut Option<Vec<Value>>,
+    custom_lab_prompt: &mut String,
+) {
+    if let Some(s) = val["pros"].as_str() {
+        report["pros"] = json!(studio_llm::sanitize_neutral_research_text(s));
+    }
+    if let Some(s) = val["risks"].as_str() {
+        report["risks"] = json!(studio_llm::sanitize_neutral_research_text(s));
+    }
+    if let Some(s) = val["judge"].as_str() {
+        report["judge"] = json!(studio_llm::sanitize_neutral_research_text(s));
+    }
+    if let Some(s) = val["memo_thesis"].as_str() {
+        let clean = studio_llm::sanitize_neutral_research_text(s);
+        report["memo_thesis"] = json!(clean.clone());
+        report["memo"]["thesis"] = json!(clean);
+    }
+    if let Some(s) = val["memo_quant_hint"].as_str() {
+        let clean = studio_llm::sanitize_neutral_research_text(s);
+        report["memo_quant_hint"] = json!(clean.clone());
+        report["memo"]["quant_hint"] = json!(clean);
+    }
+    if let Some(s) = val["lab_hypothesis_prompt"].as_str()
+        && !s.trim().is_empty()
+    {
+        *custom_lab_prompt = studio_llm::sanitize_neutral_research_text(s.trim());
+    }
+    if let Some(secs) = val["report_sections"].as_array() {
+        *llm_sections_opt = Some(secs.clone());
+    }
+    for side in ["bulls", "bears"] {
+        if let Some(arr) = val[side].as_array()
+            && !arr.is_empty()
+        {
+            report[side] = Value::Array(normalize_research_debate_items(
+                arr,
+                station_lookup,
+                fallback_expert,
+                fallback_model,
+            ));
+        }
+    }
+}
+
+/// 辅助筛选已就绪且允许调用的投研工位（空工位与未开通模块 0 消耗）。
+#[allow(clippy::too_many_arguments)]
+fn collect_active_research_stations(
+    config: &crate::config::Config,
+    awake_experts: &[Value],
+    provider_pool: &[LlmProvider],
+    temp_model: &str,
+    allow_fallback_llm: bool,
+    sym: &str,
+    name: &str,
+    price_basis_label: &str,
+    industry_text: &str,
+    company_profile: &str,
+    metrics: &Value,
+    live_fin_rows: &[Value],
+    val_summary_opt: Option<&Value>,
+    cap_summary_opt: Option<&Value>,
+    live_consensus_text: Option<&str>,
+    paid_evidence: &[String],
+) -> Vec<ActiveResearchStation> {
+    let build_one = |exp: &Value, llm: studio_llm::ResolvedLlm| -> ActiveResearchStation {
+        let req_mod = exp["required_module"]
+            .as_str()
+            .unwrap_or("basic")
+            .to_owned();
+        let mod_name = exp["module_name"]
+            .as_str()
+            .unwrap_or_else(|| official_module_name(&req_mod))
+            .to_owned();
+        let preset = exp["persona_preset"]
+            .as_str()
+            .unwrap_or("default_role")
+            .to_owned();
+        let preset_label = studio_persona::research_preset_label(&preset).to_owned();
+        let custom_instruction = exp["custom_instruction"].as_str().unwrap_or("").to_owned();
+        let matched_pr = provider_pool.iter().find(|p| {
+            p.model_id.eq_ignore_ascii_case(&llm.model_id)
+                || p.name.eq_ignore_ascii_case(&llm.display_name)
+                || p.base_url
+                    .trim_end_matches('/')
+                    .eq_ignore_ascii_case(llm.base_url.trim_end_matches('/'))
+        });
+        let is_local = matched_pr
+            .map(|p| p.is_local || is_loopback_url(&p.base_url))
+            .unwrap_or_else(|| is_loopback_url(&llm.base_url));
+        let provider_group_key = matched_pr
+            .map(|p| p.id.clone())
+            .unwrap_or_else(|| llm.base_url.trim_end_matches('/').to_ascii_lowercase());
+        let data_slice = build_station_data_slice(
+            &req_mod,
+            sym,
+            name,
+            price_basis_label,
+            industry_text,
+            company_profile,
+            metrics,
+            live_fin_rows,
+            val_summary_opt,
+            cap_summary_opt,
+            live_consensus_text,
+            paid_evidence,
+        );
+        ActiveResearchStation {
+            expert_id: exp["id"].as_str().unwrap_or("e_tech").to_owned(),
+            expert_name: exp["name"].as_str().unwrap_or("走势看盘员").to_owned(),
+            role_desc: exp["role_desc"]
+                .as_str()
+                .unwrap_or("客观分析实采数据")
+                .to_owned(),
+            required_module: req_mod,
+            module_name: mod_name,
+            persona_preset: preset,
+            persona_label: preset_label,
+            custom_instruction,
+            provider_group_key,
+            is_local,
+            llm,
+            data_slice,
+        }
+    };
+
+    // 显式指定单次临时借用模型时，走单工位直出短路
+    if !temp_model.trim().is_empty() {
+        if let Some(llm) = studio_llm::resolve_provider(config, provider_pool, temp_model.trim())
+            && let Some(first_exp) = awake_experts.first()
+        {
+            return vec![build_one(first_exp, llm)];
+        }
+        return Vec::new();
+    }
+
+    let mut stations = Vec::new();
+    for exp in awake_experts {
+        let model_hint = exp["model"].as_str().unwrap_or("").trim();
+        if model_hint.is_empty() {
+            continue;
+        }
+        if let Some(llm) = studio_llm::resolve_provider(config, provider_pool, model_hint) {
+            stations.push(build_one(exp, llm));
+        }
+    }
+
+    if stations.is_empty()
+        && allow_fallback_llm
+        && let Some(llm) = studio_llm::resolve_provider(
+            config,
+            provider_pool,
+            studio_llm::ANY_READY_PROVIDER_SENTINEL,
+        )
+        && let Some(first_exp) = awake_experts.first()
+    {
+        stations.push(build_one(first_exp, llm));
+    }
+    stations
+}
+
 #[derive(Deserialize, Default)]
 pub(super) struct ResearchSyncReq {
     #[serde(default)]
@@ -1954,7 +2495,7 @@ pub(super) async fn post_research_sync(
         &sym,
         true,
         1,
-        "多维数据采集完毕，正在由主辨专家生成 6 章节深度研报…",
+        "同步最新数据完毕，正在按已上岗 AI 员工工位调度研判…",
         started,
     );
 
@@ -1969,28 +2510,29 @@ pub(super) async fn post_research_sync(
         &usable_providers
     };
 
-    let primary_model_hint_owned: String = if !temp_model.is_empty() {
-        temp_model.clone()
-    } else if let Some(m) = awake_experts
-        .iter()
-        .find(|e| e["ready_for_live_debate"].as_bool() == Some(true))
-        .or_else(|| awake_experts.first())
-        .and_then(|e| e["model"].as_str())
-        .map(str::trim)
-        .filter(|m| !m.is_empty())
-    {
-        m.to_owned()
-    } else if allow_fallback_llm {
-        studio_llm::ANY_READY_PROVIDER_SENTINEL.to_owned()
+    let active_stations = if !skip_llm && bars_opt.is_some() {
+        collect_active_research_stations(
+            &state.config,
+            &awake_experts,
+            provider_pool,
+            &temp_model,
+            allow_fallback_llm,
+            &sym,
+            &name,
+            &price_basis_label,
+            &industry_text,
+            &company_profile,
+            &metrics,
+            &live_fin_rows,
+            val_summary_opt.as_ref(),
+            cap_summary_opt.as_ref(),
+            live_consensus_text.as_deref(),
+            &paid_evidence,
+        )
     } else {
-        String::new()
+        Vec::new()
     };
-    let primary_model_hint = primary_model_hint_owned.as_str();
-    let secondary_model_hint = awake_experts
-        .iter()
-        .filter_map(|e| e["model"].as_str())
-        .map(str::trim)
-        .find(|m| !m.is_empty() && *m != primary_model_hint && *m != "异构双模型");
+
     let mut debate_mode = if skip_llm {
         "manual_objective".to_owned()
     } else {
@@ -2003,20 +2545,213 @@ pub(super) async fn post_research_sync(
     };
     let mut llm_sections_opt: Option<Vec<Value>> = None;
     let mut custom_lab_prompt = String::new();
+    let mut station_briefs: Vec<Value> = Vec::new();
 
-    if !skip_llm
-        && bars_opt.is_some()
-        && let Some(target_llm) =
-            studio_llm::resolve_provider(&state.config, provider_pool, primary_model_hint)
-    {
-        let raw_sys = "你是 SparkData Studio 首席多专家投研协调官。严格遵守中国 A 股与场内 ETF 中性客观研究红线：\
-严禁出现任何股票推荐、买入/卖出/增持/减持评级、目标价、稳赚或港美股代码与表述；必须直接引用用户给定的真实采集数字并结合个人交易宪法撰写深度、详实的 6 章节投研报告。\
+    let constitution_summary = render_constitution_summary_block(&constitution, &profile);
+    let full_facts_user = format!(
+        "标的：{name}（{sym}）\n价格口径：{price_basis_label} · 最新价 {}（{}）\n数据源：{effective_ds}\n行业与主体：{} {}\n已唤醒专家：{}\n休眠未解锁专家：{}\n\
+全套量价事实：MA20={ma20:.2}，MA60={ma60:.2}，5D={:+.2}%，20D={:+.2}%，60D={:+.2}%，120D={:+.2}%，250D={:+.2}%，5/20均量比={:.2}x，近20日阳线占比={:.1}%，距60D/250D高点回撤={:+.2}%/{:+.2}%，HV20={hv20:.1}%，区间={}\n\
+扩展模块实采事实：{}\n缺失模块说明：{}",
+        metrics["price_text"].as_str().unwrap_or("—"),
+        metrics["chg_text"].as_str().unwrap_or("0.00%"),
+        industry_text,
+        company_profile,
+        awake_names.join("、"),
+        if sleeping_names.is_empty() {
+            "无（全员已唤醒）".into()
+        } else {
+            sleeping_names.join("、")
+        },
+        metrics["ret_5d_pct"].as_f64().unwrap_or(0.0),
+        mom20,
+        metrics["ret_60d_pct"].as_f64().unwrap_or(0.0),
+        metrics["ret_120d_pct"].as_f64().unwrap_or(0.0),
+        metrics["ret_250d_pct"].as_f64().unwrap_or(0.0),
+        metrics["vol_ratio_5_20"].as_f64().unwrap_or(1.0),
+        metrics["up_days_20_ratio_pct"].as_f64().unwrap_or(50.0),
+        metrics["dd_from_high60_pct"].as_f64().unwrap_or(0.0),
+        metrics["dd_from_high250_pct"].as_f64().unwrap_or(0.0),
+        metrics["zone_tag"].as_str().unwrap_or("—"),
+        if paid_evidence.is_empty() {
+            "当前仅启用基础行情模块".into()
+        } else {
+            paid_evidence.join("；")
+        },
+        if module_gaps.is_empty() {
+            "无".into()
+        } else {
+            module_gaps.join("；")
+        }
+    );
+
+    if active_stations.len() == 1 {
+        // 单工位直出短路：仅发 1 次综合调用，同时产出 6 章节与 1 条真实署名 station_brief，省 50% 耗时与 Token
+        let st = &active_stations[0];
+        let preset_spec = studio_persona::research_preset_spec(&st.persona_preset);
+        set_research_progress(
+            &state,
+            &sym,
+            true,
+            1,
+            &format!(
+                "1 位 AI 员工并行会诊中（已完成 0/1 · {} · {}）…",
+                st.expert_name, st.llm.model_id
+            ),
+            started,
+        );
+        let single_kernel = format!(
+            "你是 SparkData Studio 投资研究部的「{}」（职责：{}）。严格遵守中国 A 股与场内 ETF 中性客观研究红线：\
+严禁出现任何股票推荐、买入/卖出/增持/减持评级、目标价、稳赚或港美股代码与表述；必须直接引用用户给定的真实采集数字并结合个人交易铁律撰写深度、详实的 6 章节投研报告。\
+仅输出严格 JSON：{{\
+\"pros\":\"核心客观优势综述(80-150字)\",\
+\"risks\":\"核心客观风险清单(80-150字)\",\
+\"bulls\":[{{\"title\":\"...\",\"body\":\"...\",\"module_name\":\"{}\",\"expert\":\"{}\",\"model_name\":\"{}\"}}],\
+\"bears\":[{{\"title\":\"...\",\"body\":\"...\",\"module_name\":\"风险审计\",\"expert\":\"{}\",\"model_name\":\"{}\"}}],\
+\"judge\":\"客观多空权重与关键观察阈值综述(100-180字)\",\
+\"memo_thesis\":\"研究结论摘要(80-140字)\",\
+\"memo_quant_hint\":\"可量化策略规则与止损定仓参数建议(80-140字)\",\
+\"lab_hypothesis_prompt\":\"可直接送入 AI 策略工坊的单句完整策略研发指令\",\
+\"station_brief\":{{\"stance\":\"bullish_bias|neutral|risk_alert\",\"headline\":\"一句话核心发现(<=28字)\",\"key_points\":[\"依据1\",\"依据2\"],\"risk_flags\":[\"风险1\"],\"watch_level\":\"关键观察阈值\"}},\
+\"report_sections\":[\
+{{\"key\":\"sec_1_summary\",\"summary\":\"...\",\"paragraphs\":[\"...\",\"...\"],\"highlights\":[\"...\"]}},\
+{{\"key\":\"sec_2_price_vol\",\"summary\":\"...\",\"paragraphs\":[\"...\",\"...\"],\"highlights\":[\"...\"]}},\
+{{\"key\":\"sec_3_financial_pit\",\"summary\":\"...\",\"paragraphs\":[\"...\",\"...\"],\"highlights\":[\"...\"]}},\
+{{\"key\":\"sec_4_val_cap_consensus\",\"summary\":\"...\",\"paragraphs\":[\"...\",\"...\"],\"highlights\":[\"...\"]}},\
+{{\"key\":\"sec_5_debate_judge\",\"summary\":\"...\",\"paragraphs\":[\"...\",\"...\"],\"highlights\":[\"...\"]}},\
+{{\"key\":\"sec_6_risk_quant\",\"summary\":\"...\",\"paragraphs\":[\"...\",\"...\"],\"highlights\":[\"...\"]}}\
+]}}",
+            st.expert_name,
+            st.role_desc,
+            st.module_name,
+            st.expert_name,
+            st.llm.model_id,
+            st.expert_name,
+            st.llm.model_id
+        );
+        let sys_prompt = studio_persona::compile_station_system_prompt(
+            &single_kernel,
+            Some(&constitution_summary),
+            preset_spec.methodology,
+            Some(&st.module_name),
+            &st.custom_instruction,
+        );
+        let user_prompt = format!(
+            "{full_facts_user}\n\n请以「{}」视角严格按 6 大章节撰写详实客观的深度研报并输出本工位 station_brief（未开通模块诚实写明未接入，严禁编造任何未提供的财务/估值数字）。",
+            st.expert_name
+        );
+        let t0 = Instant::now();
+        match studio_llm::complete_json_with_timeout(
+            &state.config.model_client,
+            &st.llm,
+            &sys_prompt,
+            &user_prompt,
+            3600,
+            Some(60),
+        )
+        .await
+        {
+            Ok(val) => {
+                let elapsed = t0.elapsed().as_millis() as i64;
+                debate_mode = "live_llm".into();
+                debate_models = format!("单工位直出 · {} ({})", st.expert_name, st.llm.model_id);
+                let lookup = vec![(st.expert_name.clone(), st.llm.model_id.clone())];
+                apply_synthesis_json_to_report(
+                    &mut report,
+                    &val,
+                    &lookup,
+                    &st.expert_name,
+                    &st.llm.model_id,
+                    &mut llm_sections_opt,
+                    &mut custom_lab_prompt,
+                );
+                let brief_src = if val["station_brief"].is_object() {
+                    val["station_brief"].clone()
+                } else {
+                    json!({
+                        "stance": "neutral",
+                        "headline": val["memo_thesis"].as_str().unwrap_or("已完成 6 章节综合研判"),
+                        "key_points": [val["pros"].as_str().unwrap_or("")],
+                        "risk_flags": [val["risks"].as_str().unwrap_or("")],
+                        "watch_level": metrics["zone_tag"].as_str().unwrap_or(""),
+                    })
+                };
+                station_briefs.push(build_ok_station_brief(st, &brief_src, elapsed));
+            }
+            Err(err) => {
+                let elapsed = t0.elapsed().as_millis() as i64;
+                station_briefs.push(build_failed_station_brief(st, &err.message, elapsed));
+            }
+        }
+    } else if active_stations.len() >= 2 {
+        // 多工位两阶段真并发协同：阶段 A（双级信号量并发分诊）→ 阶段 B（首席汇总与真实署名）
+        let total = active_stations.len();
+        set_research_progress(
+            &state,
+            &sym,
+            true,
+            1,
+            &format!("{total} 位 AI 员工并行会诊中（已完成 0/{total}）…"),
+            started,
+        );
+        let st_prog = state.clone();
+        let sym_prog = sym.clone();
+        let on_done = std::sync::Arc::new(move |done: usize, tot: usize| {
+            set_research_progress(
+                &st_prog,
+                &sym_prog,
+                true,
+                1,
+                &format!("{tot} 位 AI 员工并行会诊中（已完成 {done}/{tot}）…"),
+                started,
+            );
+        });
+        let triage_results = run_stage_a_concurrent_triage(
+            state.config.model_client.clone(),
+            active_stations,
+            constitution_summary.clone(),
+            sym.clone(),
+            name.clone(),
+            Some(on_done),
+        )
+        .await;
+
+        let mut ok_entries: Vec<(&ActiveResearchStation, &Value)> = Vec::new();
+        for (st, brief) in &triage_results {
+            if brief["status"].as_str() == Some("ok") {
+                ok_entries.push((st, brief));
+            }
+            station_briefs.push(brief.clone());
+        }
+
+        if ok_entries.is_empty() {
+            // 阶段 A 全部失败兜底：严禁调用阶段 B 伪造共识，优雅降级为本机客观体检报告并保留 failed 明细卡
+            debate_mode = "grounded_offline".into();
+            debate_models =
+                format!("{total} 位 AI 员工分诊暂未返回有效结果，已安全降级为本机实采客观体检");
+        } else {
+            let ok_count = ok_entries.len();
+            let (synth_station, _) = ok_entries[0];
+            set_research_progress(
+                &state,
+                &sym,
+                true,
+                2,
+                &format!("首席汇总与风控校验中（已汇集 {ok_count}/{total} 位 AI 员工独立意见）…"),
+                started,
+            );
+            let station_lookup: Vec<(String, String)> = triage_results
+                .iter()
+                .map(|(st, _)| (st.expert_name.clone(), st.llm.model_id.clone()))
+                .collect();
+            let ok_briefs_json: Vec<Value> = ok_entries.iter().map(|(_, b)| (*b).clone()).collect();
+            let chief_kernel = "你是 SparkData Studio 投资研究部首席汇总官。你的职责是把各上岗工位 AI 员工的真实独立分诊意见与全套实采客观事实整合成一份结构严密、署名真实的 6 章节深度投研报告。\
+严格遵守中国 A 股与场内 ETF 中性客观研究红线：严禁荐股、买入/卖出/增持/减持评级、目标价、稳赚承诺或港美股举例；每条多空观点必须在 expert 与 model_name 字段如实保留对应工位名和模型名，严禁编造未提供的数字。\
 仅输出严格 JSON：{\
 \"pros\":\"核心客观优势综述(80-150字)\",\
 \"risks\":\"核心客观风险清单(80-150字)\",\
-\"bulls\":[{\"title\":\"...\",\"body\":\"...\",\"module_name\":\"基础行情\",\"expert\":\"走势看盘员\"}],\
-\"bears\":[{\"title\":\"...\",\"body\":\"...\",\"module_name\":\"风险审计\",\"expert\":\"独立风险官\"}],\
-\"judge\":\"裁判席多空权重与关键观察阈值综述(100-180字)\",\
+\"bulls\":[{\"title\":\"...\",\"body\":\"...\",\"module_name\":\"基础行情\",\"expert\":\"工位名\",\"model_name\":\"模型ID\"}],\
+\"bears\":[{\"title\":\"...\",\"body\":\"...\",\"module_name\":\"风险审计\",\"expert\":\"工位名\",\"model_name\":\"模型ID\"}],\
+\"judge\":\"各工位多空分歧权重与关键观察阈值综述(100-180字)\",\
 \"memo_thesis\":\"研究结论摘要(80-140字)\",\
 \"memo_quant_hint\":\"可量化策略规则与止损定仓参数建议(80-140字)\",\
 \"lab_hypothesis_prompt\":\"可直接送入 AI 策略工坊的单句完整策略研发指令\",\
@@ -2028,192 +2763,55 @@ pub(super) async fn post_research_sync(
 {\"key\":\"sec_5_debate_judge\",\"summary\":\"...\",\"paragraphs\":[\"...\",\"...\"],\"highlights\":[\"...\"]},\
 {\"key\":\"sec_6_risk_quant\",\"summary\":\"...\",\"paragraphs\":[\"...\",\"...\"],\"highlights\":[\"...\"]}\
 ]}";
-        let raw_user = format!(
-            "标的：{name}（{sym}）\n价格口径：{price_basis_label} · 最新价 {}（{}）\n数据源：{effective_ds}\n行业与主体：{} {}\n已唤醒专家：{}\n休眠未解锁专家：{}\n\
-全套量价事实：MA20={ma20:.2}，MA60={ma60:.2}，5D={:+.2}%，20D={:+.2}%，60D={:+.2}%，120D={:+.2}%，250D={:+.2}%，5/20均量比={:.2}x，近20日阳线占比={:.1}%，距60D/250D高点回撤={:+.2}%/{:+.2}%，HV20={hv20:.1}%，区间={}\n\
-扩展模块实采事实：{}\n缺失模块说明：{}\n\
-请严格按 6 大章节撰写详实客观的深度研报（每章 2 段扎实分析，未开通模块诚实写明未接入，严禁编造任何未提供的财务/估值数字）。",
-            metrics["price_text"].as_str().unwrap_or("—"),
-            metrics["chg_text"].as_str().unwrap_or("0.00%"),
-            industry_text,
-            company_profile,
-            awake_names.join("、"),
-            if sleeping_names.is_empty() {
-                "无（全员已唤醒）".into()
-            } else {
-                sleeping_names.join("、")
-            },
-            metrics["ret_5d_pct"].as_f64().unwrap_or(0.0),
-            mom20,
-            metrics["ret_60d_pct"].as_f64().unwrap_or(0.0),
-            metrics["ret_120d_pct"].as_f64().unwrap_or(0.0),
-            metrics["ret_250d_pct"].as_f64().unwrap_or(0.0),
-            metrics["vol_ratio_5_20"].as_f64().unwrap_or(1.0),
-            metrics["up_days_20_ratio_pct"].as_f64().unwrap_or(50.0),
-            metrics["dd_from_high60_pct"].as_f64().unwrap_or(0.0),
-            metrics["dd_from_high250_pct"].as_f64().unwrap_or(0.0),
-            metrics["zone_tag"].as_str().unwrap_or("—"),
-            if paid_evidence.is_empty() {
-                "当前仅启用基础行情模块".into()
-            } else {
-                paid_evidence.join("；")
-            },
-            if module_gaps.is_empty() {
-                "无".into()
-            } else {
-                module_gaps.join("；")
-            }
-        );
-        let (sys, user) =
-            inject_constitution_into_llm_prompts(raw_sys, &raw_user, &constitution, &profile);
-
-        if let Ok(val) =
-            studio_llm::complete_json(&state.config.model_client, &target_llm, &sys, &user, 3600)
-                .await
-        {
-            debate_mode = "live_llm".into();
-            debate_models = format!(
-                "单模型 6 章节深度协调 · {} ({})",
-                target_llm.display_name, target_llm.model_id
+            let chief_sys = studio_persona::compile_station_system_prompt(
+                chief_kernel,
+                Some(&constitution_summary),
+                "综合协调各位工位独立观点，忠实呈现多空分歧与风控观察边界。",
+                None,
+                "",
             );
-            if let Some(s) = val["pros"].as_str() {
-                report["pros"] = json!(studio_llm::sanitize_neutral_research_text(s));
-            }
-            if let Some(s) = val["risks"].as_str() {
-                report["risks"] = json!(studio_llm::sanitize_neutral_research_text(s));
-            }
-            if let Some(s) = val["judge"].as_str() {
-                report["judge"] = json!(studio_llm::sanitize_neutral_research_text(s));
-            }
-            if let Some(s) = val["memo_thesis"].as_str() {
-                let clean = studio_llm::sanitize_neutral_research_text(s);
-                report["memo_thesis"] = json!(clean.clone());
-                report["memo"]["thesis"] = json!(clean);
-            }
-            if let Some(s) = val["memo_quant_hint"].as_str() {
-                let clean = studio_llm::sanitize_neutral_research_text(s);
-                report["memo_quant_hint"] = json!(clean.clone());
-                report["memo"]["quant_hint"] = json!(clean);
-            }
-            if let Some(s) = val["lab_hypothesis_prompt"].as_str()
-                && !s.trim().is_empty()
+            let chief_user = format!(
+                "{full_facts_user}\n\n各工位 AI 员工阶段 A 真实独立分诊 JSON（请忠实引用并保留真实工位名与模型名署名）：\n{}\n\n请整合以上实采事实与各工位分诊结果，按 6 大章节撰写客观深度研报。",
+                serde_json::to_string(&ok_briefs_json).unwrap_or_else(|_| "[]".into())
+            );
+            match studio_llm::complete_json_with_timeout(
+                &state.config.model_client,
+                &synth_station.llm,
+                &chief_sys,
+                &chief_user,
+                3600,
+                Some(60),
+            )
+            .await
             {
-                custom_lab_prompt = studio_llm::sanitize_neutral_research_text(s.trim());
-            }
-            if let Some(secs) = val["report_sections"].as_array() {
-                llm_sections_opt = Some(secs.clone());
-            }
-            for side in ["bulls", "bears"] {
-                if let Some(arr) = val[side].as_array()
-                    && !arr.is_empty()
-                {
-                    let cleaned: Vec<Value> = arr
-                        .iter()
-                        .take(4)
-                        .map(|item| {
-                            let mod_name = item["module_name"].as_str().unwrap_or("基础行情");
-                            let expert = item["expert"].as_str().unwrap_or("走势看盘员");
-                            let title = studio_llm::sanitize_neutral_research_text(
-                                item["title"].as_str().unwrap_or("客观观察点"),
-                            );
-                            let body = studio_llm::sanitize_neutral_research_text(
-                                item["body"].as_str().unwrap_or(""),
-                            );
-                            json!({
-                                "title": if title.contains('[') { title } else { format!("{title} [{mod_name}]") },
-                                "body": body,
-                                "module_name": mod_name,
-                                "expert": expert,
-                            })
-                        })
-                        .collect();
-                    report[side] = Value::Array(cleaned);
-                }
-            }
-
-            set_research_progress(
-                &state,
-                &sym,
-                true,
-                2,
-                "主辨初稿完成，正在执行异构红队风险质疑与因果一致性审计…",
-                started,
-            );
-            let bear_candidate = secondary_model_hint
-                .and_then(|sec_hint| {
-                    studio_llm::resolve_provider(&state.config, provider_pool, sec_hint)
-                })
-                .filter(|b| {
-                    studio_llm::model_family(&b.model_id)
-                        != studio_llm::model_family(&target_llm.model_id)
-                })
-                .or_else(|| {
-                    provider_pool
-                        .iter()
-                        .filter(|p| {
-                            studio_llm::model_family(&p.model_id)
-                                != studio_llm::model_family(&target_llm.model_id)
-                        })
-                        .find_map(|p| {
-                            studio_llm::resolve_provider(&state.config, provider_pool, &p.name)
-                        })
-                });
-            if let Some(bear_llm) = bear_candidate {
-                let raw_bear_sys = "你是 SparkData Studio 独立红队风险质疑专家（仅限中国 A 股/ETF 客观风险审视，严禁荐股/评级/目标价）。基于给定事实与个人交易宪法红线给出 3 条具有针对性的空头风险质疑与压力情景提示。仅输出严格 JSON：{\"bears\":[{\"title\":\"...\",\"body\":\"...\",\"module_name\":\"风险审计\",\"expert\":\"独立红队审计官\"}],\"risk_addendum\":\"...\"}";
-                let (bear_sys, bear_user) = inject_constitution_into_llm_prompts(
-                    raw_bear_sys,
-                    &raw_user,
-                    &constitution,
-                    &profile,
-                );
-                if let Ok(bval) = studio_llm::complete_json(
-                    &state.config.model_client,
-                    &bear_llm,
-                    &bear_sys,
-                    &bear_user,
-                    1400,
-                )
-                .await
-                {
-                    if let Some(arr) = bval["bears"].as_array()
-                        && !arr.is_empty()
-                    {
-                        let red_bears: Vec<Value> = arr
-                            .iter()
-                            .take(4)
-                            .map(|item| {
-                                let title = studio_llm::sanitize_neutral_research_text(
-                                    item["title"].as_str().unwrap_or("独立风险质疑"),
-                                );
-                                let body = studio_llm::sanitize_neutral_research_text(
-                                    item["body"].as_str().unwrap_or(""),
-                                );
-                                json!({
-                                    "title": if title.contains('[') { title } else { format!("{title} [异构红队]") },
-                                    "body": body,
-                                    "module_name": "风险审计",
-                                    "expert": format!("异构红队 · {}", bear_llm.display_name),
-                                })
-                            })
-                            .collect();
-                        report["bears"] = Value::Array(red_bears);
-                    }
-                    if let Some(add) = bval["risk_addendum"].as_str()
-                        && !add.trim().is_empty()
-                    {
-                        let clean_add = studio_llm::sanitize_neutral_research_text(add.trim());
-                        let cur_risks = report["risks"].as_str().unwrap_or("");
-                        report["risks"] = json!(format!("{cur_risks} 红队补充：{clean_add}"));
-                    }
-                    debate_mode = "heterogeneous_dual_llm".into();
+                Ok(val) => {
+                    debate_mode = "multi_station_llm".into();
                     debate_models = format!(
-                        "双模型异构辩论 · {} × {}",
-                        target_llm.display_name, bear_llm.display_name
+                        "{total} 位工位并发会诊（成功 {ok_count}/{total}）· 首席汇总 {}",
+                        synth_station.llm.model_id
+                    );
+                    apply_synthesis_json_to_report(
+                        &mut report,
+                        &val,
+                        &station_lookup,
+                        &synth_station.expert_name,
+                        &synth_station.llm.model_id,
+                        &mut llm_sections_opt,
+                        &mut custom_lab_prompt,
+                    );
+                }
+                Err(_) => {
+                    // 阶段 B 偶发超时/失败：保留阶段 A 全部真实分诊结果并降级补全 6 章节骨架，不浪费已得成果
+                    debate_mode = "grounded_offline".into();
+                    debate_models = format!(
+                        "{ok_count}/{total} 位工位已完成独立分诊（首席汇总暂超时，已保留各工位真实意见并配本机客观骨架）"
                     );
                 }
             }
         }
     }
+
+    report["station_briefs"] = Value::Array(station_briefs);
 
     if debate_mode == "grounded_offline" && bars_opt.is_some() {
         set_research_progress(
@@ -2531,6 +3129,10 @@ pub(super) struct AddExpertReq {
     model: String,
     #[serde(default = "default_req_mod")]
     required_module: String,
+    #[serde(default)]
+    persona_preset: String,
+    #[serde(default)]
+    custom_instruction: String,
 }
 pub(super) fn default_req_mod() -> String {
     "basic".into()
@@ -2549,6 +3151,14 @@ pub(super) async fn post_research_expert(
     } else {
         "basic".into()
     };
+    let preset = if req.persona_preset.trim().is_empty() {
+        "default_role".to_owned()
+    } else {
+        let p = req.persona_preset.trim().to_owned();
+        studio_persona::validate_research_preset(&p)?;
+        p
+    };
+    let custom_instruction = studio_persona::sanitize_station_instruction(&req.custom_instruction)?;
     let exp = ResearchExpert {
         id: format!("e_{}", &Uuid::new_v4().simple().to_string()[..6]),
         name,
@@ -2562,6 +3172,8 @@ pub(super) async fn post_research_expert(
         is_custom: true,
         sort_order: 50,
         required_module: req_mod,
+        persona_preset: preset,
+        custom_instruction,
     };
     let market_cfg = state.config.has_market_auth();
     let cfg = (*state.config).clone();
@@ -2595,6 +3207,9 @@ pub(super) struct PatchExpertReq {
     enabled: Option<bool>,
     model: Option<String>,
     required_module: Option<String>,
+    persona_preset: Option<String>,
+    custom_instruction: Option<String>,
+    reset_default: Option<bool>,
 }
 
 pub(super) async fn patch_research_expert(
@@ -2602,6 +3217,23 @@ pub(super) async fn patch_research_expert(
     Path(id): Path<String>,
     Json(req): Json<PatchExpertReq>,
 ) -> Result<Json<Value>, AppError> {
+    let reset_default = req.reset_default.unwrap_or(false);
+    let validated_preset = if reset_default {
+        None
+    } else if let Some(ref raw_preset) = req.persona_preset {
+        let p = raw_preset.trim().to_owned();
+        studio_persona::validate_research_preset(&p)?;
+        Some(p)
+    } else {
+        None
+    };
+    let validated_instruction = if reset_default {
+        None
+    } else if let Some(ref raw_instr) = req.custom_instruction {
+        Some(studio_persona::sanitize_station_instruction(raw_instr)?)
+    } else {
+        None
+    };
     let market_cfg = state.config.has_market_auth();
     let cfg = (*state.config).clone();
     let list = store_of(&state)
@@ -2615,16 +3247,28 @@ pub(super) async fn patch_research_expert(
                 )
                 .map_err(|_| AppError::bad("not_found", "投研成员不存在"))?;
             let mut exp: ResearchExpert = serde_json::from_str(&raw).map_err(|_| failure())?;
-            if let Some(on) = req.enabled {
-                exp.enabled = on;
-            }
-            if let Some(m) = req.model {
-                exp.model = m.trim().to_owned();
-            }
-            if let Some(rm) = req.required_module
-                && OFFICIAL_MODULE_CODES.contains(&rm.trim())
-            {
-                exp.required_module = rm.trim().to_owned();
+            if reset_default {
+                // 硬契约：reset_default 仅重置岗位人格与专属交代，严禁改动 model / enabled / name / required_module
+                exp.persona_preset = "default_role".into();
+                exp.custom_instruction.clear();
+            } else {
+                if let Some(on) = req.enabled {
+                    exp.enabled = on;
+                }
+                if let Some(m) = req.model {
+                    exp.model = m.trim().to_owned();
+                }
+                if let Some(rm) = req.required_module
+                    && OFFICIAL_MODULE_CODES.contains(&rm.trim())
+                {
+                    exp.required_module = rm.trim().to_owned();
+                }
+                if let Some(p) = validated_preset {
+                    exp.persona_preset = p;
+                }
+                if let Some(ci) = validated_instruction {
+                    exp.custom_instruction = ci;
+                }
             }
             let updated = serde_json::to_string(&exp).map_err(|_| failure())?;
             db.execute(

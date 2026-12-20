@@ -626,21 +626,168 @@ def generate_signals(bars, params):
     }
 }
 
-/// M1 真闭环研发步进接口：召回 FTS5 失败记忆 → 注入个人交易宪法 → 真 LLM（或透明离线示范）仅依据前 80% Train+Val 诊断提出假设并改写 Python 源码 → 红队复核 → 返回行级 Code Diff。
-pub(super) async fn post_lab_evolve(
-    State(state): State<AppState>,
-    Json(req): Json<LabEvolveReq>,
-) -> Result<Json<Value>, AppError> {
+#[derive(Clone)]
+pub(super) struct LabProgressSink {
+    pub store: std::sync::Arc<Store>,
+    pub job_state: std::sync::Arc<tokio::sync::Mutex<Value>>,
+    pub cancel_flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl LabProgressSink {
+    pub async fn report(&self, status_line: String, review_trace: &[Value]) {
+        if self.cancel_flag.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        let snap = {
+            let mut guard = self.job_state.lock().await;
+            if let Some(obj) = guard.as_object_mut() {
+                obj.insert("status_line".into(), json!(status_line));
+                obj.insert("review_trace".into(), Value::Array(review_trace.to_vec()));
+                obj.insert("updated_at".into(), json!(now_iso()));
+            }
+            guard.clone()
+        };
+        let _ = self
+            .store
+            .run(move |db| save_bounded_job_guarded_in_db(db, &snap, false))
+            .await;
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct NormalizedRedReview {
+    pub approved: bool,
+    pub severity: &'static str, // "none" | "advisory" | "blocker"
+    pub issues: Vec<String>,
+    pub fix_suggestion: String,
+    pub notes: String,
+    pub degraded: bool,
+}
+
+fn is_lab_cancelled(flag: &Option<std::sync::Arc<std::sync::atomic::AtomicBool>>) -> bool {
+    flag.as_ref()
+        .is_some_and(|f| f.load(std::sync::atomic::Ordering::SeqCst))
+}
+
+pub(super) fn lab_writer_timeout_secs(model_id: &str) -> u64 {
+    if studio_llm::is_thinking_model(model_id) {
+        75
+    } else {
+        45
+    }
+}
+
+pub(super) fn lab_reviewer_timeout_secs(model_id: &str) -> u64 {
+    if studio_llm::is_thinking_model(model_id) {
+        40
+    } else {
+        20
+    }
+}
+
+/// 红队审查 JSON 响应归一化（分级熔断硬契约）：
+/// - `approved == true` → 归一化 `severity = "none"`；
+/// - `approved == false` → 仅显式 `"blocker"` 判为硬熔断，其余缺省或非标值一律归一化为 `"advisory"`；
+/// - 非标 JSON / 超时降级 → `degraded = true, severity = "advisory"`，绝不误判 `"blocker"` 错杀正常流程；
+/// - 全部文本字段强制经 `sanitize_neutral_research_text` 清洗。
+pub(super) fn normalize_red_review_response(
+    raw: Option<&Value>,
+    err_msg: Option<&str>,
+    reviewer_label: &str,
+) -> NormalizedRedReview {
+    let Some(rv) = raw else {
+        let reason = studio_llm::sanitize_neutral_research_text(
+            err_msg.unwrap_or("红队模型本次响应超时或未返回标准结构"),
+        );
+        return NormalizedRedReview {
+            approved: false,
+            severity: "advisory",
+            issues: Vec::new(),
+            fix_suggestion: String::new(),
+            notes: format!(
+                "红队（{reviewer_label}）本次未返回标准审查结论（{reason}），已按软建议放行交由 6 关真回测客观终裁"
+            ),
+            degraded: true,
+        };
+    };
+
+    let raw_sev = rv["severity"].as_str().unwrap_or("").trim();
+    let approved = rv["approved"]
+        .as_bool()
+        .unwrap_or(!raw_sev.eq_ignore_ascii_case("blocker"));
+    let severity = if approved {
+        "none"
+    } else if raw_sev.eq_ignore_ascii_case("blocker") {
+        "blocker"
+    } else {
+        "advisory"
+    };
+    let issues: Vec<String> = rv["issues"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(|s| studio_llm::sanitize_neutral_research_text(s.trim()))
+        .filter(|s| !s.is_empty())
+        .take(6)
+        .collect();
+    let fix_suggestion = studio_llm::sanitize_neutral_research_text(
+        rv["fix_suggestion"].as_str().unwrap_or("").trim(),
+    );
+    let raw_notes = rv["notes"].as_str().unwrap_or("").trim();
+    let notes = if raw_notes.is_empty() {
+        if approved {
+            "红队已完成因果边界、沙箱安全与交易铁律复核，准予放行".into()
+        } else if severity == "blocker" {
+            "红队发现触及未来函数、安全白名单或交易铁律的硬性违规，予以拦截".into()
+        } else {
+            "红队提出参数与稳健性改进建议，建议优化后交由 6 关真回测校验".into()
+        }
+    } else {
+        studio_llm::sanitize_neutral_research_text(raw_notes)
+    };
+    NormalizedRedReview {
+        approved,
+        severity,
+        issues,
+        fix_suggestion,
+        notes,
+        degraded: false,
+    }
+}
+
+/// M1 真闭环研发核心：支持同步单步（`max_inner_review_rounds = 1`）与异步有界双层闭环（`max_inner_review_rounds = 2`）。
+pub(super) async fn run_lab_evolve_core(
+    state: &AppState,
+    req: LabEvolveReq,
+    cancel_flag: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    progress_sink: Option<LabProgressSink>,
+    max_inner_review_rounds: usize,
+) -> Result<Value, AppError> {
     let sym = resolve_lab_symbol(&req.symbol);
     let round = req.round.clamp(1, 20);
     let max_rounds = req.max_rounds.clamp(1, 20);
+    let inner_budget = max_inner_review_rounds.clamp(1, 2);
     let scope_key = build_trial_scope_key(std::slice::from_ref(&sym), &req.timeframe);
     let skip_inc = req.skip_trial_increment;
 
-    // 1. 若上轮未全过闸，自动提炼精简避坑教训沉淀入 SQLite FTS5 失败记忆库
+    if is_lab_cancelled(&cancel_flag) {
+        return Ok(json!({
+            "round": round,
+            "max_rounds": max_rounds,
+            "cancelled": true,
+            "hard_blocked": false,
+            "review_outcome": "cancelled",
+            "review_trace": [],
+            "code": req.current_code,
+        }));
+    }
+
+    // 1. 若上轮未全过闸或被红队/AST硬拦截，自动提炼精简避坑教训沉淀入 SQLite FTS5 失败记忆库
     if let Some(ref prev) = req.prev_outcome
         && prev["all_gates_passed"].as_bool() == Some(false)
     {
+        let hard_blocked_prev = prev["hard_blocked"].as_bool() == Some(true);
         let failed_list: Vec<String> = prev["gate_results"]
             .as_array()
             .into_iter()
@@ -656,7 +803,21 @@ pub(super) async fn post_lab_evolve(
             .take(3)
             .collect();
         let sb_err = prev["sandbox_error"].as_str().unwrap_or("");
-        if !failed_list.is_empty() || !sb_err.is_empty() {
+        let blk_reason = prev["block_reason"].as_str().unwrap_or("");
+        if hard_blocked_prev && !blk_reason.is_empty() {
+            let lesson = format!(
+                "标的 {sym} R{} 被内审硬拦截：{blk_reason}，下轮必须严格规避违规结构与未来函数",
+                round.saturating_sub(1).max(1)
+            );
+            let _ = agent_memory::store(
+                &state.config.data_runtime.store,
+                &state.memory,
+                "studio_failure_memory".into(),
+                lesson.chars().take(220).collect(),
+                "lab_bounded_evolve".into(),
+            )
+            .await;
+        } else if !failed_list.is_empty() || !sb_err.is_empty() {
             let lesson = if !sb_err.is_empty() {
                 format!(
                     "标的 {sym} R{} 沙箱报错：{sb_err}，需规避异常与未来函数",
@@ -702,38 +863,46 @@ pub(super) async fn post_lab_evolve(
     })
     .unwrap_or_default();
 
-    // 3. 读取配置模型列表、交易宪法、市场画像、服务端 trial_count 与防同家族互审设置
-    let (providers, forbid_same_family, constitution, profile, server_trial_count) =
-        store_of(&state)
-            .run(move |db| {
-                ensure_seeded(db)?;
-                let prs: Vec<LlmProvider> = load_json_rows(
-                    db,
-                    "SELECT body_json FROM llm_providers ORDER BY sort_order ASC, id ASC",
-                )?;
-                let routes = get_kv(db, "role_routes", json!({"forbid_same_family": true}))?;
-                let constitution = load_constitution_in_db(db)?;
-                let prof = active_profile(db)?;
-                let trial_cnt = if skip_inc {
-                    db.query_row(
-                        "SELECT trial_count FROM strategy_trial_ledger WHERE scope_key=?1",
-                        params![scope_key],
-                        |r| r.get::<_, i64>(0),
-                    )
-                    .unwrap_or(1)
-                    .max(1) as usize
-                } else {
-                    increment_trial_count_in_db(db, &scope_key)?
-                };
-                Ok((
-                    prs,
-                    routes["forbid_same_family"].as_bool().unwrap_or(true),
-                    constitution,
-                    prof,
-                    trial_cnt,
-                ))
-            })
-            .await?;
+    // 3. 读取配置模型列表、交易宪法、市场画像、服务端 trial_count、防同家族互审与三工位独立人格配置
+    let (
+        providers,
+        forbid_same_family,
+        constitution,
+        profile,
+        server_trial_count,
+        workshop_personas,
+    ) = store_of(state)
+        .run(move |db| {
+            ensure_seeded(db)?;
+            let prs: Vec<LlmProvider> = load_json_rows(
+                db,
+                "SELECT body_json FROM llm_providers ORDER BY sort_order ASC, id ASC",
+            )?;
+            let routes = get_kv(db, "role_routes", json!({"forbid_same_family": true}))?;
+            let constitution = load_constitution_in_db(db)?;
+            let prof = active_profile(db)?;
+            let personas = load_workshop_personas(db)?;
+            let trial_cnt = if skip_inc {
+                db.query_row(
+                    "SELECT trial_count FROM strategy_trial_ledger WHERE scope_key=?1",
+                    params![scope_key],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap_or(1)
+                .max(1) as usize
+            } else {
+                increment_trial_count_in_db(db, &scope_key)?
+            };
+            Ok((
+                prs,
+                routes["forbid_same_family"].as_bool().unwrap_or(true),
+                constitution,
+                prof,
+                trial_cnt,
+                personas,
+            ))
+        })
+        .await?;
 
     let family_warning = if req.orch_mode != "single"
         && forbid_same_family
@@ -760,14 +929,22 @@ pub(super) async fn post_lab_evolve(
         None
     };
 
+    let constitution_summary = render_constitution_summary_block(&constitution, &profile);
+
     let mut llm_mode = "offline_heuristic".to_owned();
     let mut provider_used = "离线示范推演（配置 LLM Key 激活 AI 真改写）".to_owned();
     let mut reviewer_notes = String::new();
-    let hypothesis;
-    let new_code;
-    let suggested_lookback;
-    let suggested_stop_loss;
-    let suggested_kind;
+    let mut review_trace: Vec<Value> = Vec::new();
+    let mut review_outcome = "offline_heuristic".to_owned();
+    let mut hard_blocked = false;
+    let mut block_reason = String::new();
+    let mut block_issues: Vec<String> = Vec::new();
+    let mut cancelled = false;
+    let mut hypothesis = String::new();
+    let mut new_code = req.current_code.clone();
+    let mut suggested_lookback = 20usize;
+    let mut suggested_stop_loss = 0.07f64;
+    let mut suggested_kind = req.strategy_kind.clone();
 
     let mods_zh = if req.data_modules.is_empty() {
         "基础行情".to_owned()
@@ -780,10 +957,22 @@ pub(super) async fn post_lab_evolve(
     };
 
     if let Some(ref writer) = writer_resolved {
-        let sys_prompt_raw = "你是 SparkData Studio 确定性量化策略工程师。严格遵守中国 A 股与 ETF 交易规则（T+1/涨跌停/无未来函数/年化244交易日）。\
-仅可使用 Python 纯标准数学库（math/statistics/collections），严禁导入 os/sys/requests/subprocess/open/eval/exec/getattr 等高危模块与双下划线反射。\
+        let writer_preset = studio_persona::workshop_preset_spec(
+            "writer",
+            &workshop_personas.writer.persona_preset,
+        );
+        let writer_kernel = "你是 SparkData Studio 1号工位「策略编辑员」（确定性量化策略工程师）。严格遵守中国 A 股与 ETF 交易规则（T+1/涨跌停/无未来函数/年化244交易日）。\
+仅可使用 Python 纯标准数学库（math/statistics），严禁导入 os/sys/requests/subprocess/open/eval/exec/getattr 等高危模块与双下划线反射。\
 请保持内部推理简短凝练、避免冗长推演，直接输出精炼紧凑的严格 JSON 对象（不要任何多余解释），代码控制在 40 行以内。字段为：{\"hypothesis\":\"1-2句中文改写假说\",\"code\":\"完整可运行Python源码，必须包含 def generate_signals(bars, params): 返回与bars等长的[0.0,1.0]目标仓位浮点列表，只能使用当前及历史bars[0..=i]，禁止使用bars[i+1:]或全序列均值\",\"suggested_lookback\":18,\"suggested_stop_loss\":0.07}";
-        // 严格防样本外泄露：仅向多轮演化器提供前 80% Train+Validation 指标，绝不暴露后 20% 冻结 Holdout oos_sharpe
+        let writer_sys = studio_persona::compile_station_system_prompt(
+            writer_kernel,
+            Some(&constitution_summary),
+            writer_preset.methodology,
+            Some(&mods_zh),
+            &workshop_personas.writer.custom_instruction,
+        );
+
+        // 严格防样本外泄露：仅向多轮演化器提供前 80% Train+Validation 指标与上轮红队意见，绝不暴露后 20% 冻结 Holdout oos_sharpe
         let prev_summary = req
             .prev_outcome
             .as_ref()
@@ -797,6 +986,9 @@ pub(super) async fn post_lab_evolve(
                     "corr_estimate": v["corr_estimate"],
                     "signal_engine": v["signal_engine"],
                     "sandbox_error": v["sandbox_error"],
+                    "reviewer_notes": v["reviewer_notes"],
+                    "block_reason": v["block_reason"],
+                    "block_issues": v["block_issues"],
                 })
                 .to_string()
             })
@@ -810,7 +1002,7 @@ pub(super) async fn post_lab_evolve(
             String::new()
         };
         let user_prompt_raw = format!(
-            "当前轮次：第 {round}/{max_rounds} 轮（服务端累计试错 {server_trial_count} 次）\n目标标的：{sym}\n已绑定 SparkData 数据原料：{mods_zh}\nPrompt 基因：{}\n用户附加指令：{}\n历史失败记忆（须避坑）：{}\n上轮前80%研发集（Train+Val）诊断：{prev_summary}{opt_hint}\n当前源码：\n{}",
+            "当前轮次：第 {round}/{max_rounds} 轮（服务端累计试错 {server_trial_count} 次）\n目标标的：{sym}\n已绑定 SparkData 数据原料：{mods_zh}\nPrompt 基因：{}\n用户附加指令：{}\n历史失败记忆（须避坑）：{}\n上轮前80%研发集（Train+Val）与红队遗留诊断：{prev_summary}{opt_hint}\n当前源码：\n{}",
             req.prompt_dna,
             req.user_instruction,
             if memory_hits.is_empty() {
@@ -820,34 +1012,43 @@ pub(super) async fn post_lab_evolve(
             },
             req.current_code
         );
-        let (sys_prompt, user_prompt) = inject_constitution_into_llm_prompts(
-            sys_prompt_raw,
-            &user_prompt_raw,
-            &constitution,
-            &profile,
-        );
+        let writer_user =
+            expand_constitution_placeholders(&user_prompt_raw, &constitution, &profile);
+        let writer_timeout = Some(lab_writer_timeout_secs(&writer.model_id));
 
-        match studio_llm::complete_json(
-            &state.config.model_client,
-            writer,
-            &sys_prompt,
-            &user_prompt,
-            1400,
-        )
-        .await
-        {
-            Ok(val) => {
-                let candidate_code = val["code"].as_str().unwrap_or("").trim().to_owned();
-                let audit = studio_sandbox::inspect_python_strategy(&candidate_code);
-                if audit.passed {
+        if is_lab_cancelled(&cancel_flag) {
+            cancelled = true;
+            review_outcome = "cancelled".into();
+        } else {
+            if let Some(ref sink) = progress_sink {
+                sink.report(
+                    format!(
+                        "⚡ 第 {round}/{max_rounds} 轮 · 1号策略编辑员（{} · {}）起草源码中…",
+                        writer.display_name, writer_preset.label
+                    ),
+                    &review_trace,
+                )
+                .await;
+            }
+            match studio_llm::complete_json_with_timeout(
+                &state.config.model_client,
+                writer,
+                &writer_sys,
+                &writer_user,
+                1400,
+                writer_timeout,
+            )
+            .await
+            {
+                Ok(val) => {
                     llm_mode = "live_llm".into();
                     provider_used = format!("{} ({})", writer.display_name, writer.model_id);
                     hypothesis = studio_llm::sanitize_neutral_research_text(
                         val["hypothesis"]
                             .as_str()
-                            .unwrap_or("大模型已依据上轮诊断与个人交易宪法改写策略信号逻辑"),
+                            .unwrap_or("大模型已依据上轮诊断与个人交易铁律改写策略信号逻辑"),
                     );
-                    let mut final_code = candidate_code;
+                    let mut candidate_code = val["code"].as_str().unwrap_or("").trim().to_owned();
                     let mut final_lb = val["suggested_lookback"]
                         .as_u64()
                         .map(|v| v as usize)
@@ -859,99 +1060,597 @@ pub(super) async fn post_lab_evolve(
                         .clamp(0.03, 0.20);
                     suggested_kind = req.strategy_kind.clone();
 
-                    // 双/多模型模式下邀请异构红队做静态逻辑与交易宪法合规复核
-                    if let Some(ref rev) = reviewer_resolved {
-                        let rev_sys_raw = "你是独立量化红队代码审计官，检查给定 Python 策略是否存在未来函数、参数过度拟合或违反个人交易宪法红线。仅输出严格 JSON：{\"approved\":true,\"notes\":\"1句简明中文红队评语\"}";
-                        let rev_usr_raw =
-                            format!("请审计以下策略代码（标的 {sym}）：\n{final_code}");
-                        let (rev_sys, rev_usr) = inject_constitution_into_llm_prompts(
-                            rev_sys_raw,
-                            &rev_usr_raw,
-                            &constitution,
-                            &profile,
-                        );
-                        if let Ok(rv) = studio_llm::complete_json(
-                            &state.config.model_client,
-                            rev,
-                            &rev_sys,
-                            &rev_usr,
-                            240,
-                        )
-                        .await
-                        {
-                            let note = studio_llm::sanitize_neutral_research_text(
-                                rv["notes"]
-                                    .as_str()
-                                    .unwrap_or("红队已完成因果边界与宪法红线复核"),
+                    // Step 2 · 本地 Rust AST 0 毫秒预检（零 Token 守门 + 零静默回退离线进化）
+                    let mut ast_ok = true;
+                    let audit1 = studio_sandbox::inspect_python_strategy(&candidate_code);
+                    if !audit1.passed {
+                        let ast_reasons: Vec<String> = audit1
+                            .violations
+                            .iter()
+                            .take(5)
+                            .map(|s| studio_llm::sanitize_neutral_research_text(s))
+                            .collect();
+                        review_trace.push(json!({
+                            "step": "ast_precheck_1",
+                            "role": "ast",
+                            "model": "本地 AST 安全预检",
+                            "approved": false,
+                            "severity": "blocker",
+                            "issues": ast_reasons,
+                            "notes": "初稿未通过本地安全沙箱预检，直接打回 1号策略编辑员自修复（零红队消耗）",
+                        }));
+
+                        if is_lab_cancelled(&cancel_flag) {
+                            cancelled = true;
+                            review_outcome = "cancelled".into();
+                            ast_ok = false;
+                        } else {
+                            if let Some(ref sink) = progress_sink {
+                                sink.report(
+                                    format!(
+                                        "🛡 第 {round}/{max_rounds} 轮 · 本地安全预检拦下代码违规（{} 处）→ 1号蓝队定向修复中…",
+                                        ast_reasons.len().max(1)
+                                    ),
+                                    &review_trace,
+                                )
+                                .await;
+                            }
+                            let fix_user = format!(
+                                "你刚才生成的 Python 策略源码未通过本机 AST 安全预检，违规点如下：\n- {}\n\n请立即按以下要求定点修复，仅可使用 math/statistics 与 bars[0..=i]，保持相同严格 JSON 输出格式。\n原违规源码：\n{candidate_code}",
+                                if ast_reasons.is_empty() {
+                                    "源码为空或缺少 def generate_signals(bars, params):".into()
+                                } else {
+                                    ast_reasons.join("\n- ")
+                                }
                             );
-                            reviewer_notes = format!("[审查员 · {}] {note}", rev.display_name);
+                            match studio_llm::complete_json_with_timeout(
+                                &state.config.model_client,
+                                writer,
+                                &writer_sys,
+                                &fix_user,
+                                1400,
+                                writer_timeout,
+                            )
+                            .await
+                            {
+                                Ok(fix_val) => {
+                                    let fixed_code =
+                                        fix_val["code"].as_str().unwrap_or("").trim().to_owned();
+                                    let audit2 =
+                                        studio_sandbox::inspect_python_strategy(&fixed_code);
+                                    if audit2.passed {
+                                        candidate_code = fixed_code;
+                                        if let Some(h2) = fix_val["hypothesis"]
+                                            .as_str()
+                                            .filter(|s| !s.trim().is_empty())
+                                        {
+                                            hypothesis =
+                                                studio_llm::sanitize_neutral_research_text(h2);
+                                        }
+                                        if let Some(lb) = fix_val["suggested_lookback"].as_u64() {
+                                            final_lb = (lb as usize).clamp(5, 60);
+                                        }
+                                        if let Some(sl) = fix_val["suggested_stop_loss"].as_f64() {
+                                            final_sl = sl.clamp(0.03, 0.20);
+                                        }
+                                        review_trace.push(json!({
+                                            "step": "blue_ast_fix_passed",
+                                            "role": "writer",
+                                            "model": writer.display_name,
+                                            "persona_label": writer_preset.label,
+                                            "approved": true,
+                                            "severity": "none",
+                                            "issues": [],
+                                            "notes": "1号策略编辑员已修复安全预检违规，通过本地 AST 核验",
+                                        }));
+                                    } else {
+                                        ast_ok = false;
+                                        hard_blocked = true;
+                                        review_outcome = "ast_blocked".into();
+                                        block_issues = audit2
+                                            .violations
+                                            .iter()
+                                            .take(5)
+                                            .map(|s| studio_llm::sanitize_neutral_research_text(s))
+                                            .collect();
+                                        block_reason = format!(
+                                            "蓝队自修复后仍未通过本地 AST 安全预检：{}",
+                                            if block_issues.is_empty() {
+                                                "源码不合法或缺少 generate_signals".into()
+                                            } else {
+                                                block_issues.join("；")
+                                            }
+                                        );
+                                        reviewer_notes = format!("[本地安全拦截] {block_reason}");
+                                        review_trace.push(json!({
+                                            "step": "ast_precheck_after_fix",
+                                            "role": "ast",
+                                            "model": "本地 AST 安全预检",
+                                            "approved": false,
+                                            "severity": "blocker",
+                                            "issues": block_issues,
+                                            "notes": block_reason,
+                                        }));
+                                    }
+                                }
+                                Err(err) => {
+                                    ast_ok = false;
+                                    hard_blocked = true;
+                                    review_outcome = "ast_blocked".into();
+                                    block_issues = ast_reasons;
+                                    block_reason = studio_llm::sanitize_neutral_research_text(
+                                        &format!(
+                                            "本地安全预检未通过且蓝队自修复调用失败（{}），已硬熔断拦截且保留原安全源码",
+                                            err.message
+                                        ),
+                                    );
+                                    reviewer_notes = format!("[本地安全拦截] {block_reason}");
+                                    review_trace.push(json!({
+                                        "step": "ast_precheck_after_fix",
+                                        "role": "ast",
+                                        "model": "本地 AST 安全预检",
+                                        "approved": false,
+                                        "severity": "blocker",
+                                        "issues": block_issues,
+                                        "notes": block_reason,
+                                    }));
+                                }
+                            }
                         }
                     }
 
-                    // 三工位模式下真实调用 3 号工位「优化精简员」独立压参精简，并再次通过 AST 安全审计后方采纳
-                    if let Some(ref opt) = optimizer_resolved {
-                        let opt_sys_raw = "你是 SparkData Studio 3号工位「优化精简员」。请结合红队审查意见，在不破坏核心信号逻辑与无未来函数底线的前提下，把自由参数压缩至 <= 4 个、剔除容易过拟合的冗余分支。仅可使用 math/statistics。仅输出严格 JSON：{\"notes\":\"1句精简说明\",\"code\":\"完整可运行 Python 源码\",\"suggested_lookback\":18,\"suggested_stop_loss\":0.07}";
-                        let opt_usr_raw = format!(
-                            "目标标的：{sym}\n审查员意见：{}\n当前待精简源码：\n{final_code}",
-                            if reviewer_notes.is_empty() {
-                                "暂无"
-                            } else {
-                                reviewer_notes.as_str()
-                            }
-                        );
-                        let (opt_sys, opt_usr) = inject_constitution_into_llm_prompts(
-                            opt_sys_raw,
-                            &opt_usr_raw,
-                            &constitution,
-                            &profile,
-                        );
-                        if let Ok(ov) = studio_llm::complete_json(
-                            &state.config.model_client,
-                            opt,
-                            &opt_sys,
-                            &opt_usr,
-                            1200,
-                        )
-                        .await
-                        {
-                            let opt_code = ov["code"].as_str().unwrap_or("").trim().to_owned();
-                            let opt_note = studio_llm::sanitize_neutral_research_text(
-                                ov["notes"].as_str().unwrap_or("已完成参数精简与过拟合剪枝"),
+                    // Step 3 · 红队内审闭环（单工位跳过；双/三工位最多 2 轮往返）
+                    let mut advisory_issues: Vec<String> = Vec::new();
+                    if ast_ok && !cancelled {
+                        if let Some(ref rev) = reviewer_resolved {
+                            let rev_preset = studio_persona::workshop_preset_spec(
+                                "reviewer",
+                                &workshop_personas.reviewer.persona_preset,
                             );
-                            if !opt_code.is_empty()
-                                && studio_sandbox::inspect_python_strategy(&opt_code).passed
-                            {
-                                final_code = opt_code;
-                                if let Some(lb) = ov["suggested_lookback"].as_u64() {
-                                    final_lb = (lb as usize).clamp(5, 60);
+                            let rev_kernel = "你是 SparkData Studio 2号工位「策略审查员」（独立红队审计官）。请逐行核查给定 Python 策略代码是否存在未来函数（偷看 bars[i+1:] 或全样本极值）、AST 沙箱风险、违反中国 A 股 T+1/涨跌停规则、参数过度拟合或违背个人交易铁律。\
+严格仅输出 JSON 对象，不得包含多余解释：\
+{\"approved\":true,\"severity\":\"none\",\"issues\":[\"具体问题1\"],\"fix_suggestion\":\"给蓝队的具体可执行修改方向\",\"notes\":\"1句给用户看的大白话红队总结\"}。\
+其中 severity 规则：通过时填 \"none\"；发现未来函数、沙箱绕过或违反交易铁律等硬性致命错误填 \"blocker\" 且 approved 必须为 false；仅参数/稳健性/换手优化建议填 \"advisory\"。";
+                            let rev_sys = studio_persona::compile_station_system_prompt(
+                                rev_kernel,
+                                Some(&constitution_summary),
+                                rev_preset.methodology,
+                                Some(&mods_zh),
+                                &workshop_personas.reviewer.custom_instruction,
+                            );
+                            let rev_timeout = Some(lab_reviewer_timeout_secs(&rev.model_id));
+
+                            if is_lab_cancelled(&cancel_flag) {
+                                cancelled = true;
+                                review_outcome = "cancelled".into();
+                            } else {
+                                if let Some(ref sink) = progress_sink {
+                                    sink.report(
+                                        format!(
+                                            "🔍 第 {round}/{max_rounds} 轮 · 2号策略审查员（{} · {}）一审复核中…",
+                                            rev.display_name, rev_preset.label
+                                        ),
+                                        &review_trace,
+                                    )
+                                    .await;
                                 }
-                                if let Some(sl) = ov["suggested_stop_loss"].as_f64() {
-                                    final_sl = sl.clamp(0.03, 0.20);
-                                }
-                                provider_used =
-                                    format!("{provider_used} → 精简 {}", opt.display_name);
-                                if reviewer_notes.is_empty() {
-                                    reviewer_notes =
-                                        format!("[优化精简 · {}] {opt_note}", opt.display_name);
+                                let rev_user_1 = format!(
+                                    "请执行第 1 轮红队审查（标的 {sym}，第 {round}/{max_rounds} 轮）：\n策略假说：{hypothesis}\n待审 Python 源码：\n{candidate_code}"
+                                );
+                                let r1 = match studio_llm::complete_json_with_timeout(
+                                    &state.config.model_client,
+                                    rev,
+                                    &rev_sys,
+                                    &rev_user_1,
+                                    420,
+                                    rev_timeout,
+                                )
+                                .await
+                                {
+                                    Ok(rv) => normalize_red_review_response(
+                                        Some(&rv),
+                                        None,
+                                        &rev.display_name,
+                                    ),
+                                    Err(err) => normalize_red_review_response(
+                                        None,
+                                        Some(&err.message),
+                                        &rev.display_name,
+                                    ),
+                                };
+                                review_trace.push(json!({
+                                    "step": "red_review_1",
+                                    "role": "reviewer",
+                                    "model": rev.display_name,
+                                    "persona_label": rev_preset.label,
+                                    "approved": r1.approved,
+                                    "severity": r1.severity,
+                                    "issues": r1.issues,
+                                    "fix_suggestion": r1.fix_suggestion,
+                                    "notes": r1.notes,
+                                    "degraded": r1.degraded,
+                                }));
+                                reviewer_notes =
+                                    format!("[审查员一审 · {}] {}", rev.display_name, r1.notes);
+
+                                if r1.degraded {
+                                    review_outcome = "advisory_override".into();
+                                } else if r1.approved {
+                                    review_outcome = "passed_round1".into();
+                                } else if inner_budget <= 1 {
+                                    // 同步 /api/v2/lab/evolve 仅执行 1 次红队单审，不触发返工循环
+                                    if r1.severity == "blocker" {
+                                        hard_blocked = true;
+                                        review_outcome = "hard_blocked".into();
+                                        block_reason = r1.notes.clone();
+                                        block_issues = r1.issues.clone();
+                                    } else {
+                                        review_outcome = "advisory_override".into();
+                                        advisory_issues = r1.issues.clone();
+                                    }
                                 } else {
-                                    reviewer_notes = format!(
-                                        "{reviewer_notes} | [优化精简 · {}] {opt_note}",
+                                    // 异步 bounded job：一审打回 → 蓝队定向返工 → AST 预检 → 红队二审
+                                    if is_lab_cancelled(&cancel_flag) {
+                                        cancelled = true;
+                                        review_outcome = "cancelled".into();
+                                    } else {
+                                        if let Some(ref sink) = progress_sink {
+                                            sink.report(
+                                                format!(
+                                                    "🔴 第 {round}/{max_rounds} 轮 · 红队一审打回（{} 处问题）→ 蓝队按意见返工修改中…",
+                                                    r1.issues.len().max(1)
+                                                ),
+                                                &review_trace,
+                                            )
+                                            .await;
+                                        }
+                                        let issues_block = if r1.issues.is_empty() {
+                                            r1.notes.clone()
+                                        } else {
+                                            r1.issues.join("\n- ")
+                                        };
+                                        let rework_user = format!(
+                                            "2号策略审查员在一审中打回了你的策略草案。\n红队指出的具体问题：\n- {issues_block}\n红队修改建议：{}\n\n请针对上述问题定点修改策略源码，确保 0 未来函数、遵守个人交易铁律并仅使用 math/statistics，输出相同严格 JSON。\n待返工源码：\n{candidate_code}",
+                                            if r1.fix_suggestion.is_empty() {
+                                                "请修复上述问题并保持简洁稳健"
+                                            } else {
+                                                r1.fix_suggestion.as_str()
+                                            }
+                                        );
+                                        match studio_llm::complete_json_with_timeout(
+                                            &state.config.model_client,
+                                            writer,
+                                            &writer_sys,
+                                            &rework_user,
+                                            1400,
+                                            writer_timeout,
+                                        )
+                                        .await
+                                        {
+                                            Ok(rw_val) => {
+                                                let rw_code = rw_val["code"]
+                                                    .as_str()
+                                                    .unwrap_or("")
+                                                    .trim()
+                                                    .to_owned();
+                                                let rw_audit =
+                                                    studio_sandbox::inspect_python_strategy(
+                                                        &rw_code,
+                                                    );
+                                                if !rw_audit.passed {
+                                                    hard_blocked = true;
+                                                    review_outcome = "ast_blocked".into();
+                                                    block_issues = rw_audit
+                                                        .violations
+                                                        .iter()
+                                                        .take(5)
+                                                        .map(|s| {
+                                                            studio_llm::sanitize_neutral_research_text(
+                                                                s,
+                                                            )
+                                                        })
+                                                        .collect();
+                                                    block_reason = format!(
+                                                        "蓝队返工代码未通过本地 AST 安全预检：{}",
+                                                        if block_issues.is_empty() {
+                                                            "源码不合法或缺少 generate_signals"
+                                                                .into()
+                                                        } else {
+                                                            block_issues.join("；")
+                                                        }
+                                                    );
+                                                    reviewer_notes = format!(
+                                                        "{reviewer_notes} | [本地安全拦截] {block_reason}"
+                                                    );
+                                                    review_trace.push(json!({
+                                                        "step": "blue_rework_ast_blocked",
+                                                        "role": "ast",
+                                                        "model": "本地 AST 安全预检",
+                                                        "approved": false,
+                                                        "severity": "blocker",
+                                                        "issues": block_issues,
+                                                        "notes": block_reason,
+                                                    }));
+                                                } else {
+                                                    candidate_code = rw_code;
+                                                    let rw_hyp = studio_llm::sanitize_neutral_research_text(
+                                                        rw_val["hypothesis"]
+                                                            .as_str()
+                                                            .unwrap_or("蓝队已按红队一审意见完成定点返工"),
+                                                    );
+                                                    if !rw_hyp.trim().is_empty() {
+                                                        hypothesis = rw_hyp.clone();
+                                                    }
+                                                    if let Some(lb) =
+                                                        rw_val["suggested_lookback"].as_u64()
+                                                    {
+                                                        final_lb = (lb as usize).clamp(5, 60);
+                                                    }
+                                                    if let Some(sl) =
+                                                        rw_val["suggested_stop_loss"].as_f64()
+                                                    {
+                                                        final_sl = sl.clamp(0.03, 0.20);
+                                                    }
+                                                    review_trace.push(json!({
+                                                        "step": "blue_rework_1",
+                                                        "role": "writer",
+                                                        "model": writer.display_name,
+                                                        "persona_label": writer_preset.label,
+                                                        "approved": true,
+                                                        "severity": "none",
+                                                        "issues": [],
+                                                        "notes": rw_hyp,
+                                                    }));
+
+                                                    // 红队二审
+                                                    if is_lab_cancelled(&cancel_flag) {
+                                                        cancelled = true;
+                                                        review_outcome = "cancelled".into();
+                                                    } else {
+                                                        if let Some(ref sink) = progress_sink {
+                                                            sink.report(
+                                                                format!(
+                                                                    "🔍 第 {round}/{max_rounds} 轮 · 蓝队返工完成，2号红队（{}）二审复核中…",
+                                                                    rev.display_name
+                                                                ),
+                                                                &review_trace,
+                                                            )
+                                                            .await;
+                                                        }
+                                                        let rev_user_2 = format!(
+                                                            "请执行第 2 轮（最终）红队复审（标的 {sym}）。\n一审曾指出问题：\n- {issues_block}\n请核查蓝队返工后的源码是否已修复硬性风险，仅当仍存在明确未来函数、沙箱绕过或违反交易铁律时才标记 severity=\"blocker\"。\n返工后源码：\n{candidate_code}"
+                                                        );
+                                                        let r2 = match studio_llm::complete_json_with_timeout(
+                                                            &state.config.model_client,
+                                                            rev,
+                                                            &rev_sys,
+                                                            &rev_user_2,
+                                                            420,
+                                                            rev_timeout,
+                                                        )
+                                                        .await
+                                                        {
+                                                            Ok(rv2) => {
+                                                                normalize_red_review_response(
+                                                                    Some(&rv2),
+                                                                    None,
+                                                                    &rev.display_name,
+                                                                )
+                                                            }
+                                                            Err(err) => {
+                                                                normalize_red_review_response(
+                                                                    None,
+                                                                    Some(&err.message),
+                                                                    &rev.display_name,
+                                                                )
+                                                            }
+                                                        };
+                                                        review_trace.push(json!({
+                                                            "step": "red_review_2",
+                                                            "role": "reviewer",
+                                                            "model": rev.display_name,
+                                                            "persona_label": rev_preset.label,
+                                                            "approved": r2.approved,
+                                                            "severity": r2.severity,
+                                                            "issues": r2.issues,
+                                                            "fix_suggestion": r2.fix_suggestion,
+                                                            "notes": r2.notes,
+                                                            "degraded": r2.degraded,
+                                                        }));
+                                                        reviewer_notes = format!(
+                                                            "[审查员二审 · {}] {}",
+                                                            rev.display_name, r2.notes
+                                                        );
+
+                                                        if r2.degraded {
+                                                            review_outcome =
+                                                                "advisory_override".into();
+                                                        } else if r2.approved {
+                                                            review_outcome = "passed_round2".into();
+                                                        } else if r2.severity == "blocker" {
+                                                            // 档位 A · 硬熔断
+                                                            hard_blocked = true;
+                                                            review_outcome = "hard_blocked".into();
+                                                            block_reason = r2.notes.clone();
+                                                            block_issues = r2.issues.clone();
+                                                        } else {
+                                                            // 档位 B · 软熔断放行交由 6 关真回测客观终裁
+                                                            review_outcome =
+                                                                "advisory_override".into();
+                                                            advisory_issues = r2.issues.clone();
+                                                            if let Some(ref sink) = progress_sink {
+                                                                sink.report(
+                                                                    format!(
+                                                                        "⚠ 第 {round}/{max_rounds} 轮 · 红队二审保留意见，已交由 6 关真回测客观终裁"
+                                                                    ),
+                                                                    &review_trace,
+                                                                )
+                                                                .await;
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            Err(err) => {
+                                                // 蓝队返工网络失败：若一审是 blocker 则硬拦截，否则软放行初稿交真回测
+                                                let msg =
+                                                    studio_llm::sanitize_neutral_research_text(
+                                                        &format!(
+                                                            "蓝队返工调用受阻（{}）",
+                                                            err.message
+                                                        ),
+                                                    );
+                                                review_trace.push(json!({
+                                                    "step": "blue_rework_error",
+                                                    "role": "writer",
+                                                    "model": writer.display_name,
+                                                    "approved": false,
+                                                    "severity": r1.severity,
+                                                    "issues": r1.issues,
+                                                    "notes": msg,
+                                                }));
+                                                if r1.severity == "blocker" {
+                                                    hard_blocked = true;
+                                                    review_outcome = "hard_blocked".into();
+                                                    block_reason = format!("{}（{msg}）", r1.notes);
+                                                    block_issues = r1.issues.clone();
+                                                } else {
+                                                    review_outcome = "advisory_override".into();
+                                                    advisory_issues = r1.issues.clone();
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            review_outcome = "single_writer_passed".into();
+                        }
+                    }
+
+                    // Step 4 · 三工位模式下真实调用 3 号工位「优化精简员」压参收敛，并再次通过 AST 审计后方采纳
+                    if ast_ok
+                        && !hard_blocked
+                        && !cancelled
+                        && let Some(ref opt) = optimizer_resolved
+                    {
+                        if is_lab_cancelled(&cancel_flag) {
+                            cancelled = true;
+                            review_outcome = "cancelled".into();
+                        } else {
+                            let opt_preset = studio_persona::workshop_preset_spec(
+                                "optimizer",
+                                &workshop_personas.optimizer.persona_preset,
+                            );
+                            let opt_kernel = "你是 SparkData Studio 3号工位「优化精简员」。请结合红队审查意见与保留建议，在不破坏核心信号逻辑与无未来函数底线的前提下，把自由参数压缩至 <= 4 个、剔除容易过拟合的冗余分支。仅可使用 math/statistics。仅输出严格 JSON：{\"notes\":\"1句精简说明\",\"code\":\"完整可运行 Python 源码\",\"suggested_lookback\":18,\"suggested_stop_loss\":0.07}";
+                            let opt_sys = studio_persona::compile_station_system_prompt(
+                                opt_kernel,
+                                Some(&constitution_summary),
+                                opt_preset.methodology,
+                                Some(&mods_zh),
+                                &workshop_personas.optimizer.custom_instruction,
+                            );
+                            let adv_hint = if advisory_issues.is_empty() {
+                                String::new()
+                            } else {
+                                format!(
+                                    "\n红队二审保留意见（请顺手收敛）：\n- {}",
+                                    advisory_issues.join("\n- ")
+                                )
+                            };
+                            let opt_user = format!(
+                                "目标标的：{sym}\n审查员意见：{}{adv_hint}\n当前待精简源码：\n{candidate_code}",
+                                if reviewer_notes.is_empty() {
+                                    "暂无"
+                                } else {
+                                    reviewer_notes.as_str()
+                                }
+                            );
+                            if let Some(ref sink) = progress_sink {
+                                sink.report(
+                                    format!(
+                                        "✂️ 第 {round}/{max_rounds} 轮 · 3号优化精简员（{} · {}）压参收敛中…",
+                                        opt.display_name, opt_preset.label
+                                    ),
+                                    &review_trace,
+                                )
+                                .await;
+                            }
+                            if let Ok(ov) = studio_llm::complete_json_with_timeout(
+                                &state.config.model_client,
+                                opt,
+                                &opt_sys,
+                                &opt_user,
+                                1200,
+                                Some(lab_writer_timeout_secs(&opt.model_id)),
+                            )
+                            .await
+                            {
+                                let opt_code = ov["code"].as_str().unwrap_or("").trim().to_owned();
+                                let opt_note = studio_llm::sanitize_neutral_research_text(
+                                    ov["notes"].as_str().unwrap_or("已完成参数精简与过拟合剪枝"),
+                                );
+                                if !opt_code.is_empty()
+                                    && studio_sandbox::inspect_python_strategy(&opt_code).passed
+                                {
+                                    candidate_code = opt_code;
+                                    if let Some(lb) = ov["suggested_lookback"].as_u64() {
+                                        final_lb = (lb as usize).clamp(5, 60);
+                                    }
+                                    if let Some(sl) = ov["suggested_stop_loss"].as_f64() {
+                                        final_sl = sl.clamp(0.03, 0.20);
+                                    }
+                                    provider_used =
+                                        format!("{provider_used} → 精简 {}", opt.display_name);
+                                    if reviewer_notes.is_empty() {
+                                        reviewer_notes =
+                                            format!("[优化精简 · {}] {opt_note}", opt.display_name);
+                                    } else {
+                                        reviewer_notes = format!(
+                                            "{reviewer_notes} | [优化精简 · {}] {opt_note}",
+                                            opt.display_name
+                                        );
+                                    }
+                                    review_trace.push(json!({
+                                        "step": "optimizer_prune",
+                                        "role": "optimizer",
+                                        "model": opt.display_name,
+                                        "persona_label": opt_preset.label,
+                                        "approved": true,
+                                        "severity": "none",
+                                        "issues": [],
+                                        "notes": opt_note,
+                                    }));
+                                } else {
+                                    let fallback_msg = format!(
+                                        "[优化精简 · {}] 精简草案未过安全检查，沿用前序已过审安全版本",
                                         opt.display_name
                                     );
+                                    if reviewer_notes.is_empty() {
+                                        reviewer_notes = fallback_msg.clone();
+                                    }
+                                    review_trace.push(json!({
+                                        "step": "optimizer_prune",
+                                        "role": "optimizer",
+                                        "model": opt.display_name,
+                                        "persona_label": opt_preset.label,
+                                        "approved": false,
+                                        "severity": "advisory",
+                                        "issues": [],
+                                        "notes": fallback_msg,
+                                    }));
                                 }
-                            } else if reviewer_notes.is_empty() {
-                                reviewer_notes = format!(
-                                    "[优化精简 · {}] 精简草案未过安全检查，沿用前序安全版本",
-                                    opt.display_name
-                                );
                             }
                         }
                     }
 
-                    new_code = final_code;
-                    suggested_lookback = final_lb;
-                    suggested_stop_loss = final_sl;
-                } else {
+                    if !hard_blocked && !cancelled {
+                        new_code = candidate_code;
+                        suggested_lookback = final_lb;
+                        suggested_stop_loss = final_sl;
+                    }
+                }
+                Err(e) => {
                     let (h, c, lb, sl, k) = offline_evolve_strategy(
                         round,
                         &req.strategy_kind,
@@ -959,27 +1658,24 @@ pub(super) async fn post_lab_evolve(
                         req.prev_outcome.as_ref(),
                         &req.current_code,
                     );
+                    let clean_err = studio_llm::sanitize_neutral_research_text(&e.message);
                     hypothesis =
-                        format!("{h}（注：模型输出未通过 AST 沙箱预审，已自动切换安全源码兜底）");
+                        format!("{h}（模型调用暂不可用：{clean_err}，已透明切换离线推演）");
                     new_code = c;
                     suggested_lookback = lb;
                     suggested_stop_loss = sl;
                     suggested_kind = k;
+                    review_outcome = "offline_fallback".into();
+                    review_trace.push(json!({
+                        "step": "writer_call_error",
+                        "role": "writer",
+                        "model": writer.display_name,
+                        "approved": false,
+                        "severity": "advisory",
+                        "issues": [],
+                        "notes": format!("蓝队模型调用受阻：{clean_err}"),
+                    }));
                 }
-            }
-            Err(e) => {
-                let (h, c, lb, sl, k) = offline_evolve_strategy(
-                    round,
-                    &req.strategy_kind,
-                    &req.data_modules,
-                    req.prev_outcome.as_ref(),
-                    &req.current_code,
-                );
-                hypothesis = format!("{h}（模型调用暂不可用：{}，已透明切换离线推演）", e.message);
-                new_code = c;
-                suggested_lookback = lb;
-                suggested_stop_loss = sl;
-                suggested_kind = k;
             }
         }
     } else {
@@ -1003,10 +1699,13 @@ pub(super) async fn post_lab_evolve(
         }
     }
 
-    let (code_diff, added_lines, removed_lines) =
-        studio_llm::compute_code_diff(&req.current_code, &new_code);
+    let (code_diff, added_lines, removed_lines) = if hard_blocked || cancelled {
+        (Vec::new(), 0, 0)
+    } else {
+        studio_llm::compute_code_diff(&req.current_code, &new_code)
+    };
 
-    Ok(Json(json!({
+    Ok(json!({
         "round": round,
         "max_rounds": max_rounds,
         "server_trial_count": server_trial_count,
@@ -1021,9 +1720,24 @@ pub(super) async fn post_lab_evolve(
         "llm_mode": llm_mode,
         "provider_used": provider_used,
         "reviewer_notes": reviewer_notes,
+        "review_outcome": review_outcome,
+        "review_trace": review_trace,
+        "hard_blocked": hard_blocked,
+        "block_reason": block_reason,
+        "block_issues": block_issues,
+        "cancelled": cancelled,
         "family_warning": family_warning,
         "memory_hits": memory_hits,
-    })))
+    }))
+}
+
+/// M1 真闭环研发步进接口（同步 HTTP 路径：限制最多 1 轮红队单审，防止同步请求超 150s 上限）。
+pub(super) async fn post_lab_evolve(
+    State(state): State<AppState>,
+    Json(req): Json<LabEvolveReq>,
+) -> Result<Json<Value>, AppError> {
+    let val = run_lab_evolve_core(&state, req, None, None, 1).await?;
+    Ok(Json(val))
 }
 
 #[derive(Deserialize)]
@@ -3001,6 +3715,9 @@ pub(super) async fn post_start_bounded_job(
         "last_defeat_summary": "",
         "current_code": req.current_code,
         "last_outcome": Value::Null,
+        "review_outcome": "",
+        "review_trace": [],
+        "hard_block_card": Value::Null,
         "events": [],
         "started_at": started_at,
         "updated_at": started_at,
@@ -3018,11 +3735,16 @@ pub(super) async fn post_start_bounded_job(
         })
         .await?;
 
-    // 在 Tokio 后台协程运行真实多轮有界研发循环，每步实时写回 SQLite
+    // 在 Tokio 后台协程运行真实多轮有界研发循环（外循环 1~3 轮 × 内循环最多 2 轮红蓝打回），每步实时写回 SQLite
     let st_bg = state.clone();
     let job_id_bg = job_id.clone();
     let sym_bg = sym.clone();
-    let mut job_state = initial_job.clone();
+    let job_state_shared = std::sync::Arc::new(tokio::sync::Mutex::new(initial_job.clone()));
+    let progress_sink = LabProgressSink {
+        store: store_of(&st_bg),
+        job_state: job_state_shared.clone(),
+        cancel_flag: cancel_flag.clone(),
+    };
     let mut cur_code = req.current_code;
     let mut cur_kind = req.strategy_kind;
     let mut cur_lookback = req.lookback;
@@ -3059,6 +3781,8 @@ pub(super) async fn post_start_bounded_job(
         let mut promoted_cnt: usize = 0;
         let mut events: Vec<Value> = Vec::new();
         let mut was_cancelled = false;
+        let mut terminated_by_hard_block = false;
+        let mut consecutive_hard_blocks: usize = 0;
         let mut best_train_val_sharpe = f64::NEG_INFINITY;
         let mut best_candidate_round: usize = 0;
 
@@ -3067,6 +3791,10 @@ pub(super) async fn post_start_bounded_job(
                 was_cancelled = true;
                 break;
             }
+            let mut round_reviewer_notes = String::new();
+            let mut round_review_outcome = String::new();
+            let mut round_review_trace: Vec<Value> = Vec::new();
+
             if verify_only {
                 events.push(json!({
                     "round": r,
@@ -3076,18 +3804,21 @@ pub(super) async fn post_start_bounded_job(
                     "provider_used": "本机原样验真（不改源码）",
                 }));
             } else {
-                if let Some(obj) = job_state.as_object_mut() {
-                    obj.insert("current_round".into(), json!(r));
-                    obj.insert("phase".into(), json!("evolving"));
-                    obj.insert(
-                        "status_line".into(),
-                        json!(format!(
-                            "⚡ 第 {r}/{max_rounds} 轮 · 正在召回历史经验并生成本轮改写假说与源码…"
-                        )),
-                    );
-                    obj.insert("updated_at".into(), json!(now_iso()));
-                }
-                let snap = job_state.clone();
+                let snap = {
+                    let mut guard = job_state_shared.lock().await;
+                    if let Some(obj) = guard.as_object_mut() {
+                        obj.insert("current_round".into(), json!(r));
+                        obj.insert("phase".into(), json!("evolving"));
+                        obj.insert(
+                            "status_line".into(),
+                            json!(format!(
+                                "⚡ 第 {r}/{max_rounds} 轮 · 正在召回历史经验并启动蓝红内审闭环…"
+                            )),
+                        );
+                        obj.insert("updated_at".into(), json!(now_iso()));
+                    }
+                    guard.clone()
+                };
                 if cancel_flag.load(std::sync::atomic::Ordering::SeqCst) {
                     was_cancelled = true;
                     break;
@@ -3113,8 +3844,116 @@ pub(super) async fn post_start_bounded_job(
                     timeframe: timeframe.clone(),
                     skip_trial_increment: true,
                 };
-                match post_lab_evolve(State(st_bg.clone()), Json(evolve_req)).await {
-                    Ok(Json(ev)) => {
+                match run_lab_evolve_core(
+                    &st_bg,
+                    evolve_req,
+                    Some(cancel_flag.clone()),
+                    Some(progress_sink.clone()),
+                    2,
+                )
+                .await
+                {
+                    Ok(ev) => {
+                        if ev["cancelled"].as_bool() == Some(true) {
+                            was_cancelled = true;
+                            break;
+                        }
+                        round_reviewer_notes =
+                            ev["reviewer_notes"].as_str().unwrap_or("").to_owned();
+                        round_review_outcome =
+                            ev["review_outcome"].as_str().unwrap_or("").to_owned();
+                        round_review_trace =
+                            ev["review_trace"].as_array().cloned().unwrap_or_default();
+
+                        if ev["hard_blocked"].as_bool() == Some(true) {
+                            // 档位 A 硬熔断：绝不覆写 cur_code、绝不进真回测、绝不铸卡、不增 DSR 账本
+                            consecutive_hard_blocks += 1;
+                            let b_reason = ev["block_reason"]
+                                .as_str()
+                                .unwrap_or("内审触发安全/规则硬熔断")
+                                .to_owned();
+                            let b_issues =
+                                ev["block_issues"].as_array().cloned().unwrap_or_default();
+                            events.push(json!({
+                                "round": r,
+                                "role": "system",
+                                "text": format!(
+                                    "🛑 第 {r}/{max_rounds} 轮触发硬熔断拦截（{}）：{b_reason}（已保留原安全源码，未计入回测与试错账本）",
+                                    round_review_outcome
+                                ),
+                                "llm_mode": ev["llm_mode"],
+                                "provider_used": ev["provider_used"],
+                                "reviewer_notes": round_reviewer_notes,
+                                "review_outcome": round_review_outcome,
+                                "review_trace": round_review_trace,
+                                "hard_blocked": true,
+                                "block_reason": b_reason,
+                                "block_issues": b_issues,
+                            }));
+                            prev_outcome = Some(json!({
+                                "all_gates_passed": false,
+                                "hard_blocked": true,
+                                "review_outcome": round_review_outcome,
+                                "reviewer_notes": round_reviewer_notes,
+                                "block_reason": b_reason,
+                                "block_issues": b_issues,
+                            }));
+                            let should_stop = consecutive_hard_blocks >= 2 || r >= max_rounds;
+                            let hard_card = json!({
+                                "round": r,
+                                "review_outcome": round_review_outcome,
+                                "reason": b_reason,
+                                "issues": b_issues,
+                                "consecutive_hard_blocks": consecutive_hard_blocks,
+                            });
+                            let snap = {
+                                let mut guard = job_state_shared.lock().await;
+                                if let Some(obj) = guard.as_object_mut() {
+                                    obj.insert(
+                                        "review_outcome".into(),
+                                        json!(round_review_outcome),
+                                    );
+                                    obj.insert("review_trace".into(), json!(round_review_trace));
+                                    obj.insert("hard_block_card".into(), hard_card);
+                                    obj.insert("events".into(), json!(events));
+                                    obj.insert(
+                                        "last_defeat_summary".into(),
+                                        json!(format!("安全/风控硬拦截：{b_reason}")),
+                                    );
+                                    if should_stop {
+                                        obj.insert("status".into(), json!("completed"));
+                                        obj.insert("phase".into(), json!("hard_blocked"));
+                                        obj.insert(
+                                            "status_line".into(),
+                                            json!(format!(
+                                                "🛑 第 {r}/{max_rounds} 轮连续触发安全/风控硬拦截（{consecutive_hard_blocks} 轮），已自动中止防止空烧额度"
+                                            )),
+                                        );
+                                    } else {
+                                        obj.insert("phase".into(), json!("hard_blocked"));
+                                        obj.insert(
+                                            "status_line".into(),
+                                            json!(format!(
+                                                "🛑 第 {r}/{max_rounds} 轮被内审硬拦截，已携拦截原因进入第 {} 轮重写…",
+                                                r + 1
+                                            )),
+                                        );
+                                    }
+                                    obj.insert("updated_at".into(), json!(now_iso()));
+                                }
+                                guard.clone()
+                            };
+                            let _ = store_of(&st_bg)
+                                .run(move |db| save_bounded_job_guarded_in_db(db, &snap, false))
+                                .await;
+                            if should_stop {
+                                terminated_by_hard_block = true;
+                                break;
+                            }
+                            continue;
+                        }
+
+                        consecutive_hard_blocks = 0;
                         if let Some(nc) = ev["code"].as_str()
                             && !nc.trim().is_empty()
                         {
@@ -3128,13 +3967,25 @@ pub(super) async fn post_start_bounded_job(
                         if let Some(sk) = ev["suggested_strategy_kind"].as_str() {
                             cur_kind = sk.to_owned();
                         }
+                        let mut text_line = ev["hypothesis"]
+                            .as_str()
+                            .unwrap_or("本轮源码已更新，送入隔离沙箱校验")
+                            .to_owned();
+                        if round_review_outcome == "advisory_override" {
+                            text_line = format!(
+                                "{text_line}（⚠ 红队二审保留意见，已交由 6 关真回测客观终裁）"
+                            );
+                        }
                         events.push(json!({
                             "round": r,
                             "role": "system",
-                            "text": ev["hypothesis"].as_str().unwrap_or("本轮源码已更新，送入隔离沙箱校验"),
+                            "text": text_line,
                             "llm_mode": ev["llm_mode"],
                             "provider_used": ev["provider_used"],
-                            "reviewer_notes": ev["reviewer_notes"],
+                            "reviewer_notes": round_reviewer_notes,
+                            "review_outcome": round_review_outcome,
+                            "review_trace": round_review_trace,
+                            "hard_blocked": false,
                             "family_warning": ev["family_warning"],
                             "memory_count": ev["memory_hits"].as_array().map(|a| a.len()).unwrap_or(0),
                             "code_diff": ev["code_diff"],
@@ -3156,17 +4007,22 @@ pub(super) async fn post_start_bounded_job(
                 was_cancelled = true;
                 break;
             }
-            if let Some(obj) = job_state.as_object_mut() {
-                obj.insert("phase".into(), json!("backtesting"));
-                obj.insert("current_code".into(), json!(cur_code));
-                obj.insert("events".into(), json!(events));
-                obj.insert(
-                    "status_line".into(),
-                    json!(format!("🚀 第 {r}/{max_rounds} 轮 · 隔离 Python 沙箱执行并校验 {closed_cnt} 道闭合硬闸门…")),
-                );
-                obj.insert("updated_at".into(), json!(now_iso()));
-            }
-            let snap = job_state.clone();
+            let snap = {
+                let mut guard = job_state_shared.lock().await;
+                if let Some(obj) = guard.as_object_mut() {
+                    obj.insert("phase".into(), json!("backtesting"));
+                    obj.insert("current_code".into(), json!(cur_code));
+                    obj.insert("review_outcome".into(), json!(round_review_outcome));
+                    obj.insert("review_trace".into(), json!(round_review_trace));
+                    obj.insert("events".into(), json!(events));
+                    obj.insert(
+                        "status_line".into(),
+                        json!(format!("🚀 第 {r}/{max_rounds} 轮 · 隔离 Python 沙箱执行并校验 {closed_cnt} 道闭合硬闸门…")),
+                    );
+                    obj.insert("updated_at".into(), json!(now_iso()));
+                }
+                guard.clone()
+            };
             let _ = store_of(&st_bg)
                 .run(move |db| save_bounded_job_guarded_in_db(db, &snap, false))
                 .await;
@@ -3190,16 +4046,19 @@ pub(super) async fn post_start_bounded_job(
             let bt_val = match post_backtest(State(st_bg.clone()), Json(bt_req)).await {
                 Ok(Json(v)) => v,
                 Err(err) => {
-                    if let Some(obj) = job_state.as_object_mut() {
-                        obj.insert("status".into(), json!("failed"));
-                        obj.insert("phase".into(), json!("finished"));
-                        obj.insert(
-                            "status_line".into(),
-                            json!(format!("第 {r} 轮回测异常：{}", err.message)),
-                        );
-                        obj.insert("updated_at".into(), json!(now_iso()));
-                    }
-                    let snap = job_state.clone();
+                    let snap = {
+                        let mut guard = job_state_shared.lock().await;
+                        if let Some(obj) = guard.as_object_mut() {
+                            obj.insert("status".into(), json!("failed"));
+                            obj.insert("phase".into(), json!("finished"));
+                            obj.insert(
+                                "status_line".into(),
+                                json!(format!("第 {r} 轮回测异常：{}", err.message)),
+                            );
+                            obj.insert("updated_at".into(), json!(now_iso()));
+                        }
+                        guard.clone()
+                    };
                     let _ = store_of(&st_bg)
                         .run(move |db| save_bounded_job_guarded_in_db(db, &snap, false))
                         .await;
@@ -3217,11 +4076,23 @@ pub(super) async fn post_start_bounded_job(
                 best_train_val_sharpe = cur_tv_sharpe;
                 best_candidate_round = r;
             }
-            if let Some(obj) = job_state.as_object_mut() {
-                obj.insert("best_train_val_sharpe".into(), json!(best_train_val_sharpe));
-                obj.insert("best_candidate_round".into(), json!(best_candidate_round));
+            {
+                let mut guard = job_state_shared.lock().await;
+                if let Some(obj) = guard.as_object_mut() {
+                    obj.insert("best_train_val_sharpe".into(), json!(best_train_val_sharpe));
+                    obj.insert("best_candidate_round".into(), json!(best_candidate_round));
+                }
             }
-            prev_outcome = Some(bt_val.clone());
+            let mut next_prev = bt_val.clone();
+            if let Some(obj) = next_prev.as_object_mut() {
+                if !round_reviewer_notes.is_empty() {
+                    obj.insert("reviewer_notes".into(), json!(round_reviewer_notes));
+                }
+                if !round_review_outcome.is_empty() {
+                    obj.insert("review_outcome".into(), json!(round_review_outcome));
+                }
+            }
+            prev_outcome = Some(next_prev);
 
             let all_passed = bt_val["all_gates_passed"].as_bool().unwrap_or(false);
             let can_mint = bt_val["can_mint"]
@@ -3362,22 +4233,26 @@ pub(super) async fn post_start_bounded_job(
                     was_cancelled = true;
                     break;
                 }
-                if let Some(obj) = job_state.as_object_mut() {
-                    obj.insert("phase".into(), json!("passed"));
-                    obj.insert("promoted_count".into(), json!(promoted_cnt));
-                    obj.insert("last_promoted_name".into(), json!(forged_name));
-                    obj.insert("last_promoted_tier".into(), json!(tier));
-                    obj.insert("sss_eligible".into(), json!(sss_ok));
-                    obj.insert("last_defeat_summary".into(), json!(""));
-                    obj.insert("last_outcome".into(), bt_val);
-                    obj.insert("events".into(), json!(events));
-                    obj.insert(
-                        "status_line".into(),
-                        json!(format!("🏆 第 {r}/{max_rounds} 轮破闸通关（{tier} 级{cap_note}）并自动铸卡入库！")),
-                    );
-                    obj.insert("updated_at".into(), json!(now_iso()));
-                }
-                let snap = job_state.clone();
+                let snap = {
+                    let mut guard = job_state_shared.lock().await;
+                    if let Some(obj) = guard.as_object_mut() {
+                        obj.insert("phase".into(), json!("passed"));
+                        obj.insert("promoted_count".into(), json!(promoted_cnt));
+                        obj.insert("last_promoted_name".into(), json!(forged_name));
+                        obj.insert("last_promoted_tier".into(), json!(tier));
+                        obj.insert("sss_eligible".into(), json!(sss_ok));
+                        obj.insert("last_defeat_summary".into(), json!(""));
+                        obj.insert("hard_block_card".into(), Value::Null);
+                        obj.insert("last_outcome".into(), bt_val);
+                        obj.insert("events".into(), json!(events));
+                        obj.insert(
+                            "status_line".into(),
+                            json!(format!("🏆 第 {r}/{max_rounds} 轮破闸通关（{tier} 级{cap_note}）并自动铸卡入库！")),
+                        );
+                        obj.insert("updated_at".into(), json!(now_iso()));
+                    }
+                    guard.clone()
+                };
                 let _ = store_of(&st_bg)
                     .run(move |db| save_bounded_job_guarded_in_db(db, &snap, false))
                     .await;
@@ -3433,57 +4308,64 @@ pub(super) async fn post_start_bounded_job(
                         }
                     ),
                 }));
-                if let Some(obj) = job_state.as_object_mut() {
-                    obj.insert("phase".into(), json!("blocked"));
-                    obj.insert("last_defeat_summary".into(), json!(defeat));
-                    obj.insert("last_outcome".into(), bt_val);
-                    obj.insert("events".into(), json!(events));
-                    obj.insert(
-                        "status_line".into(),
-                        json!(if r < max_rounds {
-                            format!("💥 第 {r}/{max_rounds} 轮受阻于 {failed_summary} · 正发起第 {} 轮冲刺…", r + 1)
-                        } else {
-                            format!("💥 {max_rounds}/{max_rounds} 轮冲刺结束 · 未能突破 {failed_summary}（已禁止铸卡入库）")
-                        }),
-                    );
-                    obj.insert("updated_at".into(), json!(now_iso()));
-                }
+                let snap = {
+                    let mut guard = job_state_shared.lock().await;
+                    if let Some(obj) = guard.as_object_mut() {
+                        obj.insert("phase".into(), json!("blocked"));
+                        obj.insert("last_defeat_summary".into(), json!(defeat));
+                        obj.insert("last_outcome".into(), bt_val);
+                        obj.insert("events".into(), json!(events));
+                        obj.insert(
+                            "status_line".into(),
+                            json!(if r < max_rounds {
+                                format!("💥 第 {r}/{max_rounds} 轮受阻于 {failed_summary} · 正发起第 {} 轮冲刺…", r + 1)
+                            } else {
+                                format!("💥 {max_rounds}/{max_rounds} 轮冲刺结束 · 未能突破 {failed_summary}（已禁止铸卡入库）")
+                            }),
+                        );
+                        obj.insert("updated_at".into(), json!(now_iso()));
+                    }
+                    guard.clone()
+                };
                 if cancel_flag.load(std::sync::atomic::Ordering::SeqCst) {
                     was_cancelled = true;
                     break;
                 }
-                let snap = job_state.clone();
                 let _ = store_of(&st_bg)
                     .run(move |db| save_bounded_job_guarded_in_db(db, &snap, false))
                     .await;
             }
         }
 
-        if let Some(obj) = job_state.as_object_mut()
-            && obj.get("status").and_then(Value::as_str) == Some("running")
-        {
-            obj.insert(
-                "status".into(),
-                json!(if was_cancelled {
-                    "cancelled"
-                } else {
-                    "completed"
-                }),
-            );
-            obj.insert("phase".into(), json!("finished"));
-            if was_cancelled {
-                let done_r = obj
-                    .get("current_round")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0);
+        let final_snap = {
+            let mut guard = job_state_shared.lock().await;
+            if !terminated_by_hard_block
+                && let Some(obj) = guard.as_object_mut()
+                && obj.get("status").and_then(Value::as_str) == Some("running")
+            {
                 obj.insert(
-                    "status_line".into(),
-                    json!(format!("已手动中止后台有界研发（已完成 {done_r}/{max_rounds} 轮 · 过闸晋级 {promoted_cnt} 项）")),
+                    "status".into(),
+                    json!(if was_cancelled {
+                        "cancelled"
+                    } else {
+                        "completed"
+                    }),
                 );
+                obj.insert("phase".into(), json!("finished"));
+                if was_cancelled {
+                    let done_r = obj
+                        .get("current_round")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    obj.insert(
+                        "status_line".into(),
+                        json!(format!("已手动中止后台有界研发（已完成 {done_r}/{max_rounds} 轮 · 过闸晋级 {promoted_cnt} 项）")),
+                    );
+                }
+                obj.insert("updated_at".into(), json!(now_iso()));
             }
-            obj.insert("updated_at".into(), json!(now_iso()));
-        }
-        let final_snap = job_state.clone();
+            guard.clone()
+        };
         let _ = store_of(&st_bg)
             .run(move |db| save_bounded_job_guarded_in_db(db, &final_snap, false))
             .await;

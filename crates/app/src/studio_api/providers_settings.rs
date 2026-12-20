@@ -1071,3 +1071,59 @@ pub(super) async fn delete_market_profile(
         .await?;
     Ok(Json(json!({ "market_profiles": list })))
 }
+
+#[derive(Deserialize)]
+pub(super) struct SaveWorkshopPersonaReq {
+    persona_preset: Option<String>,
+    custom_instruction: Option<String>,
+    #[serde(default)]
+    reset_default: bool,
+}
+
+/// 独立保存或恢复默认策略工坊工位（writer / reviewer / optimizer）的风格人格与专属交代。
+pub(super) async fn post_workshop_persona(
+    State(state): State<AppState>,
+    Path(slot): Path<String>,
+    Json(req): Json<SaveWorkshopPersonaReq>,
+) -> Result<Json<Value>, AppError> {
+    let clean_slot = slot.trim().to_ascii_lowercase();
+    studio_persona::validate_workshop_slot(&clean_slot)?;
+
+    let validated_preset = if req.reset_default {
+        None
+    } else if let Some(ref raw_preset) = req.persona_preset {
+        let p = raw_preset.trim().to_owned();
+        studio_persona::validate_workshop_preset(&clean_slot, &p)?;
+        Some(p)
+    } else {
+        None
+    };
+    let validated_instruction = if req.reset_default {
+        None
+    } else if let Some(ref raw_instr) = req.custom_instruction {
+        Some(studio_persona::sanitize_station_instruction(raw_instr)?)
+    } else {
+        None
+    };
+
+    let reset_default = req.reset_default;
+    let annotated = store_of(&state)
+        .run(move |db| {
+            ensure_seeded(db)?;
+            let mut personas = load_workshop_personas(db)?;
+            if reset_default {
+                personas.reset_slot(&clean_slot);
+            } else if let Some(cfg) = personas.get_mut(&clean_slot) {
+                if let Some(p) = validated_preset {
+                    cfg.persona_preset = p;
+                }
+                if let Some(ci) = validated_instruction {
+                    cfg.custom_instruction = ci;
+                }
+            }
+            save_workshop_personas(db, &personas)?;
+            Ok(workshop_personas_annotated_json(&personas))
+        })
+        .await?;
+    Ok(Json(json!({ "workshop_personas": annotated })))
+}

@@ -2,6 +2,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import '../state/studio_store.dart';
 import '../theme/studio_theme.dart';
+import 'station_persona_dialog.dart';
 import 'studio_fx.dart';
 
 /// 顶部工位条共用的 5 态 AI 员工连通性状态标签（与第 2 幕红黄绿灯 100% 拉齐）：
@@ -444,6 +445,9 @@ class AiStationCard extends StatelessWidget {
   final String status; // 'passed' | 'failed' | 'untested' | 'unassigned'
   final int latencyMs;
   final String message;
+  final VoidCallback? onConfigurePersona;
+  final bool hasCustomPersona;
+  final Key? configButtonKey;
 
   const AiStationCard({
     super.key,
@@ -454,6 +458,9 @@ class AiStationCard extends StatelessWidget {
     required this.status,
     this.latencyMs = 0,
     this.message = '',
+    this.onConfigurePersona,
+    this.hasCustomPersona = false,
+    this.configButtonKey,
   });
 
   @override
@@ -532,16 +539,34 @@ class AiStationCard extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  roleName,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 12.8,
-                    fontWeight: FontWeight.w800,
-                    color: assigned ? p.textPrimary : p.textSecondary,
-                    height: 1.22,
-                  ),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    Flexible(
+                      child: Text(
+                        roleName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12.8,
+                          fontWeight: FontWeight.w800,
+                          color: assigned ? p.textPrimary : p.textSecondary,
+                          height: 1.22,
+                        ),
+                      ),
+                    ),
+                    if (onConfigurePersona != null) ...[
+                      const SizedBox(width: 6),
+                      StationPersonaGearButton(
+                        key: configButtonKey,
+                        p: p,
+                        hasCustomPersona: hasCustomPersona,
+                        onTap: onConfigurePersona!,
+                        size: 22,
+                      ),
+                    ],
+                  ],
                 ),
                 const SizedBox(height: 6),
                 Row(

@@ -7,6 +7,7 @@ import '../theme/studio_theme.dart';
 import '../widgets/ai_staff_status.dart';
 import '../widgets/manual_ai_helper_dialog.dart';
 import '../widgets/share_card_exporter.dart';
+import '../widgets/station_persona_dialog.dart';
 import '../widgets/strategy_lego_compiler.dart';
 import '../widgets/studio_charts.dart';
 import '../widgets/studio_fx.dart';
@@ -124,6 +125,9 @@ class _AiLabPageState extends State<AiLabPage> with TickerProviderStateMixin {
   int _syncedOutcomeRound = 0;
   // ignore: unused_field
   List<JsonMap> _latestCodeDiff = const [];
+  List<JsonMap> _latestReviewTrace = const [];
+  JsonMap? _hardBlockCard;
+  bool _showReviewTrace = false;
 
   // 数据原料消融 A/B 对比面板状态（默认折叠，独立运行绝不污染 lastBacktest 与编辑框）
   bool _ablationExpanded = false;
@@ -733,7 +737,9 @@ def generate_weights(universe_bars, params):
     final allPassed = outcome?['all_gates_passed'] == true;
     final hasBlockedGate = !running && outcome != null && !allPassed;
 
-    final reduceAnim = mounted ? (MediaQuery.maybeDisableAnimationsOf(context) ?? false) : false;
+    final reduceAnim = initialRestore
+        ? false
+        : (mounted ? (MediaQuery.maybeDisableAnimationsOf(context) ?? false) : false);
     if ((running || hasBlockedGate) && !reduceAnim) {
       if (!_beamCtrl.isAnimating) _beamCtrl.repeat();
     } else {
@@ -757,12 +763,19 @@ def generate_weights(universe_bars, params):
         ? (phase == 'backtesting' ? (curRound % math.max(1, gateCnt)).toInt() : 0)
         : (allPassed ? gateCnt : -1);
 
+    final reviewTrace = objects(job['review_trace']);
+    final hardBlockCard = job['hard_block_card'] is JsonMap
+        ? Map<String, dynamic>.from(job['hard_block_card'] as JsonMap)
+        : null;
+
     setState(() {
       _boundedRunning = running;
       _currentRound = curRound;
       if (jobMaxRounds > 0) _maxRounds = jobMaxRounds;
       _promotedCount = promoted;
       _lastPromotedName = '${job['last_promoted_name'] ?? _lastPromotedName}';
+      _latestReviewTrace = reviewTrace;
+      _hardBlockCard = hardBlockCard;
       _lastPromotedTier = '${job['last_promoted_tier'] ?? _lastPromotedTier}';
       _lastRunSssCapped = job['sss_eligible'] == false;
       _celebratingPass = allPassed && promoted > 0;
@@ -864,6 +877,9 @@ def generate_weights(universe_bars, params):
       _lastFailedGateId = null;
       _lastDefeatSummary = null;
       _lastRunSssCapped = false;
+      _hardBlockCard = null;
+      _latestReviewTrace = const [];
+      _showReviewTrace = false;
       _boundedStatusLine = '后台运行中（最多 ${forceVerifyOnly ? 1 : _maxRounds} 轮 · $closedGateCnt/${activeGates.length} 闸门）…';
     });
     _celebrateCtrl.stop();
@@ -939,6 +955,9 @@ def generate_weights(universe_bars, params):
       _syncedJobId = null;
       _syncedEventCount = 0;
       _syncedOutcomeRound = 0;
+      _latestReviewTrace = const [];
+      _hardBlockCard = null;
+      _showReviewTrace = false;
       _boundedStatusLine = '准备就绪 · 点击「启动策略生成」按 A 股真实行情跑完 6 项过关检查';
     });
     widget.store.showToast('✓ 已重置过关状态，可重新启动策略生成');
@@ -1531,6 +1550,14 @@ def generate_weights(universe_bars, params):
                     ),
 
                     // 策略过关阶段的数据原因清晰提示（区别于运行启动的数据校验）
+                    if (_hardBlockCard != null) ...[
+                      const SizedBox(height: 10),
+                      _buildHardBlockCardBanner(p, _hardBlockCard!),
+                    ],
+                    if (_latestReviewTrace.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      _buildCollapsibleReviewTrace(p, _latestReviewTrace),
+                    ],
                     Builder(
                       builder: (_) {
                         final dataIssue = s.diagnoseLabPassDataIssue(
@@ -2763,10 +2790,12 @@ def generate_weights(universe_bars, params):
     final mode = _orchMode;
     final modeLabel = mode == 'single' ? '单工位' : (mode == 'multi' ? '三工位' : '红蓝对抗');
     final routes = s.roleRoutes;
-    final slots = <({String role, String assigned})>[
-      (role: '1号工位：策略编辑员', assigned: '${routes['writer'] ?? ''}'.trim()),
-      if (mode != 'single') (role: '2号工位：策略审查员', assigned: '${routes['reviewer'] ?? ''}'.trim()),
-      if (mode == 'multi') (role: '3号工位：优化精简员', assigned: '${routes['optimizer'] ?? ''}'.trim()),
+    final slots = <({String key, String role, String assigned})>[
+      (key: 'writer', role: '1号工位：策略编辑员', assigned: '${routes['writer'] ?? ''}'.trim()),
+      if (mode != 'single')
+        (key: 'reviewer', role: '2号工位：策略审查员', assigned: '${routes['reviewer'] ?? ''}'.trim()),
+      if (mode == 'multi')
+        (key: 'optimizer', role: '3号工位：优化精简员', assigned: '${routes['optimizer'] ?? ''}'.trim()),
     ];
 
     return Container(
@@ -2802,7 +2831,7 @@ def generate_weights(universe_bars, params):
                         final isPinging =
                             st != null && st.providerId.isNotEmpty && s.pingingProviderIds.contains(st.providerId);
                         return ConstrainedBox(
-                          constraints: const BoxConstraints(minWidth: 230, maxWidth: 300),
+                          constraints: const BoxConstraints(minWidth: 245, maxWidth: 320),
                           child: AiStationCard(
                             p: p,
                             roleName: slot.role,
@@ -2811,6 +2840,16 @@ def generate_weights(universe_bars, params):
                             status: st?.status ?? 'unassigned',
                             latencyMs: st?.latencyMs ?? 0,
                             message: st?.message ?? '',
+                            hasCustomPersona: s.workshopSlotHasCustomPersona(slot.key),
+                            configButtonKey: Key('lab_persona_btn_${slot.key}'),
+                            onConfigurePersona: () => showWorkshopStationPersonaDialog(
+                              context,
+                              p,
+                              s,
+                              slot: slot.key,
+                              roleName: slot.role,
+                              assignedModel: assigned,
+                            ),
                           ),
                         );
                       },
@@ -2829,6 +2868,170 @@ def generate_weights(universe_bars, params):
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
             onTap: () => s.reopenJourney(stage: 2),
           ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildHardBlockCardBanner(StudioPalette p, JsonMap card) {
+    final reason = '${card['reason'] ?? '触发安全或交易铁律硬拦截'}';
+    final issues = (card['issues'] as List?)?.map((e) => '$e').where((e) => e.trim().isNotEmpty).toList() ?? const [];
+    final outcome = '${card['review_outcome'] ?? 'hard_blocked'}';
+    final title = outcome == 'ast_blocked' ? '🛡 本地安全沙箱已拦截违规源码' : '🛑 红队二审已硬拦截本次改写';
+    return Container(
+      key: const Key('lab_hard_block_card'),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+      decoration: BoxDecoration(
+        color: p.coralSoft.withValues(alpha: p.isDark ? 0.36 : 0.72),
+        borderRadius: BorderRadius.circular(11),
+        border: Border.all(color: p.coralLine, width: 1.3),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  title,
+                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w900, color: p.coral),
+                ),
+              ),
+              MiniTag.tone(p, '原安全源码已保留 · 未扣试错账本', 'coral'),
+            ],
+          ),
+          const SizedBox(height: 5),
+          Text(
+            reason,
+            style: TextStyle(fontSize: 12.2, color: p.textPrimary, height: 1.45),
+          ),
+          if (issues.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            for (final item in issues.take(4))
+              Padding(
+                padding: const EdgeInsets.only(bottom: 2.5),
+                child: Text(
+                  '• $item',
+                  style: TextStyle(fontSize: 11.8, color: p.textSecondary, height: 1.4),
+                ),
+              ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCollapsibleReviewTrace(StudioPalette p, List<JsonMap> trace) {
+    return Container(
+      key: const Key('lab_review_trace_box'),
+      decoration: BoxDecoration(
+        color: p.elevated,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: p.borderSubtle),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          InkWell(
+            key: const Key('lab_review_trace_toggle'),
+            onTap: () => setState(() => _showReviewTrace = !_showReviewTrace),
+            borderRadius: BorderRadius.circular(10),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7.5),
+              child: Row(
+                children: [
+                  Icon(Icons.fact_check_outlined, size: 15, color: p.cyan),
+                  const SizedBox(width: 7),
+                  Expanded(
+                    child: Text(
+                      '查看本轮蓝红内审记录（${trace.length} 步）',
+                      style: TextStyle(fontSize: 12.2, fontWeight: FontWeight.w700, color: p.textSecondary),
+                    ),
+                  ),
+                  Icon(
+                    _showReviewTrace ? Icons.expand_less_rounded : Icons.expand_more_rounded,
+                    size: 18,
+                    color: p.textMuted,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (_showReviewTrace)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Divider(height: 1, color: p.borderSubtle),
+                  const SizedBox(height: 7),
+                  for (final step in trace) ...[
+                    Builder(
+                      builder: (_) {
+                        final approved = step['approved'] == true;
+                        final sev = '${step['severity'] ?? 'none'}';
+                        final stepName = switch ('${step['step'] ?? ''}') {
+                          'ast_precheck_1' => '本地安全预检',
+                          'blue_ast_fix_passed' => '蓝队安全自修',
+                          'ast_precheck_after_fix' => '修复后预检拦截',
+                          'red_review_1' => '红队一审',
+                          'blue_rework_1' => '蓝队按意见返工',
+                          'blue_rework_ast_blocked' => '返工预检拦截',
+                          'blue_rework_error' => '蓝队返工受阻',
+                          'writer_call_error' => '蓝队调用受阻',
+                          'red_review_2' => '红队二审',
+                          'optimizer_prune' => '3号优化精简',
+                          _ => '${step['step'] ?? '审查节点'}',
+                        };
+                        final model = '${step['model'] ?? ''}'.trim();
+                        final persona = '${step['persona_label'] ?? ''}'.trim();
+                        final notes = '${step['notes'] ?? ''}'.trim();
+                        final issues = (step['issues'] as List?)?.map((e) => '$e').where((e) => e.trim().isNotEmpty).toList() ?? const [];
+                        final tone = approved
+                            ? 'green'
+                            : (sev == 'blocker' ? 'coral' : 'amber');
+                        return Container(
+                          margin: const EdgeInsets.only(bottom: 6),
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                          decoration: BoxDecoration(
+                            color: p.surface,
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: p.borderSubtle),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Wrap(
+                                spacing: 6,
+                                runSpacing: 4,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  MiniTag.tone(p, stepName, tone),
+                                  if (model.isNotEmpty)
+                                    Text(
+                                      persona.isNotEmpty ? '$model · $persona' : model,
+                                      style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: p.textPrimary),
+                                    ),
+                                ],
+                              ),
+                              if (notes.isNotEmpty) ...[
+                                const SizedBox(height: 4),
+                                Text(notes, style: TextStyle(fontSize: 11.8, color: p.textSecondary, height: 1.42)),
+                              ],
+                              if (issues.isNotEmpty) ...[
+                                const SizedBox(height: 3),
+                                for (final iss in issues.take(3))
+                                  Text('• $iss', style: TextStyle(fontSize: 11.4, color: p.textMuted, height: 1.38)),
+                              ],
+                            ],
+                          ),
+                        );
+                      },
+                    ),
+                  ],
+                ],
+              ),
+            ),
         ],
       ),
     );

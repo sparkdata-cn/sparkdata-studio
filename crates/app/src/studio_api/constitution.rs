@@ -326,6 +326,39 @@ pub(super) fn inject_constitution_into_llm_prompts(
     }
 }
 
+/// 组装可直接注入三明治第 1 层的个人交易宪法与市场硬约束文本块。
+pub(super) fn render_constitution_summary_block(
+    c: &TradingConstitution,
+    profile: &MarketProfile,
+) -> String {
+    format!(
+        "{}\n{}\n{}",
+        render_constitution_block(c),
+        render_risk_redlines_block(c),
+        render_market_rules_block(profile),
+    )
+}
+
+/// 仅对用户消息中的 `{{交易宪法}}` / `{{风控红线}}` / `{{市场规则}}` 执行占位符展开。
+pub(super) fn expand_constitution_placeholders(
+    user: &str,
+    c: &TradingConstitution,
+    profile: &MarketProfile,
+) -> String {
+    if !(user.contains("{{交易宪法}}")
+        || user.contains("{{风控红线}}")
+        || user.contains("{{市场规则}}"))
+    {
+        return user.to_owned();
+    }
+    let const_block = render_constitution_block(c);
+    let risk_block = render_risk_redlines_block(c);
+    let market_block = render_market_rules_block(profile);
+    user.replace("{{交易宪法}}", &format!("\n{const_block}\n"))
+        .replace("{{风控红线}}", &risk_block)
+        .replace("{{市场规则}}", &market_block)
+}
+
 pub(super) async fn get_constitution(
     State(state): State<AppState>,
 ) -> Result<Json<Value>, AppError> {

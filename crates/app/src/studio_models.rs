@@ -65,6 +65,10 @@ fn default_basic_module() -> String {
     "basic".into()
 }
 
+fn default_role_persona() -> String {
+    "default_role".into()
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ResearchExpert {
     pub id: String,
@@ -76,6 +80,10 @@ pub struct ResearchExpert {
     pub sort_order: i64,
     #[serde(default = "default_basic_module")]
     pub required_module: String,
+    #[serde(default = "default_role_persona")]
+    pub persona_preset: String,
+    #[serde(default)]
+    pub custom_instruction: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -603,6 +611,8 @@ pub fn default_research_experts() -> Vec<ResearchExpert> {
             is_custom: false,
             sort_order: 1,
             required_module: "basic".into(),
+            persona_preset: default_role_persona(),
+            custom_instruction: String::new(),
         },
         ResearchExpert {
             id: "e_fin".into(),
@@ -613,6 +623,8 @@ pub fn default_research_experts() -> Vec<ResearchExpert> {
             is_custom: false,
             sort_order: 2,
             required_module: "financial".into(),
+            persona_preset: default_role_persona(),
+            custom_instruction: String::new(),
         },
         ResearchExpert {
             id: "e_val".into(),
@@ -623,6 +635,8 @@ pub fn default_research_experts() -> Vec<ResearchExpert> {
             is_custom: false,
             sort_order: 3,
             required_module: "valuation".into(),
+            persona_preset: default_role_persona(),
+            custom_instruction: String::new(),
         },
         ResearchExpert {
             id: "e_cap".into(),
@@ -633,6 +647,8 @@ pub fn default_research_experts() -> Vec<ResearchExpert> {
             is_custom: false,
             sort_order: 4,
             required_module: "capital".into(),
+            persona_preset: default_role_persona(),
+            custom_instruction: String::new(),
         },
         ResearchExpert {
             id: "e_res".into(),
@@ -643,6 +659,8 @@ pub fn default_research_experts() -> Vec<ResearchExpert> {
             is_custom: false,
             sort_order: 5,
             required_module: "research".into(),
+            persona_preset: default_role_persona(),
+            custom_instruction: String::new(),
         },
     ]
 }
@@ -1524,6 +1542,52 @@ pub fn build_full_markdown_from_report(rep: &Value) -> String {
         md.push('\n');
     }
 
+    if let Some(briefs) = rep["station_briefs"].as_array()
+        && !briefs.is_empty()
+    {
+        md.push_str("### 附：各工位 AI 员工独立分诊摘要（真实署名）\n\n");
+        for b in briefs {
+            let expert = b["expert_name"].as_str().unwrap_or("投研工位");
+            let model = b["model_name"].as_str().unwrap_or("");
+            let persona = b["persona_label"].as_str().unwrap_or("");
+            let status = b["status"].as_str().unwrap_or("ok");
+            let headline = b["headline"].as_str().unwrap_or("");
+            if status != "ok" {
+                md.push_str(&format!(
+                    "- **{expert}（{model}）**：本次分诊未返回（{headline}）\n"
+                ));
+                continue;
+            }
+            let stance_zh = match b["stance"].as_str().unwrap_or("neutral") {
+                "bullish_bias" => "偏积极观察",
+                "risk_alert" => "风险预警",
+                _ => "中性客观",
+            };
+            md.push_str(&format!(
+                "- **{expert} · {model}**（{persona} · {stance_zh}）：{headline}\n"
+            ));
+            if let Some(pts) = b["key_points"].as_array() {
+                for p in pts
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    md.push_str(&format!("  - 依据：{}\n", p.trim()));
+                }
+            }
+            if let Some(flags) = b["risk_flags"].as_array() {
+                for f in flags
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    md.push_str(&format!("  - 风险：{}\n", f.trim()));
+                }
+            }
+        }
+        md.push('\n');
+    }
+
     if let Some(hint) = rep["lab_hypothesis_prompt"]
         .as_str()
         .filter(|s| !s.trim().is_empty())
@@ -1560,6 +1624,9 @@ pub fn populate_baseline_6_sections(rep: &mut Value) {
 
     if rep.get("market_session").is_none() {
         rep["market_session"] = json!("post_close");
+    }
+    if rep.get("station_briefs").is_none() {
+        rep["station_briefs"] = json!([]);
     }
     if rep.get("price_basis").is_none() {
         rep["price_basis"] = json!(if is_pending {

@@ -8,6 +8,7 @@ import '../theme/studio_theme.dart';
 import '../widgets/ai_staff_status.dart';
 import '../widgets/manual_ai_helper_dialog.dart';
 import '../widgets/share_card_exporter.dart';
+import '../widgets/station_persona_dialog.dart';
 import '../widgets/studio_charts.dart';
 import '../widgets/studio_fx.dart';
 
@@ -337,6 +338,14 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
                     status: st.modelStatus,
                     latencyMs: st.latencyMs,
                     message: st.modelErrorHint,
+                    hasCustomPersona: s.researchExpertHasCustomPersona(exp),
+                    configButtonKey: Key('research_persona_btn_${exp['id']}'),
+                    onConfigurePersona: () => showResearchExpertPersonaDialog(
+                      context,
+                      p,
+                      s,
+                      expert: exp,
+                    ),
                   );
                 }
 
@@ -1670,7 +1679,8 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
         : const [
             {'title': '回撤与趋势约束 [基础行情]', 'body': '建议结合均线与波动率控仓，防范单一盲区。', 'expert': '走势看盘员'},
           ];
-    final isLiveLlm = rep['debate_mode'] == 'live_llm';
+    final isLiveLlm = _isLiveResearchAi('${rep['debate_mode'] ?? ''}');
+    final stationBriefs = objects(rep['station_briefs']);
     final awakeNames = (rep['awake_experts'] as List?)?.map((e) => '$e').toList() ??
         s.researchExperts.where((e) => s.resolveExpertStatus(e).readyForLiveDebate).map((e) => '${e['name']}').toList();
     final sleepingNames = (rep['sleeping_experts'] as List?)?.map((e) => '$e').toList() ??
@@ -1725,6 +1735,10 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
             Expanded(child: _debateColumn(p, '▼ 风险挑刺（反面隐患）', bears, dnCol, dnSoft)),
           ],
         ),
+        if (stationBriefs.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          _buildStationBriefsSection(p, stationBriefs),
+        ],
         const SizedBox(height: 12),
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
@@ -1818,7 +1832,12 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
                       ),
                       if ('${a['expert'] ?? ''}'.isNotEmpty) ...[
                         const SizedBox(width: 6),
-                        Text('${a['expert']}', style: TextStyle(fontSize: 11.5, color: p.textMuted)),
+                        Text(
+                          '${a['model_name'] ?? ''}'.trim().isNotEmpty
+                              ? '${a['expert']} · ${a['model_name']}'
+                              : '${a['expert']}',
+                          style: TextStyle(fontSize: 11.5, color: p.textMuted),
+                        ),
                       ],
                     ],
                   ),
@@ -1977,10 +1996,12 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
 
     final engineRaw = '${rep['engine_mode'] ?? rep['debate_mode'] ?? ''}'.toLowerCase();
     final (engineLabel, engineTone) = switch (engineRaw) {
-      'dual_live_llm' || 'heterogeneous_dual' => ('✦ 双模型异构深度研报', 'violet'),
+      'multi_station_llm' => ('✦ 多工位并发深度研报', 'violet'),
+      'dual_live_llm' || 'heterogeneous_dual' || 'heterogeneous_dual_llm' => ('✦ 双模型异构深度研报', 'violet'),
       'single_live_llm' || 'live_llm' => ('✦ 真模型深度研报', 'violet'),
       _ => ('⚙ 量化数据研报', 'cyan'),
     };
+    final stationBriefs = objects(rep['station_briefs']);
 
     final basisLabel = '${rep['price_basis_label'] ?? rep['price_as_of'] ?? '本地行情快照'}';
     final fullMd = _assembleFullMarkdown(rep, name, sym, basisLabel, engineLabel, sections, thesis, quantHint);
@@ -2170,10 +2191,147 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
                   '数据源自本机 PIT 快照；点击重采生成 6 章节报告。',
                 ),
               ],
+              if (stationBriefs.isNotEmpty) ...[
+                const SizedBox(height: 14),
+                _buildStationBriefsSection(p, stationBriefs),
+              ],
             ],
           ),
         ),
       ],
+    );
+  }
+
+  static bool _isLiveResearchAi(String mode) {
+    final m = mode.trim().toLowerCase();
+    return m == 'live_llm' ||
+        m == 'multi_station_llm' ||
+        m == 'heterogeneous_dual_llm' ||
+        m == 'dual_live_llm' ||
+        m == 'single_live_llm';
+  }
+
+  Widget _buildStationBriefsSection(StudioPalette p, List<JsonMap> briefs) {
+    return Container(
+      key: const Key('research_station_briefs_section'),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: p.elevated,
+        borderRadius: BorderRadius.circular(11),
+        border: Border.all(color: p.borderSubtle),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.groups_2_outlined, size: 16, color: p.violet),
+              const SizedBox(width: 7),
+              Text(
+                '各工位 AI 员工独立分诊摘要（真实署名）',
+                style: TextStyle(fontSize: 12.8, fontWeight: FontWeight.w800, color: p.textPrimary),
+              ),
+              const SizedBox(width: 8),
+              MiniTag.tone(p, '${briefs.length} 位工位', 'violet'),
+            ],
+          ),
+          const SizedBox(height: 9),
+          Wrap(
+            spacing: 10,
+            runSpacing: 9,
+            children: briefs.map((b) {
+              final expertName = '${b['expert_name'] ?? '投研工位'}';
+              final modelName = '${b['model_name'] ?? ''}'.trim();
+              final personaLabel = '${b['persona_label'] ?? ''}'.trim();
+              final status = '${b['status'] ?? 'ok'}';
+              final stance = '${b['stance'] ?? 'neutral'}';
+              final headline = '${b['headline'] ?? ''}'.trim();
+              final keyPoints = (b['key_points'] as List?)?.map((e) => '$e').where((e) => e.trim().isNotEmpty).toList() ?? const [];
+              final riskFlags = (b['risk_flags'] as List?)?.map((e) => '$e').where((e) => e.trim().isNotEmpty).toList() ?? const [];
+              final watchLevel = '${b['watch_level'] ?? ''}'.trim();
+              final latencyMs = (b['latency_ms'] as num?)?.toInt() ?? 0;
+
+              final (stanceText, stanceTone) = status != 'ok'
+                  ? ('暂未返回', 'coral')
+                  : switch (stance) {
+                      'bullish_bias' => ('偏积极观察', 'green'),
+                      'risk_alert' => ('风险预警', 'coral'),
+                      _ => ('中性客观', 'cyan'),
+                    };
+
+              return ConstrainedBox(
+                constraints: const BoxConstraints(minWidth: 260, maxWidth: 460),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+                  decoration: BoxDecoration(
+                    color: p.surface,
+                    borderRadius: BorderRadius.circular(9),
+                    border: Border.all(
+                      color: status != 'ok' ? p.coralLine.withValues(alpha: 0.7) : p.borderSubtle,
+                    ),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Text(
+                            expertName,
+                            style: TextStyle(fontSize: 12.6, fontWeight: FontWeight.w800, color: p.textPrimary),
+                          ),
+                          if (modelName.isNotEmpty)
+                            MiniTag.tone(p, modelName, 'cyan'),
+                          if (personaLabel.isNotEmpty)
+                            MiniTag.tone(p, personaLabel, 'muted'),
+                          MiniTag.tone(p, stanceText, stanceTone),
+                          if (latencyMs > 0)
+                            Text(
+                              '${(latencyMs / 1000).toStringAsFixed(1)}s',
+                              style: TextStyle(fontSize: 10.8, color: p.textMuted),
+                            ),
+                        ],
+                      ),
+                      if (headline.isNotEmpty) ...[
+                        const SizedBox(height: 5),
+                        Text(
+                          headline,
+                          style: TextStyle(fontSize: 12.3, fontWeight: FontWeight.w700, color: p.textPrimary, height: 1.4),
+                        ),
+                      ],
+                      if (keyPoints.isNotEmpty) ...[
+                        const SizedBox(height: 4),
+                        for (final pt in keyPoints.take(3))
+                          Text(
+                            '• $pt',
+                            style: TextStyle(fontSize: 11.7, color: p.textSecondary, height: 1.42),
+                          ),
+                      ],
+                      if (riskFlags.isNotEmpty) ...[
+                        const SizedBox(height: 3),
+                        for (final rf in riskFlags.take(2))
+                          Text(
+                            '⚠ $rf',
+                            style: TextStyle(fontSize: 11.5, color: p.coral, height: 1.4),
+                          ),
+                      ],
+                      if (watchLevel.isNotEmpty) ...[
+                        const SizedBox(height: 3),
+                        Text(
+                          '观察线：$watchLevel',
+                          style: TextStyle(fontSize: 11.3, color: p.textMuted),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              );
+            }).toList(),
+          ),
+        ],
+      ),
     );
   }
 
@@ -2550,7 +2708,7 @@ class _ResearchDeptPageState extends State<ResearchDeptPage> {
         : (latencyMs > 0 ? '${latencyMs}ms' : '刚刚');
     final syncedAt = '${receipt['synced_at'] ?? ''}'.trim();
     final timePart = syncedAt.contains(' ') ? syncedAt.split(' ').last : syncedAt;
-    final isLiveAi = '${receipt['debate_mode'] ?? ''}' == 'live_llm';
+    final isLiveAi = _isLiveResearchAi('${receipt['debate_mode'] ?? ''}');
 
     return Container(
       key: const Key('research_completed_receipt_bar'),

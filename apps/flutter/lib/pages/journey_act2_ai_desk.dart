@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../api.dart';
 import '../state/studio_store.dart';
 import '../theme/studio_theme.dart';
+import '../widgets/station_persona_dialog.dart';
 import '../widgets/studio_fx.dart';
 
 /// 第 2 幕：「先安排AI分工」沉浸式拖拽配岗工作台
@@ -1400,6 +1401,22 @@ class _JourneyAct2AiDeskState extends State<JourneyAct2AiDesk> {
                 style: const TextStyle(fontSize: 15.2, fontWeight: FontWeight.w800, color: Colors.white),
               ),
             ),
+            const SizedBox(width: 6),
+            StationPersonaGearButton(
+              key: Key('act2_persona_btn_$field'),
+              p: widget.p,
+              hasCustomPersona: s.workshopSlotHasCustomPersona(field),
+              darkSurface: true,
+              size: 24,
+              onTap: () => showWorkshopStationPersonaDialog(
+                context,
+                widget.p,
+                s,
+                slot: field,
+                roleName: slotLabel,
+                assignedModel: assignedModel,
+              ),
+            ),
           ],
         ),
         const SizedBox(height: 5),
@@ -1703,7 +1720,22 @@ class _JourneyAct2AiDeskState extends State<JourneyAct2AiDesk> {
                           style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: Colors.white),
                         ),
                       ),
-                      if (isCustom)
+                      const SizedBox(width: 6),
+                      StationPersonaGearButton(
+                        key: Key('act2_persona_btn_exp_$id'),
+                        p: widget.p,
+                        hasCustomPersona: s.researchExpertHasCustomPersona(exp),
+                        darkSurface: true,
+                        size: 23,
+                        onTap: () => showResearchExpertPersonaDialog(
+                          context,
+                          widget.p,
+                          s,
+                          expert: exp,
+                        ),
+                      ),
+                      if (isCustom) ...[
+                        const SizedBox(width: 4),
                         Tooltip(
                           message: '移除自定义工位',
                           child: InkWell(
@@ -1715,6 +1747,7 @@ class _JourneyAct2AiDeskState extends State<JourneyAct2AiDesk> {
                             ),
                           ),
                         ),
+                      ],
                     ],
                   ),
                   if (desc.isNotEmpty) ...[

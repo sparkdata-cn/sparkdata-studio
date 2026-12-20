@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../api.dart';
 import '../state/studio_store.dart';
 import '../theme/studio_theme.dart';
+import '../widgets/station_persona_dialog.dart';
 
 /// 系统设置（与配置旅程 100% 同名同源、双向实时同步）：
 /// - 左列：全局 AI 员工与工位设置（AI员工模型卡 + 策略工坊工位 + 投资研究工位）
@@ -519,6 +520,7 @@ class _SettingsPageState extends State<SettingsPage> {
           _buildWorkstationRow(
             p: p,
             s: s,
+            slot: 'writer',
             badge: '蓝队',
             badgeColor: p.brandAccent,
             title: '1号工位：策略编辑员',
@@ -532,6 +534,7 @@ class _SettingsPageState extends State<SettingsPage> {
             _buildWorkstationRow(
               p: p,
               s: s,
+              slot: 'reviewer',
               badge: '红队',
               badgeColor: p.coral,
               title: '2号工位：策略审查员',
@@ -546,6 +549,7 @@ class _SettingsPageState extends State<SettingsPage> {
             _buildWorkstationRow(
               p: p,
               s: s,
+              slot: 'optimizer',
               badge: '精简',
               badgeColor: p.emerald,
               title: '3号工位：优化精简员',
@@ -584,6 +588,7 @@ class _SettingsPageState extends State<SettingsPage> {
   Widget _buildWorkstationRow({
     required StudioPalette p,
     required StudioStore s,
+    required String slot,
     required String badge,
     required Color badgeColor,
     required String title,
@@ -680,6 +685,23 @@ class _SettingsPageState extends State<SettingsPage> {
               },
             ),
           ),
+          if (s.collabMode != 'manual') ...[
+            const SizedBox(width: 8),
+            StationPersonaGearButton(
+              key: Key('settings_persona_btn_$slot'),
+              p: p,
+              hasCustomPersona: s.workshopSlotHasCustomPersona(slot),
+              size: 28,
+              onTap: () => showWorkshopStationPersonaDialog(
+                context,
+                p,
+                s,
+                slot: slot,
+                roleName: title,
+                assignedModel: currentValue,
+              ),
+            ),
+          ],
         ],
       ),
     );
@@ -838,6 +860,21 @@ class _SettingsPageState extends State<SettingsPage> {
               },
             ),
           ),
+          if (s.collabMode != 'manual') ...[
+            const SizedBox(width: 8),
+            StationPersonaGearButton(
+              key: Key('settings_persona_btn_exp_$expId'),
+              p: p,
+              hasCustomPersona: s.researchExpertHasCustomPersona(exp),
+              size: 28,
+              onTap: () => showResearchExpertPersonaDialog(
+                context,
+                p,
+                s,
+                expert: exp,
+              ),
+            ),
+          ],
           if (!isBuiltin) ...[
             const SizedBox(width: 6),
             InkWell(

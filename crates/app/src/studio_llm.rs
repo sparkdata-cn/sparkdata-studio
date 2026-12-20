@@ -322,7 +322,7 @@ pub fn extract_json_object(raw: &str) -> Option<Value> {
     None
 }
 
-fn is_thinking_model(model_id: &str) -> bool {
+pub fn is_thinking_model(model_id: &str) -> bool {
     let m = model_id.to_ascii_lowercase();
     m.contains("reasoner")
         || m.contains("gemini-2.5")
@@ -420,6 +420,7 @@ async fn complete_google_native_json(
     max_tokens: u32,
     vertex_express: bool,
     is_ping: bool,
+    timeout_override_secs: Option<u64>,
 ) -> Result<Value, AppError> {
     let clean_model = model_id.trim().trim_start_matches("models/");
     let url = if vertex_express {
@@ -445,7 +446,9 @@ async fn complete_google_native_json(
             "responseMimeType": "application/json"
         }
     });
-    let timeout_secs = if is_ping {
+    let timeout_secs = if let Some(override_secs) = timeout_override_secs {
+        override_secs.max(1)
+    } else if is_ping {
         18
     } else if is_thinking_model(model_id) {
         90
@@ -513,6 +516,28 @@ pub async fn complete_json(
         user_prompt,
         max_tokens,
         false,
+        None,
+    )
+    .await
+}
+
+/// 按调用场景显式指定超时时间（秒）的 JSON 补全入口，供策略红蓝内审与投研并发分诊分级控时。
+pub async fn complete_json_with_timeout(
+    client: &reqwest::Client,
+    target: &ResolvedLlm,
+    system_prompt: &str,
+    user_prompt: &str,
+    max_tokens: u32,
+    timeout_secs: Option<u64>,
+) -> Result<Value, AppError> {
+    complete_json_inner(
+        client,
+        target,
+        system_prompt,
+        user_prompt,
+        max_tokens,
+        false,
+        timeout_secs,
     )
     .await
 }
@@ -524,6 +549,7 @@ async fn complete_json_inner(
     user_prompt: &str,
     requested_tokens: u32,
     is_ping: bool,
+    timeout_override_secs: Option<u64>,
 ) -> Result<Value, AppError> {
     let max_tokens = effective_max_tokens(&target.model_id, requested_tokens, is_ping);
     let google = is_google_endpoint(&target.base_url);
@@ -548,6 +574,7 @@ async fn complete_json_inner(
             max_tokens,
             true,
             is_ping,
+            timeout_override_secs,
         )
         .await;
     }
@@ -565,7 +592,9 @@ async fn complete_json_inner(
     if !target.model_id.to_ascii_lowercase().contains("reasoner") {
         payload["temperature"] = json!(0.25);
     }
-    let timeout_secs = if is_ping {
+    let timeout_secs = if let Some(override_secs) = timeout_override_secs {
+        override_secs.max(1)
+    } else if is_ping {
         18
     } else if is_thinking_model(&target.model_id) {
         90
@@ -604,6 +633,7 @@ async fn complete_json_inner(
                 max_tokens,
                 false,
                 is_ping,
+                timeout_override_secs,
             )
             .await
             {
@@ -619,6 +649,7 @@ async fn complete_json_inner(
                     max_tokens,
                     true,
                     is_ping,
+                    timeout_override_secs,
                 )
                 .await
             {
@@ -739,6 +770,7 @@ pub async fn ping_provider_real(
             "请返回 {\"ok\":true}",
             256,
             true,
+            None,
         )
         .await;
         let ms = (started.elapsed().as_millis() as i64).max(12);

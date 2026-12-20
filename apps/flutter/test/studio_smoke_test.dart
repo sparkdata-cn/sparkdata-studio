@@ -1624,6 +1624,200 @@ void main() {
     await tester.pump(const Duration(milliseconds: 120));
     expect(find.descendant(of: find.byKey(const Key('act3_connect_btn_intraday')), matching: find.text('开启')), findsOneWidget);
   });
+
+  testWidgets('Station persona 4-entrypoint dialog, manual zero-clutter, review_trace & station_briefs at 1280x800',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final mockApi = _MockPersonaWorkflowApi();
+    final store = _cockpitStore(api: mockApi);
+    store.collabMode = 'ai_full';
+    store.providers = [
+      {
+        'id': 'prov_ds',
+        'name': 'deepseek-reasoner',
+        'model_id': 'deepseek-reasoner',
+        'base_url': 'https://api.deepseek.com/v1',
+        'enabled': true,
+        'key_configured': true,
+        'test_status': 'passed',
+        'latency_ms': 120,
+      },
+    ];
+    store.roleRoutes = {
+      'orch_mode': 'dual',
+      'writer': 'deepseek-reasoner',
+      'reviewer': 'deepseek-reasoner',
+      'optimizer': '',
+    };
+    store.researchExperts = [
+      {
+        'id': 'e_tech',
+        'name': '走势看盘员',
+        'role_desc': '看近期涨跌趋势',
+        'model': 'deepseek-reasoner',
+        'enabled': true,
+        'required_module': 'basic',
+        'persona_preset': 'default_role',
+        'custom_instruction': '',
+        'has_custom_persona': false,
+      },
+    ];
+    store.currentReport = {
+      'symbol': 'XSHG:600519',
+      'name': '贵州茅台',
+      'price': '¥1500.00',
+      'chg': '+1.20%',
+      'debate_mode': 'multi_station_llm',
+      'bulls': [
+        {
+          'title': '均线多头 [基础行情]',
+          'body': '近20日走势平稳',
+          'expert': '走势看盘员',
+          'model_name': 'deepseek-reasoner',
+        },
+      ],
+      'bears': [
+        {
+          'title': '回撤约束 [风险审计]',
+          'body': '严守止损线',
+          'expert': '走势看盘员',
+          'model_name': 'deepseek-reasoner',
+        },
+      ],
+      'station_briefs': [
+        {
+          'expert_id': 'e_tech',
+          'expert_name': '走势看盘员',
+          'persona_label': '价值护城河派',
+          'model_name': 'deepseek-reasoner',
+          'stance': 'bullish_bias',
+          'headline': '量价温和上行，回撤受控',
+          'key_points': ['MA20 位于 MA60 上方'],
+          'risk_flags': ['短线乖离略高'],
+          'watch_level': 'MA60',
+          'latency_ms': 860,
+          'status': 'ok',
+        },
+      ],
+    };
+    store.activeBoundedJob = {
+      'id': 'job_persona_ui',
+      'status': 'completed',
+      'phase': 'hard_blocked',
+      'current_round': 2,
+      'max_rounds': 3,
+      'status_line': '🛑 第 2/3 轮连续触发安全/风控硬拦截（2 轮），已自动中止防止空烧额度',
+      'hard_block_card': {
+        'round': 2,
+        'review_outcome': 'hard_blocked',
+        'reason': '红队发现未来函数风险，已保留原安全源码',
+        'issues': ['禁止引用 bars[i+1] 未来收盘价'],
+        'consecutive_hard_blocks': 2,
+      },
+      'review_trace': [
+        {
+          'step': 'red_review_1',
+          'role': 'reviewer',
+          'model': 'qwen-max',
+          'persona_label': '铁面风控官',
+          'approved': false,
+          'severity': 'blocker',
+          'issues': ['禁止引用未来数据'],
+          'notes': '一审拦截未来函数',
+        },
+      ],
+      'events': const [],
+    };
+
+    // 1) 入口 1：策略工坊（nav=2）展示工位 ⚙ 按钮、硬拦截卡、默认折叠 review_trace 并可打开弹窗保存
+    store.selectNav(2);
+    await tester.pumpWidget(SparkDataStudioApp(store: store));
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(find.byKey(const Key('lab_persona_btn_writer')), findsOneWidget);
+    expect(find.byKey(const Key('lab_hard_block_card')), findsOneWidget);
+    expect(find.byKey(const Key('lab_review_trace_box')), findsOneWidget);
+    expect(find.text('一审拦截未来函数'), findsNothing);
+    await tester.ensureVisible(find.byKey(const Key('lab_review_trace_toggle')));
+    await tester.tap(find.byKey(const Key('lab_review_trace_toggle')));
+    await tester.pump(const Duration(milliseconds: 180));
+    expect(find.text('一审拦截未来函数'), findsOneWidget);
+
+    await tester.ensureVisible(find.byKey(const Key('lab_persona_btn_writer')));
+    await tester.tap(find.byKey(const Key('lab_persona_btn_writer')));
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(find.byKey(const Key('station_persona_dialog')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('persona_preset_chip_minimal')));
+    await tester.enterText(find.byKey(const Key('persona_instruction_input')), '优先大盘低换手');
+    await tester.tap(find.byKey(const Key('persona_kernel_toggle')));
+    await tester.pump(const Duration(milliseconds: 150));
+    expect(find.byKey(const Key('persona_privacy_notice')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('persona_save_btn')));
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(mockApi.workshopSaveCalls, 1);
+    expect(mockApi.lastWorkshopBody?['persona_preset'], 'minimal');
+    expect(store.workshopSlotHasCustomPersona('writer'), isTrue);
+
+    // 2) 入口 2：投资研究（nav=6）展示 ⚙ 按钮并打开弹窗保存；切到「2. 看涨 vs 看跌」与「4. 完整报告」渲染真实署名与 station_briefs
+    store.selectNav(6);
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(find.byKey(const Key('research_persona_btn_e_tech')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('research_persona_btn_e_tech')));
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(find.byKey(const Key('station_persona_dialog')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('persona_preset_chip_forensic_audit')));
+    await tester.tap(find.byKey(const Key('persona_save_btn')));
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(mockApi.expertSaveCalls, 1);
+    expect(mockApi.lastExpertBody?['persona_preset'], 'forensic_audit');
+
+    await tester.tap(find.text('2. 看涨 vs 看跌'));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.byKey(const Key('research_station_briefs_section')), findsOneWidget);
+    expect(find.textContaining('走势看盘员 · deepseek-reasoner'), findsWidgets);
+
+    await tester.tap(find.text('4. 完整报告'));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.byKey(const Key('research_station_briefs_section')), findsOneWidget);
+
+    // 老历史研报缺失 station_briefs 时安全不渲染空白卡片
+    store.currentReport = {'symbol': 'XSHG:600519', 'name': '贵州茅台', 'debate_mode': 'grounded_offline'};
+    store.notifyListeners();
+    await tester.pump(const Duration(milliseconds: 180));
+    expect(find.byKey(const Key('research_station_briefs_section')), findsNothing);
+
+    // 3) 入口 3：系统设置（nav=7）展示策略工坊与投研 ⚙ 按钮
+    store.selectNav(7);
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(find.byKey(const Key('settings_persona_btn_writer')), findsOneWidget);
+    expect(find.byKey(const Key('settings_persona_btn_exp_e_tech')), findsOneWidget);
+
+    // 4) 入口 4：第 2 幕「先安排AI分工」展示策略工坊与投研 ⚙ 按钮
+    store.reopenJourney(stage: 2);
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(find.byKey(const Key('act2_persona_btn_writer')), findsOneWidget);
+    expect(find.byKey(const Key('act2_persona_btn_exp_e_tech')), findsOneWidget);
+
+    // 5) 纯人工模式（collabMode = 'manual'）在系统设置、投资研究、策略工坊均零渲染 ⚙ 按钮
+    store.journeyActive = false;
+    store.collabMode = 'manual';
+    store.selectNav(7);
+    store.notifyListeners();
+    await tester.pump(const Duration(milliseconds: 220));
+    expect(find.byKey(const Key('settings_persona_btn_writer')), findsNothing);
+    expect(find.byKey(const Key('settings_persona_btn_exp_e_tech')), findsNothing);
+
+    store.selectNav(6);
+    await tester.pump(const Duration(milliseconds: 220));
+    expect(find.byKey(const Key('research_persona_btn_e_tech')), findsNothing);
+
+    store.selectNav(2);
+    await tester.pump(const Duration(milliseconds: 220));
+    expect(find.byKey(const Key('lab_persona_btn_writer')), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
 }
 
 class _MockWindowAndHubApi extends Api {
@@ -2004,3 +2198,73 @@ class _MockAiPreflightApi extends Api {
     return {'ok': true};
   }
 }
+
+class _MockPersonaWorkflowApi extends Api {
+  int workshopSaveCalls = 0;
+  int expertSaveCalls = 0;
+  JsonMap? lastWorkshopBody;
+  JsonMap? lastExpertBody;
+
+  @override
+  Future<JsonMap> request(String path, {String method = 'GET', Object? body}) async {
+    final b = body is JsonMap ? Map<String, dynamic>.from(body) : <String, dynamic>{};
+    if (path.startsWith('/api/v2/settings/workshop-personas/') && method == 'POST') {
+      workshopSaveCalls += 1;
+      lastWorkshopBody = b;
+      final slot = path.split('/').last;
+      final reset = b['reset_default'] == true;
+      final preset = reset ? 'balanced' : '${b['persona_preset'] ?? 'balanced'}';
+      final instr = reset ? '' : '${b['custom_instruction'] ?? ''}';
+      return {
+        'workshop_personas': {
+          'writer': {
+            'slot': 'writer',
+            'persona_preset': slot == 'writer' ? preset : 'balanced',
+            'persona_label': preset == 'minimal' ? '极简少参派' : '稳健平衡',
+            'custom_instruction': slot == 'writer' ? instr : '',
+            'has_custom_persona': slot == 'writer' && (preset != 'balanced' || instr.isNotEmpty),
+          },
+          'reviewer': {
+            'slot': 'reviewer',
+            'persona_preset': 'strict_risk',
+            'persona_label': '铁面风控官',
+            'custom_instruction': '',
+            'has_custom_persona': false,
+          },
+          'optimizer': {
+            'slot': 'optimizer',
+            'persona_preset': 'prune_params',
+            'persona_label': '极简压参派',
+            'custom_instruction': '',
+            'has_custom_persona': false,
+          },
+        },
+      };
+    }
+    if (path.startsWith('/api/v2/settings/research-experts/') && method == 'POST') {
+      expertSaveCalls += 1;
+      lastExpertBody = b;
+      final reset = b['reset_default'] == true;
+      final preset = reset ? 'default_role' : '${b['persona_preset'] ?? 'default_role'}';
+      final instr = reset ? '' : '${b['custom_instruction'] ?? ''}';
+      return {
+        'experts': [
+          {
+            'id': 'e_tech',
+            'name': '走势看盘员',
+            'role_desc': '看近期涨跌趋势',
+            'model': 'deepseek-reasoner',
+            'enabled': true,
+            'required_module': 'basic',
+            'persona_preset': preset,
+            'persona_label': preset == 'forensic_audit' ? '财报排雷鹰眼' : '按岗位默认职责（推荐）',
+            'custom_instruction': instr,
+            'has_custom_persona': preset != 'default_role' || instr.isNotEmpty,
+          },
+        ],
+      };
+    }
+    return {'ok': true};
+  }
+}
+

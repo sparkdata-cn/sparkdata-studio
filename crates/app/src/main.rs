@@ -29,6 +29,7 @@ mod studio_community;
 mod studio_export;
 mod studio_llm;
 mod studio_models;
+mod studio_persona;
 mod studio_sandbox;
 mod studio_scheduler;
 mod webhook;
